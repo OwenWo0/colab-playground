@@ -210,6 +210,25 @@ next start.
 - **SSH key:** port forwarding leaves `~/.ssh/config` alone and creates `~/.ssh/id_ed25519` only
   when there is neither an ed25519 nor an ECDSA key.
 
+## Closing the window
+
+Closing the window leaves the app running with its icon in the system tray (the menu bar on
+macOS): port forwards stay open, the spending cap and the balance floor are still checked, and
+[`ctl`](#control-from-the-command-line) and [`mcp`](#control-from-an-mcp-client) still answer.
+Runtimes keep billing as they would with the window open. The icon's menu opens the window again
+as you left it, and so does starting the app again or, on macOS, clicking its Dock icon; on Windows
+a left click on the icon opens it too. Only a secret you were typing has to be typed again.
+
+- **To quit**, choose **Quit Colab Playground** in the icon's menu (or press Cmd+Q on macOS).
+  While runtimes bill, the window opens and asks first.
+- **To quit by closing the window** instead, turn off Settings → General → **Keep running in the
+  tray** (**Keep running in the menu bar** on macOS). Closing then quits, asking first while
+  runtimes bill.
+- **On Linux** the icon needs a tray that takes StatusNotifierItem icons: KDE Plasma and most
+  other desktops have one; GNOME needs the AppIndicator extension, which Ubuntu ships. Without
+  one, closing the window quits, and the setting says so. Once a tray is there, turn the setting
+  off and on again.
+
 ## Working with several accounts
 
 Extending, forwarding and deploying need the runtime's account to be active; stopping works on
@@ -364,8 +383,8 @@ Changing things:
 - **A preview first.** The commands that take `--yes` change nothing without it: they answer
   `{"preview": {…}}` with what they would do, from what the window's own confirmation shows, or
   with the code the change would be refused with. With `--yes` they go through the window's own
-  steps: the window shows the progress and a notice that the command line asked, closing the window
-  counts the runtime like any other, and the same limits apply.
+  steps: the window shows the progress and a notice that the command line asked, quitting counts
+  the runtime like any other, and the same limits apply.
 - **Refused, not queued.** A change that cannot happen now (another start under way, an account
   being switched, the limit reached, the app closing, that runtime's auto-stop or forward being
   changed already, an extension that is not due yet, a refresh under way, as much code running as

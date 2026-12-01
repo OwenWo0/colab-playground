@@ -20,6 +20,7 @@ mod sessions;
 mod tunnels;
 mod updates;
 mod usage;
+mod window;
 
 use std::sync::Arc;
 
@@ -66,6 +67,7 @@ pub use updates::{UPDATE_INTERVAL, UpdateCheck, UpdatePhase, UpdatePrompt, is_ne
 pub use usage::{
     POLL_CHECK, UsageSummary, is_stale as usage_is_stale, stale_note as usage_stale_note, summarize,
 };
+pub use window::{TrayStatus, WindowPlace};
 
 use crate::{
     backend::{self, BackendSource},
@@ -185,6 +187,7 @@ pub struct AppState {
     update_answered_at: Option<u64>,
     /// What `colab-playground ctl` started or stopped, and how it went.
     operations: operations::Operations,
+    window: window::WindowState,
 }
 
 /// A dialog other than the account ones (those are [`AccountDialog`]).
@@ -232,6 +235,14 @@ pub enum InputSlot {
     Health,
     /// A run-form text, secret or model field, by input id.
     Field(String),
+    /// The sign-in code.
+    Code,
+    /// The path of `colab`.
+    ColabPath,
+    /// The path of its Python interpreter.
+    ColabPython,
+    /// The Hugging Face search query.
+    HfQuery,
 }
 
 struct GlobalAppState(Entity<AppState>);
@@ -320,6 +331,7 @@ impl AppState {
                 update_attempted_at: None,
                 update_answered_at: None,
                 operations: operations::Operations::default(),
+                window: window::WindowState::default(),
             };
             state.font_fallbacks = platform::font_fallbacks(language, &state.cjk_fonts);
             state.apply_mode(true, cx);
@@ -348,8 +360,8 @@ impl AppState {
             async {}
         })
         .detach();
-        // Cmd+Q (bound with the app menu on macOS only) asks the same question as closing the
-        // window.
+        // Cmd+Q (bound with the app menu on macOS only) asks the same question as every other
+        // way of quitting.
         platform::install_quit(cx);
         cx.on_action(|_: &platform::Quit, cx: &mut App| {
             AppState::global(cx).update(cx, |state, cx| state.request_quit(cx));
@@ -359,6 +371,12 @@ impl AppState {
 
     pub fn global(cx: &App) -> Entity<AppState> {
         cx.global::<GlobalAppState>().0.clone()
+    }
+
+    /// The state, unless the app has not made it yet or is quitting.
+    pub fn try_global(cx: &App) -> Option<Entity<AppState>> {
+        cx.try_global::<GlobalAppState>()
+            .map(|global| global.0.clone())
     }
 
     pub fn route(&self) -> Route {

@@ -43,7 +43,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_GENERAL_TITLE, "일반"),
     (
         SETTINGS_GENERAL_DESCRIPTION,
-        "Colab Playground의 표시 언어와 모양.",
+        "Colab Playground의 표시 언어와 모양, 그리고 창을 닫을 때의 동작.",
     ),
     (SETTINGS_LANGUAGE_TITLE, "언어"),
     (
@@ -61,6 +61,29 @@ pub(super) const MESSAGES: Messages = &[
         SETTINGS_APPEARANCE_DESCRIPTION,
         "[시스템]은 운영 체제의 밝은 모드 또는 어두운 모드를 따르며, 모드가 바뀌어도 따라갑니다.",
     ),
+    (SETTINGS_TRAY_TITLE, "트레이에서 계속 실행"),
+    (
+        SETTINGS_TRAY_DESCRIPTION,
+        "창을 닫아도 Colab Playground가 계속 실행되며 아이콘이 시스템 트레이에 남습니다. 포트 포워딩은 열린 채로 유지되고 런타임 과금도 계속됩니다. 종료는 아이콘 메뉴에서 하세요.",
+    ),
+    (
+        SETTINGS_TRAY_UNAVAILABLE,
+        "이 데스크톱에는 트레이 아이콘이 표시되지 않으므로 창을 닫으면 종료됩니다. 트레이를 사용할 수 있게 되면(GNOME에서는 AppIndicator 확장이 필요합니다) 이 설정을 껐다가 다시 켜세요.",
+    ),
+    (
+        SETTINGS_TRAY_FAILED,
+        "시스템 트레이에 아이콘을 추가하지 못해 창을 닫으면 종료됩니다. 이 설정을 껐다가 다시 켜면 다시 시도합니다.",
+    ),
+    (SETTINGS_MENU_BAR_TITLE, "메뉴 막대에서 계속 실행"),
+    (
+        SETTINGS_MENU_BAR_DESCRIPTION,
+        "창을 닫아도 Colab Playground가 계속 실행되며 아이콘이 메뉴 막대에 남습니다. 포트 포워딩은 열린 채로 유지되고 런타임 과금도 계속됩니다. 종료는 아이콘 메뉴에서 하세요.",
+    ),
+    (
+        SETTINGS_MENU_BAR_FAILED,
+        "메뉴 막대에 아이콘을 추가하지 못해 창을 닫으면 종료됩니다. 이 설정을 껐다가 다시 켜면 다시 시도합니다.",
+    ),
+    (TRAY_OPEN, "Colab Playground 열기"),
     (SETTINGS_ABOUT_TITLE, "정보"),
     (
         SETTINGS_ABOUT_DESCRIPTION,

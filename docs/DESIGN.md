@@ -134,6 +134,9 @@ Properties the code must keep. A change that breaks one is wrong even if every t
   brings the owner's window forward and exits, and `ctl` only asks the owner. An owner that
   ended, however it ended, does not block the next start. Where the folder cannot be locked at
   all, the app still starts, but without a control endpoint.
+- **The window closes into the tray only while the tray icon shows**, so the app never keeps
+  running out of the user's reach. Without the icon, closing the window quits, asking first while
+  runtimes bill.
 - **The control endpoint is reachable only from this computer and only by this user, and never
   returns a secret.** It listens on loopback only. A request without the owner's token, which is
   kept in a file only the user can read, gets nothing. The token is never on a command line or in

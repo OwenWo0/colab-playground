@@ -48,7 +48,9 @@ allow changes.
   loosens a cost guard), changing the defaults (the limits an agent works within), installing or
   removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
-  looks at.
+  looks at. The app already keeps running behind its tray icon once its window is closed
+  ([USAGE.md](USAGE.md#closing-the-window)), but it always starts with one, and it needs a desktop
+  to show the icon.
 - **Transferring files** to and from a runtime, beside running code there (`exec`). `colab
   upload` and `colab download` put the runtime's proxy token in the text of an HTTP error, so
   their errors must be cleaned before they reach an answer or a log. Before building it, look at

@@ -45,6 +45,9 @@ so is running a notebook as a job.
   app is closed. A spending cap and a balance floor are checked while the app runs. Balance, burn
   rate and time left are shown live.
 - **Port forwarding.** Connect a runtime port to `127.0.0.1` on your computer.
+- **Keeps running in the tray.** Closing the window leaves the app behind its tray icon (in the
+  menu bar on macOS), so forwards stay open and the guards keep checking
+  ([how](docs/USAGE.md#closing-the-window)).
 - **Plugins.** A manifest plus one script that runs only on the Colab runtime, never on your
   computer. Bundled: "Deploy a GGUF model" serves a Hugging Face GGUF model with llama.cpp
   (OpenAI-compatible API plus web chat) and picks the best quantisation that fits the GPU it gets.

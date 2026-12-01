@@ -46,7 +46,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_GENERAL_TITLE, "General"),
     (
         SETTINGS_GENERAL_DESCRIPTION,
-        "How Colab Playground looks and reads.",
+        "How Colab Playground looks and reads, and what closing its window does.",
     ),
     (SETTINGS_LANGUAGE_TITLE, "Language"),
     (
@@ -64,6 +64,29 @@ pub(super) const MESSAGES: Messages = &[
         SETTINGS_APPEARANCE_DESCRIPTION,
         "System follows your operating system's light or dark mode, even when it changes.",
     ),
+    (SETTINGS_TRAY_TITLE, "Keep running in the tray"),
+    (
+        SETTINGS_TRAY_DESCRIPTION,
+        "Closing the window leaves Colab Playground running, with its icon in the system tray. Port forwards stay open and runtimes keep billing. Quit from the icon's menu.",
+    ),
+    (
+        SETTINGS_TRAY_UNAVAILABLE,
+        "Your desktop shows no tray icons, so closing the window quits. Once it has a tray (on GNOME, the AppIndicator extension), turn this off and on again.",
+    ),
+    (
+        SETTINGS_TRAY_FAILED,
+        "The icon could not be added to the system tray, so closing the window quits. Turn this off and on to try again.",
+    ),
+    (SETTINGS_MENU_BAR_TITLE, "Keep running in the menu bar"),
+    (
+        SETTINGS_MENU_BAR_DESCRIPTION,
+        "Closing the window leaves Colab Playground running, with its icon in the menu bar. Port forwards stay open and runtimes keep billing. Quit from the icon's menu.",
+    ),
+    (
+        SETTINGS_MENU_BAR_FAILED,
+        "The icon could not be added to the menu bar, so closing the window quits. Turn this off and on to try again.",
+    ),
+    (TRAY_OPEN, "Open Colab Playground"),
     (SETTINGS_ABOUT_TITLE, "About"),
     (
         SETTINGS_ABOUT_DESCRIPTION,

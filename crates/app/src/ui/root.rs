@@ -18,7 +18,7 @@ use gpui::{
 use crate::{
     i18n::keys,
     platform::{self, Chrome},
-    state::AppState,
+    state::{AppState, WindowPlace},
     ui::{Inputs, dialogs, overlays, pages, sidebar, tagged, titlebar},
 };
 
@@ -136,12 +136,31 @@ impl RootView {
             ),
             fields: Default::default(),
         };
-        // Closing (system and drawn close alike) quits, asking first while runtimes still
-        // bill. The close itself never removes the window: quitting does. Ely keeps the check
-        // in a global, so it holds the state weakly.
+        // Closing (system and drawn close alike) closes the window into the tray while its
+        // icon shows. Otherwise it quits, asking first while runtimes still bill, and the close
+        // itself never removes the window: quitting does. Ely keeps the check in a global, so
+        // it holds the state and this view weakly.
         let guard = state.downgrade();
-        ely_gpui_component::shell::guard_close(window, cx, move |_, cx| {
-            guard.update(cx, |state, cx| state.request_quit(cx)).ok();
+        let root = cx.weak_entity();
+        ely_gpui_component::shell::guard_close(window, cx, move |window, cx| {
+            let Some(state) = guard.upgrade() else {
+                return false;
+            };
+            if state.read(cx).closes_to_tray() {
+                let place = WindowPlace {
+                    bounds: window.window_bounds(),
+                    display: window.display(cx).map(|display| display.id()),
+                };
+                let texts = root
+                    .upgrade()
+                    .map(|root| root.read(cx).inputs.texts(cx))
+                    .unwrap_or_default();
+                state.update(cx, |state, cx| {
+                    state.window_closed_to_tray(place, texts, cx)
+                });
+                return true;
+            }
+            state.update(cx, |state, cx| state.request_quit(cx));
             false
         });
         let subscriptions = vec![
@@ -246,9 +265,15 @@ impl RootView {
             });
             self.inputs.fields.insert(id, field);
         }
-        let pending = self
-            .state
-            .update(cx, |state, _| state.take_pending_inputs());
+        // A window that closed into the tray can still draw before it is gone (tests draw it
+        // at once): the texts wait for the next window.
+        let pending = self.state.update(cx, |state, _| {
+            if state.window_hidden() {
+                Vec::new()
+            } else {
+                state.take_pending_inputs()
+            }
+        });
         for pending in pending {
             if let Some(input) = self.inputs.slot(&pending.slot) {
                 input.update(cx, |input, cx| {
