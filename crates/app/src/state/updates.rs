@@ -472,8 +472,9 @@ impl AppState {
         }
     }
 
-    /// The dialog's close (Escape, the scrim, its close button): closes it before anything
-    /// starts or after a failure, cancels a download, and does nothing once installing.
+    /// The dialog's close (Escape; a click outside only while nothing is under way): closes it
+    /// before anything starts or after a failure, cancels a download, and does nothing once
+    /// installing.
     pub(crate) fn close_update_dialog(&mut self, cx: &mut Context<Self>) {
         match self.update_prompt().map(|prompt| &prompt.phase) {
             Some(UpdatePhase::Working(_)) if self.update_cancellable() => self.cancel_update(cx),

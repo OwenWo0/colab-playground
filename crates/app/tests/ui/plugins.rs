@@ -700,6 +700,37 @@ fn closing_the_install_confirmation_drops_the_staged_copy(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_click_outside_does_not_stop_the_check(cx: &mut TestAppContext) {
+    let fixture = tempfile::tempdir().expect("a fixture folder");
+    std::fs::write(fixture.path().join("plugin.toml"), FIXTURE_MANIFEST).expect("manifest");
+    std::fs::write(fixture.path().join("run.sh"), "#!/bin/bash\necho hello\n").expect("script");
+    let folder = fixture.path().display().to_string();
+    let mut app = TestApp::new(cx);
+    app.click(Route::Plugins.nav_selector());
+
+    // Drawn while it checks: a headless backend call runs to its end only at the next settle,
+    // which comes after the click has been handled.
+    app.update_and_draw(|state, cx| state.inspect_plugin(folder, cx));
+    assert!(matches!(
+        app.read(|state, _| state.overlay().cloned()),
+        Some(Overlay::InstallPlugin(InstallPrompt::Checking))
+    ));
+    app.click_outside_dialog();
+    assert!(
+        matches!(
+            app.read(|state, _| state.overlay().cloned()),
+            Some(Overlay::InstallPlugin(InstallPrompt::Preview(_)))
+        ),
+        "the check went on to its answer"
+    );
+    app.click_outside_dialog();
+    assert!(
+        app.read(|state, _| state.overlay().is_none()),
+        "with nothing under way, a click outside closes it"
+    );
+}
+
+#[gpui::test]
 fn closing_the_install_dialog_stops_its_check(cx: &mut TestAppContext) {
     let fixture = tempfile::tempdir().expect("a fixture folder");
     std::fs::write(fixture.path().join("plugin.toml"), FIXTURE_MANIFEST).expect("manifest");

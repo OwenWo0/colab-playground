@@ -358,6 +358,45 @@ fn a_cancelled_download_changes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_outside_closes_the_confirmation_but_never_cancels_the_download(cx: &mut TestAppContext) {
+    let mut app = confirming(cx, MockFailures::default());
+    app.click_outside_dialog();
+    assert_eq!(
+        phase(&mut app),
+        None,
+        "before anything starts, it closes the dialog"
+    );
+    assert_eq!(app.mock.update_installs(), 0);
+
+    app.click(UPDATE_NOTICE_INSTALL);
+    // Drawn while it downloads: a headless backend call runs to its end only at the next
+    // settle, which comes after the click has been handled.
+    app.update_and_draw(|state, cx| state.confirm_update(cx));
+    assert!(app.shown("update-phase preparing"));
+    app.click_outside_dialog();
+    assert_eq!(
+        app.mock.update_installs(),
+        1,
+        "the download went on to the end"
+    );
+    let simulated = app.text(keys::UPDATE_SIMULATED_TITLE);
+    assert!(app.toasts().contains(&simulated), "{:?}", app.toasts());
+}
+
+#[gpui::test]
+fn escape_cancels_the_download_as_cancel_does(cx: &mut TestAppContext) {
+    let mut app = confirming(cx, MockFailures::default());
+    app.update_and_draw(|state, cx| state.confirm_update(cx));
+    app.press("escape");
+    assert_eq!(phase(&mut app), None, "the dialog closes");
+    assert_eq!(app.mock.update_installs(), 0);
+    assert!(
+        app.shown(UPDATE_NOTICE_INSTALL),
+        "and it can be tried again"
+    );
+}
+
+#[gpui::test]
 fn the_dialog_opens_again_only_once_a_cancelled_download_has_returned(cx: &mut TestAppContext) {
     // The demo scenario has runtimes billing, so a quit asks first.
     let mut app = confirming(cx, MockFailures::default());

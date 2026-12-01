@@ -203,6 +203,18 @@ impl<'a> TestApp<'a> {
         click_at(self.cx, bounds.center());
     }
 
+    /// A left click on the scrim of the open dialog, halfway between the window's left edge and
+    /// the dialog, then settles. Dialogs are centred; the title strip and toasts, drawn over the
+    /// scrim, keep to the top and the corners.
+    pub fn click_outside_dialog(&mut self) {
+        let at = self.cx.update(|window, cx| {
+            let viewport = window.viewport_size();
+            let dialog = cx.theme().dialog_width().to_pixels(window.rem_size());
+            point((viewport.width - dialog) / 4.0, viewport.height / 2.0)
+        });
+        click_at(self.cx, at);
+    }
+
     /// Scrolls the page (mouse wheel over the page area) until the element carrying `selector`
     /// is inside the window.
     pub fn reveal(&mut self, selector: &str) {
