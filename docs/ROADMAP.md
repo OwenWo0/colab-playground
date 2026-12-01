@@ -84,14 +84,15 @@ implementation of the `Backend` trait beside the CLI one and the mock.
   ([RELEASING.md](RELEASING.md#the-downloads)). Each format needs its own step in `package.yml`
   (for example WiX for an MSI, `hdiutil` for a DMG) and a decision on what uninstalling does with
   the settings and data. An installer would also be the place to put a `colab-playground` command
-  on `PATH` for [`ctl`](USAGE.md#control-from-the-command-line).
+  on `PATH` for [`ctl`](USAGE.md#control-from-the-command-line), and on Linux to install the
+  launcher entry and icon that the archive's `share` holds, which are now copied by hand
+  ([USAGE.md](USAGE.md#add-it-to-the-applications-menu-on-linux)).
 - **Code signing and notarisation** are deliberately not planned for now, so Windows SmartScreen and
   macOS Gatekeeper ask users to confirm the first launch ([USAGE.md](USAGE.md#install-a-release)).
   Windows would need an Authenticode certificate or a signing service and a `signtool` step; macOS
   needs a paid Apple Developer ID, signing with the hardened runtime, notarisation with `notarytool`
   and stapling. The keys would live in Actions secrets.
-- Downloads for more targets: Windows and Linux on Arm64, macOS on Intel. Linux desktop integration
-  (a `.desktop` file and icon in the archive).
+- Downloads for more targets: Windows and Linux on Arm64, macOS on Intel.
 - A plugin index (discover and update plugins from inside the app).
 - Native-Windows CLI support (without WSL), ADC / gcloud authentication.
 - Operating sessions on a non-active account without switching (a per-operation account lock,
