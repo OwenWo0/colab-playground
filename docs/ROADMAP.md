@@ -34,18 +34,18 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
 ### Headless control
 
 `colab-playground ctl` reads what the running app shows (its status, the accounts, the sessions
-and the usage), and starts, stops and extends runtimes and opens and closes port forwards through
-it ([USAGE.md](USAGE.md#control-from-the-command-line)). The next steps keep the same footing:
-`ctl` asks the copy of the app that owns the state, nothing works until the user allows control
-from the command line, and nothing changes until they also allow changes.
+and the usage), and through it starts, stops and extends runtimes, sets an auto-stop on one that
+has none, opens and closes port forwards, refreshes the usage and the runtime list, and switches
+accounts ([USAGE.md](USAGE.md#control-from-the-command-line)). The next steps keep the same
+footing: `ctl` asks the copy of the app that owns the state, nothing works until the user allows
+control from the command line, and nothing changes until they also allow changes.
 
-- **More commands that change things:** run a plugin, switch account, and change an auto-stop in
-  the window's other ways, on the footing the others have: a preview unless `--yes` is given, and
-  an operation id for one that waits on a backend call. A secret reaches a command on standard
-  input, never as an argument. Asking for a fresh listing belongs here too: a usage refresh runs a
-  cost-guard round, which can stop a runtime.
-- **What stays in the window:** signing in, removing an account, changing the defaults (the
-  limits an agent works within), installing or removing a plugin, and updating the app.
+- **More commands that change things:** run a plugin, on the footing the others have: a preview
+  unless `--yes` is given, and an operation id for one that waits on a backend call. A secret
+  reaches a command on standard input, never as an argument.
+- **What stays in the window:** signing in, removing an account, cancelling an auto-stop (it
+  loosens a cost guard), changing the defaults (the limits an agent works within), installing or
+  removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at.
 - **An MCP layer** over the same commands, for agents that speak MCP.

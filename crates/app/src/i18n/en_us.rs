@@ -99,7 +99,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "Also allow changes"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "Those programs can then start runtimes on the active account, extend their auto-stop and forward their ports, and stop runtimes on any saved account. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
+        "Those programs can then start runtimes on the active account, extend or set their auto-stop and forward their ports, stop runtimes on any saved account, refresh usage and switch between saved accounts. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "Program to run"),
     (
@@ -137,6 +137,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_CLOSING_FORWARD_TOAST,
         "Closing the forward at localhost:{port}, as asked from the command line",
+    ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "Setting an auto-stop on {name}, as asked from the command line",
+    ),
+    (
+        CTL_REFRESHING_TOAST,
+        "Refreshing usage and runtimes, as asked from the command line",
+    ),
+    (
+        CTL_SWITCHING_TOAST,
+        "Switching to {email}, as asked from the command line",
     ),
     (TOAST_OPEN_FOLDER_FAILED_TITLE, "Couldn't open the folder"),
     (TOAST_SAVE_FAILED_TITLE, "Couldn't save settings"),
@@ -564,6 +576,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_EXTENSION_NOT_DUE,
         "Not extended: the command line can extend an auto-stop only when no more time is left than one extension adds. To add time now, use Extend on the runtime.",
+    ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "Not set: this runtime already has an auto-stop, which the command line moves only by extending it.",
     ),
     (ERR_BUSY, "Another account task is running."),
     (

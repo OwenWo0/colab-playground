@@ -1,16 +1,19 @@
-//! What `colab-playground ctl` may change: starting and stopping runtimes, extending their
-//! auto-stop, forwarding their ports, and the operations that follow those changes.
+//! What `colab-playground ctl` may change: starting and stopping runtimes, extending or setting
+//! their auto-stop, forwarding their ports, refreshing what the app shows, switching accounts,
+//! and the operations that follow those changes.
 //!
 //! A command that changes something changes nothing without `yes`: it answers with what it
 //! would do, from what the window's own confirmation shows, or is refused with the code the
 //! change would get. A start goes through the New session dialog's provision, and the rest
-//! through what the Sessions page's buttons call, so the window shows them, the quit prompt
-//! knows about them and the same limits hold. No argument loosens a cost guard; those stay with
-//! the person at the window. An extension adds what the window's Extend adds, and only once no
-//! more than that is left: a program in a loop could otherwise pile up time without end, and
-//! the runtime limit can be the only cost guard the user has on. A change that would get in the
-//! way of what the window is doing (closing, updating, changing accounts, a start under way, the
-//! New session dialog holding what someone entered) is refused, not queued.
+//! through what the window's own buttons call, so the window shows them, the quit prompt knows
+//! about them and the same limits hold. No argument loosens a cost guard; those stay with the
+//! person at the window, and so does cancelling an auto-stop. An extension adds what the
+//! window's Extend adds, and only once no more than that is left: a program in a loop could
+//! otherwise pile up time without end, and the runtime limit can be the only cost guard the user
+//! has on. Setting an auto-stop gives one only to a runtime that has none, so it cannot stand in
+//! for an extension. A change that would get in the way of what the window is doing (closing,
+//! updating, changing accounts, a start under way, a dialog holding what someone entered) is
+//! refused, not queued.
 //!
 //! Each change gets an operation id: every one waits on a backend call, which the owner, which
 //! answers one request at a time, never waits for. The record keeps the outcome itself, because
@@ -26,7 +29,7 @@ use std::{
 
 use colab_playground_core::{
     Error, ErrorKind,
-    accounts::AccountId,
+    accounts::{Account, AccountId},
     backend::{
         Extension, Runtime, RuntimeRef, accelerator_prefix, extension_due, generate_session_name,
     },
@@ -50,8 +53,8 @@ use super::{
 };
 use crate::{
     control::{
-        CancelArgs, CloseForwardArgs, Code, ExtendArgs, ForwardArgs, OperationState, StartArgs,
-        StopArgs,
+        CancelArgs, CloseForwardArgs, Code, ExtendArgs, ForwardArgs, OperationState, RefreshArgs,
+        SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs,
     },
     i18n::{keys, tr_args},
 };
@@ -133,7 +136,8 @@ impl Operations {
 
 struct Operation {
     id: String,
-    account: AccountId,
+    /// `None` for a refresh, which covers every saved account.
+    account: Option<AccountId>,
     email: Option<String>,
     /// Backend clock.
     started_at: Option<SystemTime>,
@@ -159,7 +163,7 @@ enum Kind {
         target: RuntimeRef,
         label: String,
         by: Duration,
-        outcome: Option<ExtendOutcome>,
+        outcome: Option<AutoStopOutcome>,
     },
     Forward {
         spec: TunnelSpec,
@@ -169,11 +173,30 @@ enum Kind {
     CloseForward {
         spec: TunnelSpec,
     },
+    SetAutoStop {
+        target: RuntimeRef,
+        label: String,
+        /// How far from when it is set.
+        stop_in: Duration,
+        outcome: Option<AutoStopOutcome>,
+    },
+    Refresh {
+        guard_round: bool,
+        /// Set once the usage is back: the number of listings begun by then. A listing begun
+        /// before may have read an account before the usage did, and before the round stopped
+        /// what crossed a limit.
+        listed_after: Option<u64>,
+    },
+    /// The operation's account is the one switched to.
+    SwitchAccount {
+        from: Option<AccountId>,
+        from_email: Option<String>,
+    },
 }
 
-/// Where an extension put the auto-stop.
+/// Where an extension, or an auto-stop set where there was none, put the auto-stop.
 #[derive(Serialize)]
-struct ExtendOutcome {
+struct AutoStopOutcome {
     #[serde(serialize_with = "serde_secs::serialize")]
     auto_stop_at: SystemTime,
     /// When the runtime stops itself, also with the app closed. `None`: nothing on the runtime
@@ -206,6 +229,9 @@ enum Preview<'a> {
     Extend(ExtendPreview<'a>),
     Forward(ForwardPreview<'a>),
     CloseForward(CloseForwardPreview<'a>),
+    SetAutoStop(SetAutoStopPreview<'a>),
+    Refresh(RefreshPreview<'a>),
+    SwitchAccount(SwitchAccountPreview<'a>),
     Cancel { operation: OperationAnswer<'a> },
 }
 
@@ -275,6 +301,41 @@ struct ForwardPreview<'a> {
     forward: ForwardAnswer<'a>,
 }
 
+/// What the card's "Set auto-stop in …" says.
+#[derive(Serialize)]
+struct SetAutoStopPreview<'a> {
+    runtime: RuntimeAnswer<'a>,
+    #[serde(serialize_with = "serde_dur::serialize")]
+    auto_stop_in: Duration,
+}
+
+/// What a refresh fetches, and what its cost-guard round checks.
+#[derive(Serialize)]
+struct RefreshPreview<'a> {
+    /// The accounts whose usage is fetched and whose runtimes are listed.
+    accounts: Vec<AccountAnswer<'a>>,
+    /// A cost-guard round comes with the refresh while the app manages runtimes, or cannot
+    /// tell yet whether it does.
+    guard_round: bool,
+    /// The runtimes the round checks against their limits, as `sessions` lists them; it stops
+    /// one that crossed a limit. `None` while the runtimes are not listed, or an account's
+    /// could not be.
+    guarded: Option<Vec<RuntimeAnswer<'a>>>,
+}
+
+/// What the switch dialog lists.
+#[derive(Serialize)]
+struct SwitchAccountPreview<'a> {
+    from: Option<AccountAnswer<'a>>,
+    to: AccountAnswer<'a>,
+    /// The forwards the switch closes.
+    forwards_closing: Vec<ShownForward<'a>>,
+    /// The runtimes on the account switched from, as `sessions` lists them. They keep running
+    /// and billing until their auto-stop, or, where there is none, until they are stopped.
+    /// `None` when that account's runtimes are not known.
+    runtimes_left_running: Option<Vec<RuntimeAnswer<'a>>>,
+}
+
 #[derive(Serialize)]
 struct CloseForwardPreview<'a> {
     forward: ShownForward<'a>,
@@ -324,7 +385,8 @@ struct OperationAnswer<'a> {
     started_at: Option<SystemTime>,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     ended_at: Option<SystemTime>,
-    account: AccountAnswer<'a>,
+    /// `None` for a refresh, which covers every saved account.
+    account: Option<AccountAnswer<'a>>,
     error: Option<&'a Error>,
 }
 
@@ -343,13 +405,25 @@ enum KindAnswer<'a> {
         runtime: TargetRuntime<'a>,
         #[serde(serialize_with = "serde_dur::serialize")]
         extend_by: Duration,
-        outcome: Option<&'a ExtendOutcome>,
+        outcome: Option<&'a AutoStopOutcome>,
     },
     Forward {
         forward: ForwardAnswer<'a>,
     },
     CloseForward {
         forward: ForwardAnswer<'a>,
+    },
+    SetAutoStop {
+        runtime: TargetRuntime<'a>,
+        #[serde(serialize_with = "serde_dur::serialize")]
+        auto_stop_in: Duration,
+        outcome: Option<&'a AutoStopOutcome>,
+    },
+    Refresh {
+        guard_round: bool,
+    },
+    SwitchAccount {
+        from: Option<AccountAnswer<'a>>,
     },
 }
 
@@ -466,7 +540,7 @@ impl AppState {
         let name = spec.name.clone();
         let id = self.operations.begin(|id| Operation {
             id,
-            account,
+            account: Some(account),
             email,
             started_at,
             ended_at: None,
@@ -499,15 +573,7 @@ impl AppState {
                 format!("{name} is being started already; wait for it, or cancel it, first"),
             ));
         }
-        // The open dialog holds what someone entered: the form, or after a start that failed or
-        // was cancelled, the values to try again with and why it ended. One that shows a
-        // runtime it started holds nothing more to act on.
-        let holds_a_form = matches!(self.overlay, Some(Overlay::NewSession))
-            && self
-                .new_session
-                .as_ref()
-                .is_some_and(|session| !matches!(session.phase, ProvisionPhase::Ready(_)));
-        if holds_a_form {
+        if self.new_session_holds_a_form() {
             return Err(Refusal::new(
                 Code::FormOpen,
                 "the New session dialog is open in the window with what was entered there; it \
@@ -529,8 +595,19 @@ impl AppState {
         Ok(active)
     }
 
+    /// Whether the New session dialog is open with what someone entered: the form, or after a
+    /// start that failed or was cancelled, the values to try again with and why it ended. One
+    /// that shows a runtime it started holds nothing more to act on.
+    fn new_session_holds_a_form(&self) -> bool {
+        matches!(self.overlay, Some(Overlay::NewSession))
+            && self
+                .new_session
+                .as_ref()
+                .is_some_and(|session| !matches!(session.phase, ProvisionPhase::Ready(_)))
+    }
+
     /// The active account and its email, or why nothing tied to it can happen now: a start, or
-    /// extending or forwarding one of its runtimes.
+    /// extending, setting an auto-stop on or forwarding one of its runtimes.
     fn active_account(&self) -> Result<(AccountId, Option<String>), Refusal> {
         self.changes_refusal()?;
         // What is tied to the active account would run under a switch or sign-in opened before
@@ -546,18 +623,7 @@ impl AppState {
                  or closed",
             ));
         }
-        if let Some(error) = self.backend_error() {
-            return Err(Refusal::new(
-                Code::NotReady,
-                format!("the backend could not start: {error}"),
-            ));
-        }
-        if self.ops.is_running(Op::Rebuild) {
-            return Err(Refusal::new(
-                Code::NotReady,
-                "the app is setting up the Colab CLI again after a change in Settings",
-            ));
-        }
+        self.backend_refusal()?;
         let email = match self.sign_in_status() {
             SignInStatus::SignedIn { email } => email,
             SignInStatus::Checking => {
@@ -624,8 +690,9 @@ impl AppState {
             return Err(Refusal::new(
                 Code::AccountNotActive,
                 format!(
-                    "{label} is on {}, and the active account is {}. Extending and forwarding \
-                     need the runtime's account to be the active one; switch to it in the window",
+                    "{label} is on {}, and the active account is {}. Extending, setting an \
+                     auto-stop and forwarding need the runtime's account to be the active one; \
+                     `switch-account` switches to it",
                     runtime
                         .account_email
                         .as_deref()
@@ -772,7 +839,7 @@ impl AppState {
         let started_at = self.backend_now();
         let id = self.operations.begin(|id| Operation {
             id,
-            account: target.account.clone(),
+            account: Some(target.account.clone()),
             email,
             started_at,
             ended_at: None,
@@ -857,7 +924,7 @@ impl AppState {
         let started_at = self.backend_now();
         let id = self.operations.begin(|id| Operation {
             id,
-            account: target.account.clone(),
+            account: Some(target.account.clone()),
             email,
             started_at,
             ended_at: None,
@@ -942,7 +1009,7 @@ impl AppState {
         let port = spec.remote_port.to_string();
         let id = self.operations.begin(|id| Operation {
             id,
-            account: spec.account.clone(),
+            account: Some(spec.account.clone()),
             email,
             started_at,
             ended_at: None,
@@ -998,7 +1065,7 @@ impl AppState {
         let port = spec.local_port.to_string();
         let id = self.operations.begin(|id| Operation {
             id,
-            account: spec.account.clone(),
+            account: Some(spec.account.clone()),
             email,
             started_at,
             ended_at: None,
@@ -1016,6 +1083,368 @@ impl AppState {
         }
         self.toast_from_command_line(keys::CTL_CLOSING_FORWARD_TOAST, &[("port", &port)], cx);
         self.operation_reply(&id)
+    }
+
+    /// `set-auto-stop`: gives a runtime on the active account whose auto-stop is off one, the
+    /// runtime limit from now, as the card's "Set auto-stop in …" does.
+    pub(super) fn control_set_auto_stop(
+        &mut self,
+        args: SetAutoStopArgs,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, Refusal> {
+        let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
+        let label = runtime_label(runtime);
+        // Only where there is none, as the card offers it: one that is there moves only by
+        // `extend`, never back to a runtime limit from now, which can cut short time someone
+        // added in the window. From the listing, which can be older than an auto-stop just
+        // set: core checks again with what it reads as it sets, and the operation fails with
+        // `has_auto_stop`.
+        if runtime.auto_stop_at.is_some() {
+            return Err(Refusal::new(
+                Code::HasAutoStop,
+                format!("{label} has an auto-stop already; `extend` moves it later"),
+            ));
+        }
+        // Where the card offers it: the stop goes on the runtime through the watchdog this app
+        // started there, which a runtime opened elsewhere does not have.
+        if !runtime.managed || runtime.id.name.is_none() {
+            return Err(Refusal::new(
+                Code::NotManaged,
+                format!(
+                    "{label} was not started by this app, which has no watchdog on it to give \
+                     an auto-stop; stop it when it is no longer needed"
+                ),
+            ));
+        }
+        let key = key_of(&runtime.id);
+        if self.ops.is_running(Op::Extend(key)) || self.ops.is_running(Op::CancelAutoStop(key)) {
+            return Err(Refusal::new(
+                Code::AutoStopChanging,
+                format!("the auto-stop of {label} is being changed already; ask again once it is"),
+            ));
+        }
+        let Some(stop_in) = self.rearm_duration() else {
+            return Err(Refusal::new(
+                Code::NoAutoStop,
+                "no runtime limit is set to put the auto-stop at",
+            ));
+        };
+        if !args.yes {
+            let preview = SetAutoStopPreview {
+                runtime: self.runtime_answer(runtime),
+                auto_stop_in: stop_in,
+            };
+            return Ok(self.reply(Body::Preview(Preview::SetAutoStop(preview))));
+        }
+        let target = runtime.id.clone();
+        let email = runtime.account_email.clone();
+        let started_at = self.backend_now();
+        let id = self.operations.begin(|id| Operation {
+            id,
+            account: Some(target.account.clone()),
+            email,
+            started_at,
+            ended_at: None,
+            state: OperationState::Running,
+            error: None,
+            kind: Kind::SetAutoStop {
+                target: target.clone(),
+                label: label.clone(),
+                stop_in,
+                outcome: None,
+            },
+        });
+        log::info!("control: setting an auto-stop on {label} as operation {id}");
+        self.set_auto_stop_for(target, stop_in, Some(id.clone()), cx);
+        self.toast_from_command_line(keys::CTL_SETTING_AUTO_STOP_TOAST, &[("name", &label)], cx);
+        self.operation_reply(&id)
+    }
+
+    /// `refresh`: fetches the usage of every saved account and lists their runtimes again, as
+    /// the window's refresh does, with the cost-guard round that comes with it.
+    pub(super) fn control_refresh(
+        &mut self,
+        args: RefreshArgs,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.changes_refusal()?;
+        let accounts = self.refresh_refusal()?;
+        // As the fetch decides it when it begins.
+        let guard_round = self.has_managed_runtimes();
+        if !args.yes {
+            // An account whose runtimes could not be listed may have some the round checks.
+            let guarded = self
+                .sessions
+                .runtimes
+                .ready()
+                .filter(|view| view.errors.is_empty())
+                .map(|view| {
+                    view.runtimes
+                        .iter()
+                        .filter(|runtime| runtime.managed)
+                        .map(|runtime| self.runtime_answer(runtime))
+                        .collect()
+                });
+            let preview = RefreshPreview {
+                accounts: accounts
+                    .iter()
+                    .map(|account| AccountAnswer {
+                        id: &account.id,
+                        email: account.email.as_deref(),
+                    })
+                    .collect(),
+                guard_round,
+                guarded,
+            };
+            return Ok(self.reply(Body::Preview(Preview::Refresh(preview))));
+        }
+        let started_at = self.backend_now();
+        let id = self.operations.begin(|id| Operation {
+            id,
+            account: None,
+            email: None,
+            started_at,
+            ended_at: None,
+            state: OperationState::Running,
+            error: None,
+            kind: Kind::Refresh {
+                guard_round,
+                listed_after: None,
+            },
+        });
+        log::info!("control: refreshing as operation {id}");
+        self.refresh_usage_for(id.clone(), cx);
+        self.toast_from_command_line(keys::CTL_REFRESHING_TOAST, &[], cx);
+        self.operation_reply(&id)
+    }
+
+    /// The saved accounts, or why a refresh cannot begin now.
+    fn refresh_refusal(&self) -> Result<&[Account], Refusal> {
+        self.backend_refusal()?;
+        if !self.cli_installed() {
+            return Err(Refusal::new(
+                Code::NotReady,
+                "the Colab CLI is not set up yet, so there is nothing to refresh",
+            ));
+        }
+        let accounts = match self.accounts() {
+            Load::Ready(view) => &view.accounts,
+            Load::Failed(error) => {
+                return Err(Refusal::new(
+                    Code::NotReady,
+                    format!("the accounts could not be loaded: {error}"),
+                ));
+            }
+            Load::Idle | Load::Loading => {
+                return Err(Refusal::new(
+                    Code::NotReady,
+                    "the accounts are not loaded yet",
+                ));
+            }
+        };
+        if accounts.is_empty() {
+            return Err(Refusal::new(
+                Code::NotReady,
+                "no account is saved yet, so there is nothing to refresh",
+            ));
+        }
+        if self.ops.is_running(Op::Usage) {
+            return Err(Refusal::new(
+                Code::AlreadyRefreshing,
+                "the usage is being fetched already; ask again once `usage` no longer shows \
+                 `refreshing`",
+            ));
+        }
+        Ok(accounts)
+    }
+
+    /// `switch-account`: makes a saved account the active one, as the window's switch does.
+    pub(super) fn control_switch_account(
+        &mut self,
+        args: SwitchAccountArgs,
+        cx: &mut Context<Self>,
+    ) -> Result<serde_json::Value, Refusal> {
+        self.changes_refusal()?;
+        // Each holds what someone is doing with the accounts in the window: a switch lists what
+        // it affects as it was when it opened, and a removal is meant for an account that is
+        // not the active one.
+        if matches!(
+            self.dialog,
+            Some(
+                AccountDialog::Switch { .. } | AccountDialog::Add(_) | AccountDialog::Remove { .. }
+            )
+        ) {
+            return Err(Refusal::new(
+                Code::AccountChanging,
+                "an account switch, sign-in or removal is open in the window; ask again once it \
+                 is done or closed",
+            ));
+        }
+        if self.account_change_block().is_some() {
+            return Err(Refusal::new(
+                Code::StartUnderWay,
+                "a runtime is being started or a plugin deployed, and the window changes \
+                 accounts only once that has ended or been cancelled",
+            ));
+        }
+        // These act on the active account: a start from the form would land on the account
+        // switched to, and a forward, or cancelling an auto-stop, would be refused there. The
+        // window's own switch closes them, as whoever switches there is the one who opened them.
+        let open = if self.new_session_holds_a_form() {
+            Some("the New session dialog")
+        } else {
+            match self.overlay {
+                Some(Overlay::Forward(_)) => Some("the forward dialog"),
+                Some(Overlay::CancelAutoStop(_)) => Some("the confirmation to cancel an auto-stop"),
+                _ => None,
+            }
+        };
+        if let Some(dialog) = open {
+            return Err(Refusal::new(
+                Code::FormOpen,
+                format!(
+                    "{dialog} is open in the window for the active account; it stays as it is, \
+                     so ask again once it is done or closed there"
+                ),
+            ));
+        }
+        self.backend_refusal()?;
+        match self.sign_in_status() {
+            SignInStatus::Checking => {
+                return Err(Refusal::new(
+                    Code::NotReady,
+                    "the app is still checking the Colab CLI and the accounts",
+                ));
+            }
+            SignInStatus::KeyringUnavailable(error) | SignInStatus::Failed(error) => {
+                return Err(Refusal::new(
+                    Code::NotReady,
+                    format!("the accounts could not be loaded: {error}"),
+                ));
+            }
+            SignInStatus::NeedsCli => {
+                return Err(Refusal::new(
+                    Code::NotReady,
+                    "the Colab CLI is not set up yet",
+                ));
+            }
+            SignInStatus::SignedOut
+            | SignInStatus::Unadopted { .. }
+            | SignInStatus::SignedIn { .. } => {}
+        }
+        let Some(view) = self.accounts.ready() else {
+            return Err(Refusal::new(
+                Code::NotReady,
+                "the accounts are not loaded yet",
+            ));
+        };
+        let wanted = args.account.as_str();
+        let target = view
+            .accounts
+            .iter()
+            .find(|account| account.id.as_str() == wanted)
+            .or_else(|| {
+                view.accounts.iter().find(|account| {
+                    account
+                        .email
+                        .as_deref()
+                        .is_some_and(|email| email.eq_ignore_ascii_case(wanted))
+                })
+            })
+            .ok_or_else(|| {
+                Refusal::new(
+                    Code::NoSuchAccount,
+                    format!(
+                        "no saved account has the email or id {wanted:?}; `accounts` lists them, \
+                         and an account is added in the window"
+                    ),
+                )
+            })?;
+        let to_label = target.email.as_deref().unwrap_or(target.id.as_str());
+        if view.active.as_ref() == Some(&target.id) {
+            return Err(Refusal::new(
+                Code::AlreadyActive,
+                format!("{to_label} is the active account already"),
+            ));
+        }
+        let from = view.active.as_ref().map(|id| AccountAnswer {
+            id,
+            email: self.account_email(id),
+        });
+        if !args.yes {
+            let forwards_closing = self
+                .tunnels()
+                .filter(|tunnel| !tunnel.state.is_terminal())
+                .map(|tunnel| ShownForward {
+                    info: tunnel,
+                    url: local_url(&tunnel.spec),
+                })
+                .collect();
+            let preview = SwitchAccountPreview {
+                runtimes_left_running: from.as_ref().and_then(|from| self.runtimes_of(from.id)),
+                from,
+                to: AccountAnswer {
+                    id: &target.id,
+                    email: target.email.as_deref(),
+                },
+                forwards_closing,
+            };
+            return Ok(self.reply(Body::Preview(Preview::SwitchAccount(preview))));
+        }
+        let (to, to_email) = (target.id.clone(), target.email.clone());
+        let to_label = to_label.to_owned();
+        let (from, from_email) = (
+            from.as_ref().map(|from| from.id.clone()),
+            from.and_then(|from| from.email.map(str::to_owned)),
+        );
+        let started_at = self.backend_now();
+        let id = self.operations.begin(|id| Operation {
+            id,
+            account: Some(to.clone()),
+            email: to_email,
+            started_at,
+            ended_at: None,
+            state: OperationState::Running,
+            error: None,
+            kind: Kind::SwitchAccount { from, from_email },
+        });
+        log::info!("control: switching to {to} as operation {id}");
+        self.switch_account_for(to, Some(id.clone()), cx);
+        self.toast_from_command_line(keys::CTL_SWITCHING_TOAST, &[("email", &to_label)], cx);
+        self.operation_reply(&id)
+    }
+
+    /// The runtimes on `account`, as `sessions` lists them; `None` while they are not known.
+    fn runtimes_of(&self, account: &AccountId) -> Option<Vec<RuntimeAnswer<'_>>> {
+        let view = self.sessions.runtimes.ready()?;
+        if view.errors.iter().any(|failed| &failed.account == account) {
+            return None;
+        }
+        Some(
+            view.runtimes
+                .iter()
+                .filter(|runtime| &runtime.id.account == account)
+                .map(|runtime| self.runtime_answer(runtime))
+                .collect(),
+        )
+    }
+
+    /// Why nothing that needs the backend can begin: it could not start, or the app is setting
+    /// it up again.
+    fn backend_refusal(&self) -> Result<(), Refusal> {
+        if let Some(error) = self.backend_error() {
+            return Err(Refusal::new(
+                Code::NotReady,
+                format!("the backend could not start: {error}"),
+            ));
+        }
+        if self.ops.is_running(Op::Rebuild) {
+            return Err(Refusal::new(
+                Code::NotReady,
+                "the app is setting up the Colab CLI again after a change in Settings",
+            ));
+        }
+        Ok(())
     }
 
     /// The one listed runtime with `wanted` as its session name or endpoint, on the account
@@ -1143,7 +1572,11 @@ impl AppState {
                     ),
                 ));
             }
-            Kind::Extend { .. } | Kind::CloseForward { .. } => {
+            Kind::Extend { .. }
+            | Kind::CloseForward { .. }
+            | Kind::SetAutoStop { .. }
+            | Kind::Refresh { .. }
+            | Kind::SwitchAccount { .. } => {
                 return Err(Refusal::new(
                     Code::NotCancellable,
                     "only a start can be cancelled; this operation ends on its own in a moment",
@@ -1162,22 +1595,83 @@ impl AppState {
         self.operation_reply(&args.id)
     }
 
-    /// The extension that operation `id` follows ended with `result`.
+    /// The extension, or the auto-stop set where there was none, that operation `id` follows
+    /// ended with `result`.
     pub(super) fn operation_extended(&mut self, id: &str, result: Result<&Extension, &Error>) {
         if let (
             Ok(set),
             Some(Operation {
-                kind: Kind::Extend { outcome, .. },
+                kind: Kind::Extend { outcome, .. } | Kind::SetAutoStop { outcome, .. },
                 ..
             }),
         ) = (result, self.operations.find_mut(id))
         {
-            *outcome = Some(ExtendOutcome {
+            *outcome = Some(AutoStopOutcome {
                 auto_stop_at: set.auto_stop_at(),
                 auto_stop_on_runtime_at: set.watchdog.enforced_deadline(),
             });
         }
         self.operation_ended(id, result.map(|_| None));
+    }
+
+    /// The usage that refresh `id` fetched is back; it waits for a listing begun from now on.
+    pub(super) fn operation_usage_back(&mut self, id: &str) {
+        let begun = self.sessions.listings;
+        if let Some(Operation {
+            kind: Kind::Refresh { listed_after, .. },
+            ..
+        }) = self.operations.find_mut(id)
+        {
+            *listed_after = Some(begun);
+        }
+    }
+
+    /// A listing ended, the one begun as number `listing`, with `error` when it failed as a
+    /// whole; or, with neither, a refresh's usage came back and asked for its listing. A refresh
+    /// whose usage is back ends once no listing runs or follows: the last one began after its
+    /// usage did, so it shows what its cost-guard round left, and the refresh fails when that
+    /// one failed. When none began after it, because what a listing needs (the CLI, a saved
+    /// account) went away meanwhile, the refresh fails too: `sessions` still shows what was
+    /// there before.
+    pub(super) fn operations_listed(&mut self, listing: Option<u64>, error: Option<&Error>) {
+        if self.ops.is_running(Op::Runtimes) {
+            return;
+        }
+        let unlisted = || {
+            if self.cli_installed() {
+                Error::new(ErrorKind::NoActiveAccount)
+                    .detail("no account is saved any more, so the runtimes were not listed")
+            } else {
+                Error::new(ErrorKind::NotInstalled)
+                    .detail("the Colab CLI is not set up any more, so the runtimes were not listed")
+            }
+        };
+        let ended: Vec<(String, Option<Error>)> = self
+            .operations
+            .list
+            .iter()
+            .filter(|operation| operation.state == OperationState::Running)
+            .filter_map(|operation| match operation.kind {
+                Kind::Refresh {
+                    listed_after: Some(after),
+                    ..
+                } => {
+                    let error = if listing.is_some_and(|listing| listing > after) {
+                        error.cloned()
+                    } else {
+                        Some(unlisted())
+                    };
+                    Some((operation.id.clone(), error))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, error) in ended {
+            match error {
+                Some(error) => self.operation_ended(&id, Err(&error)),
+                None => self.operation_ended(&id, Ok(None)),
+            }
+        }
     }
 
     /// The forward that operation `id` opens got `tunnel` as its id.
@@ -1294,6 +1788,25 @@ impl AppState {
             Kind::CloseForward { spec } => KindAnswer::CloseForward {
                 forward: ForwardAnswer::of(spec),
             },
+            Kind::SetAutoStop {
+                target,
+                label,
+                stop_in,
+                outcome,
+            } => KindAnswer::SetAutoStop {
+                runtime: TargetRuntime { id: target, label },
+                auto_stop_in: *stop_in,
+                outcome: outcome.as_ref(),
+            },
+            Kind::Refresh { guard_round, .. } => KindAnswer::Refresh {
+                guard_round: *guard_round,
+            },
+            Kind::SwitchAccount { from, from_email } => KindAnswer::SwitchAccount {
+                from: from.as_ref().map(|id| AccountAnswer {
+                    id,
+                    email: from_email.as_deref(),
+                }),
+            },
         };
         let running = operation.state == OperationState::Running;
         OperationAnswer {
@@ -1305,10 +1818,10 @@ impl AppState {
             state: operation.state,
             started_at: operation.started_at,
             ended_at: operation.ended_at,
-            account: AccountAnswer {
-                id: &operation.account,
+            account: operation.account.as_ref().map(|id| AccountAnswer {
+                id,
                 email: operation.email.as_deref(),
-            },
+            }),
             error: operation.error.as_ref(),
         }
     }

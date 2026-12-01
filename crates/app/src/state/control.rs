@@ -296,6 +296,9 @@ impl AppState {
             Command::Extend(args) => self.control_extend(args, cx),
             Command::Forward(args) => self.control_forward(args, cx),
             Command::CloseForward(args) => self.control_close_forward(args, cx),
+            Command::SetAutoStop(args) => self.control_set_auto_stop(args, cx),
+            Command::Refresh(args) => self.control_refresh(args, cx),
+            Command::SwitchAccount(args) => self.control_switch_account(args, cx),
             Command::Cancel(args) => self.control_cancel(args, cx),
             Command::Activate => Ok(serde_json::json!({})),
         };

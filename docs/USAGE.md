@@ -190,17 +190,19 @@ any saved account.
 ## Control from the command line
 
 `colab-playground ctl` lets a script or an AI agent read what the running app shows, and start,
-stop and extend runtimes and forward their ports through it, so the window shows what they do as
-it happens. It asks the running app and does nothing on its own: it never starts the app, signs in
-or runs `colab`.
+stop and extend runtimes, forward their ports, refresh what the app shows and switch accounts
+through it, so the window shows what they do as it happens. It asks the running app and does
+nothing on its own: it never starts the app, signs in or runs `colab`.
 
 1. Turn it on in Settings → Command line → "Allow control from the command line". It is off until
    you do, and while it is off every command answers `control_off`. On its own it lets programs
    read, not change anything.
 2. To let them change things too, also turn on "Also allow changes" below it: starting, stopping
-   and extending runtimes, and opening and closing port forwards. A runtime started or extended
-   this way uses compute units like any other. Until you do, every command that takes `--yes`
-   answers `changes_off`; turning the first switch off turns this one off as well.
+   and extending runtimes, setting an auto-stop on one that has none, opening and closing port
+   forwards, refreshing the usage (with the cost-guard round that comes with it) and switching
+   between saved accounts. A runtime started or extended this way uses compute units like any
+   other. Until you do, every command that takes `--yes` answers `changes_off`; turning the first
+   switch off turns this one off as well.
 3. Call the program you start the app with, followed by `ctl`: "Program to run", below the two
    switches, shows its path and copies it. The app does not add it to `PATH`, so in these
    examples `colab-playground` stands for that path (from source, use
@@ -217,6 +219,9 @@ or runs `colab`.
    colab-playground ctl extend a100-7f3a            # what an extension would do; --yes extends
    colab-playground ctl forward a100-7f3a --port 8000   # what a forward would do; --yes opens it
    colab-playground ctl close-forward 8000 --yes    # close the forward on localhost:8000
+   colab-playground ctl set-auto-stop a100-7f3a     # what auto-stop it would set; --yes sets it
+   colab-playground ctl refresh                     # what a refresh would fetch; --yes refreshes
+   colab-playground ctl switch-account lin@example.com  # what a switch would affect; --yes switches
    colab-playground ctl operation <id> --wait 600   # follow a change until it ends
    colab-playground ctl cancel <id> --yes           # cancel a start and give back what it got
    ```
@@ -248,15 +253,17 @@ or runs `colab`.
 | `quitting` | The app is closing, or restarting into an update (also while it asks whether to quit, or downloads an update). Ask again in a moment. |
 | `timeout` | The app did not answer in time. It leaves undone a request nobody waits for any more, so a change asked this way almost never still happens; after a `start --yes` that ended like this, look at `sessions` before asking again. |
 | `not_ready` | What the command needs is still loading (the accounts, the runtime list), or could not be loaded; the message says which. |
-| `no_active_account` | No account is active: none is signed in, the CLI is not set up, or it is signed in to an account the app has not saved. |
-| `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend` and `forward`, also while the switch or sign-in dialog is open there. |
+| `no_active_account` | No account is active: none is signed in, the CLI is not set up, or it is signed in to an account the app has not saved. `switch-account` makes a saved account the active one. |
+| `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend`, `set-auto-stop`, `forward` and `switch-account`, also while the switch or sign-in dialog is open there, and for `switch-account` the removal dialog too. |
 | `already_starting` | A runtime is being started already, from the window or the command line. |
-| `form_open` | The New session dialog is open in the window with what was entered there (the form, or a start that failed or was cancelled); it is left alone until it is started or closed there. |
+| `form_open` | The New session dialog is open in the window with what was entered there (the form, or a start that failed or was cancelled); it is left alone until it is started or closed there. For `switch-account`, also while the forward dialog or the confirmation to cancel an auto-stop is open: each acts on the active account. |
 | `session_limit_reached` | The active account has as many runtimes as this app starts per account (Settings → Defaults); the message names them. |
-| `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend` or `forward` named no listed runtime, or more than one. |
+| `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend`, `set-auto-stop` or `forward` named no listed runtime, or more than one. |
 | `already_stopping` | That runtime is being stopped already. |
-| `account_not_active` | `extend` and `forward` act only on runtimes of the active account, as the window does; accounts are switched in the window. |
-| `no_auto_stop` | `extend` named a runtime without an auto-stop: one opened in the browser or another tool, or one whose auto-stop is off because it was started without one or cancelled (the window can set one). |
+| `account_not_active` | `extend`, `set-auto-stop` and `forward` act only on runtimes of the active account, as the window does; `switch-account` changes it. |
+| `no_auto_stop` | `extend` named a runtime without an auto-stop: one opened in the browser or another tool, or one whose auto-stop is off because it was started without one or cancelled (`set-auto-stop` gives one to a runtime this app started). |
+| `has_auto_stop` | `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it. Right after an auto-stop was set it can come as a failed operation instead. |
+| `not_managed` | `set-auto-stop` named a runtime this app did not start (opened in the browser or another tool), which has no watchdog of the app's to put an auto-stop on. |
 | `auto_stop_changing` | That runtime's auto-stop is being extended, set or cancelled already. |
 | `extension_not_due` | `extend` named a runtime with more time left before its auto-stop than one extension adds; ask again once that much or less is left. Right after an extension it can come as a failed operation instead. |
 | `unnamed_runtime` | `forward` named a runtime opened in the browser, which has no session name to reach it by. |
@@ -264,6 +271,10 @@ or runs `colab`.
 | `already_forwarding` | That port of that runtime is being forwarded already. |
 | `no_such_forward`, `ambiguous_forward` | `close-forward` named a port that no forward listens on, or one that more than one forward is listed on (close those in the window). |
 | `already_closing` | That forward is being closed already. |
+| `already_refreshing` | The usage is being fetched already, by the window, its timer or the command line; ask again once `usage` no longer shows `refreshing`. |
+| `no_such_account` | `switch-account` named no saved account. |
+| `already_active` | `switch-account` named the account that is active already. |
+| `start_under_way` | `switch-account` was asked while a runtime is being started or a plugin deployed; as in the window, accounts change only once that has ended or been cancelled. |
 | `unknown_operation` | This run of the app has no operation with that id. |
 | `operation_ended`, `not_cancellable` | `cancel` was asked for an operation that has ended, or for one that is not a start. |
 | `connection_failed`, `bad_response` | Something other than the app answered, or the connection broke. |
@@ -322,8 +333,8 @@ Changing things:
   counts the runtime like any other, and the same limits apply.
 - **Refused, not queued.** A change that cannot happen now (another start under way, an account
   being switched, the limit reached, the app closing, that runtime's auto-stop or forward being
-  changed already, an extension that is not due yet) is refused with its code, and nothing waits
-  to happen later.
+  changed already, an extension that is not due yet, a refresh under way) is refused with its
+  code, and nothing waits to happen later.
 - **`start`** starts a runtime on the active account. `--hardware` is `CPU`, `T4`, `L4`, `G4`,
   `A100`, `H100`, `V5E1` or `V6E1` (any case), `--name` a session name; everything else comes from
   Settings → Defaults, as the New session dialog fills it in. No option changes a limit (the
@@ -368,17 +379,56 @@ Changing things:
   or clears one there that failed, as its close button in the window does. Its runtime keeps running and
   billing: the preview holds `forward` (as in `sessions`, with its `url`) and `stops_billing`,
   which is always `false`.
+- **`set-auto-stop <runtime>`** gives a runtime on the active account whose auto-stop is off one,
+  as the card's "Set auto-stop in …" does: the runtime limit in Settings → Defaults from now, or
+  two hours without one. The stop goes on the runtime, so it holds with the app closed, unless
+  the runtime cannot start its watchdog again. No option chooses another time. Only a runtime
+  this app started can get one (`not_managed` for the others), and only one that has none
+  (`has_auto_stop`): an auto-stop that is there is moved by `extend`, which never puts it more
+  than two extensions away. Right after an auto-stop was set, before `sessions` shows it, the
+  request can be accepted and the operation then end `failed` with the error `has_auto_stop`.
+  Cancelling an auto-stop stays in the window, because it loosens a cost guard. `<runtime>` and
+  `--account` name it as for `stop`. The preview holds `runtime` (as in `sessions`) and
+  `auto_stop_in`. Once the operation succeeded, its `outcome` holds `auto_stop_at` and
+  `auto_stop_on_runtime_at`, as an extension's does (`null`: the watchdog could not be started,
+  so the stop holds only while the app runs).
+- **`refresh`** fetches the usage of every saved account and lists their runtimes again, as the
+  window's refresh does. While the app manages runtimes, the cost-guard round that comes with it
+  stops any of them that crossed one of its limits, as the rounds the app runs on its own do;
+  that is why it needs changes allowed. The preview holds `accounts` (`id`, `email`), whose
+  usage is fetched and whose runtimes are listed, `guard_round`, whether a round comes with it,
+  and `guarded`, the runtimes the round checks (as in `sessions`; `null` while the runtimes are
+  not listed, or an account's could not be). The operation ends once the usage is back and the
+  runtimes have been listed again after it, so `usage` and `sessions` then show what it found; a
+  runtime the round stopped is in `ended` with the reason `guard`. It also succeeds when an
+  account could not be read: that account is marked in `usage` and `sessions` as the window
+  marks it. It fails only when the usage or the runtimes could not be fetched at all, or when
+  the runtimes could not be listed again because the CLI or the last saved account went away
+  meanwhile.
+- **`switch-account <account>`** makes a saved account the active one, as the window's switch
+  does. `<account>` is an email, in any case, or an account id, as `accounts` lists them. The
+  preview holds what the switch dialog lists: `from` (`null` when no saved account is active) and
+  `to`, each with `id` and `email`; `forwards_closing`, the forwards the switch closes (as in
+  `sessions`, with their `url`); and `runtimes_left_running`, the runtimes on the account
+  switched from, as in `sessions` (`null` when that account's runtimes are not known). Those keep
+  running and billing until their auto-stop, or, where there is none, until they are stopped. An
+  auto-stop whose `auto_stop_on_runtime_at` is `null` holds only while the app runs, whichever
+  account is active. Signing in and removing an account stay in the window.
 - **Operations.** Every change answers `--yes` at once with `{"operation": {…}}`, as
   `ctl operation <id>` shows it: each waits on Colab or on a forward's connection, which takes
   seconds or longer, and the app answers one request at a time. An operation has `id`, `kind`
-  (`start`, `stop`, `extend`, `forward` or `close_forward`), `state` (`running`, `succeeded`,
-  `failed` with an `error`, or `cancelled`), `cancelling`, `started_at`, `ended_at` and `account`
-  (`id`, `email`). By kind, it has `runtime` (for a start `name`, `accelerator`, `high_mem`; for a
-  stop or an extension `id`, `label`) or `forward` (as in the preview of `forward`); an extension
-  also has `extend_by` and `outcome`. A start also has `progress`, its steps as the window lists
-  them (each with an `event` such as `allocating`, `probed`, `releasing`, `retrying` or `ready`),
-  and once it succeeded `outcome` (`name`, `hardware`, `attempts`, `below_spec`, `watchdog`,
-  `started_at`). `ok` only says that the app answered; how the operation went is its `state`.
+  (`start`, `stop`, `extend`, `forward`, `close_forward`, `set_auto_stop`, `refresh` or
+  `switch_account`), `state` (`running`, `succeeded`, `failed` with an `error`, or `cancelled`),
+  `cancelling`, `started_at`, `ended_at` and `account` (`id`, `email`: the account it acts on, the
+  one switched to for a switch, and `null` for a refresh, which covers every saved account). By
+  kind, it has `runtime` (for a start `name`, `accelerator`, `high_mem`; for a stop, an
+  extension or a set auto-stop `id`, `label`) or `forward` (as in the preview of `forward`); an
+  extension also has `extend_by` and `outcome`, and a set auto-stop `auto_stop_in` and `outcome`.
+  A refresh has `guard_round`, and a switch `from` (`id`, `email`; `null` when no saved account
+  was active). A start also has `progress`, its steps as the window lists them (each with an
+  `event` such as `allocating`, `probed`, `releasing`, `retrying` or `ready`), and once it
+  succeeded `outcome` (`name`, `hardware`, `attempts`, `below_spec`, `watchdog`, `started_at`).
+  `ok` only says that the app answered; how the operation went is its `state`.
 - **Waiting:** `operation <id> --wait <seconds>` asks again until the operation ends or the time
   is up, then answers as `operation <id>` does. A wait that runs out answers with the operation
   still `running`: that is not a failure, and the operation goes on.

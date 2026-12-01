@@ -62,6 +62,9 @@ pub enum Command {
     Extend(ExtendArgs),
     Forward(ForwardArgs),
     CloseForward(CloseForwardArgs),
+    SetAutoStop(SetAutoStopArgs),
+    Refresh(RefreshArgs),
+    SwitchAccount(SwitchAccountArgs),
     Operation(OperationArgs),
     Cancel(CancelArgs),
 }
@@ -87,13 +90,17 @@ impl Command {
             Command::Extend(_) => "extend",
             Command::Forward(_) => "forward",
             Command::CloseForward(_) => "close-forward",
+            Command::SetAutoStop(_) => "set-auto-stop",
+            Command::Refresh(_) => "refresh",
+            Command::SwitchAccount(_) => "switch-account",
             Command::Operation(_) => "operation",
             Command::Cancel(_) => "cancel",
         }
     }
 
     /// Whether the command can change something, so it needs the user's second permission.
-    /// Its preview is included: it is the same command asked without `yes`.
+    /// Its preview is included: it is the same command asked without `yes`. A refresh counts:
+    /// it runs a cost-guard round, which stops a runtime that crossed a limit.
     pub fn changes(&self) -> bool {
         matches!(
             self,
@@ -102,6 +109,9 @@ impl Command {
                 | Command::Extend(_)
                 | Command::Forward(_)
                 | Command::CloseForward(_)
+                | Command::SetAutoStop(_)
+                | Command::Refresh(_)
+                | Command::SwitchAccount(_)
                 | Command::Cancel(_)
         )
     }
@@ -177,6 +187,40 @@ pub struct ForwardArgs {
 #[serde(deny_unknown_fields)]
 pub struct CloseForwardArgs {
     pub local_port: u16,
+    #[serde(default)]
+    pub yes: bool,
+}
+
+/// Gives a runtime whose auto-stop is off one, as the card's "Set auto-stop in …" does: the
+/// runtime limit from now. The caller chooses no time, and a runtime that has an auto-stop is
+/// extended instead, so nothing here moves an auto-stop later than `extend` would.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetAutoStopArgs {
+    /// A session name or an endpoint, as `sessions` lists them.
+    pub runtime: String,
+    /// An account's email or id, for a name that more than one account has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub yes: bool,
+}
+
+/// Fetches the usage of every saved account and lists their runtimes again, as the window's
+/// refresh does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshArgs {
+    #[serde(default)]
+    pub yes: bool,
+}
+
+/// Makes a saved account the active one, as the window's switch does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchAccountArgs {
+    /// The account's email or id, as `accounts` lists them.
+    pub account: String,
     #[serde(default)]
     pub yes: bool,
 }
@@ -271,6 +315,20 @@ pub enum Code {
     AmbiguousForward,
     /// That forward is being closed already.
     AlreadyClosing,
+    /// `set-auto-stop` named a runtime that has an auto-stop; `extend` moves it.
+    HasAutoStop,
+    /// `set-auto-stop` named a runtime this app did not start, so it has no watchdog to arm.
+    NotManaged,
+    /// A refresh of the usage is under way already, from the window, its timer or the command
+    /// line.
+    AlreadyRefreshing,
+    /// No saved account has that email or id.
+    NoSuchAccount,
+    /// That account is the active one already.
+    AlreadyActive,
+    /// A runtime is being started or a plugin deployed, which the window lets end before it
+    /// changes accounts.
+    StartUnderWay,
     /// This run of the app has no operation with that id (it never had, forgot it, or the id
     /// is from before the app restarted).
     UnknownOperation,
@@ -419,8 +477,8 @@ mod tests {
     use colab_playground_core::{backend::BackendKind as Flavor, sessions::Accelerator};
 
     use super::{
-        CloseForwardArgs, Code, Command, ForwardArgs, Request, Response, StartArgs, StopArgs,
-        Token, endpoint_file, lock_file,
+        CloseForwardArgs, Code, Command, ForwardArgs, RefreshArgs, Request, Response, StartArgs,
+        StopArgs, SwitchAccountArgs, Token, endpoint_file, lock_file,
     };
 
     #[test]
@@ -497,8 +555,25 @@ mod tests {
                 yes: true,
             })
         );
+        let switch: Command = serde_json::from_str(
+            r#"{"command":"switch_account","args":{"account":"lin@example.com","yes":true}}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            switch,
+            Command::SwitchAccount(SwitchAccountArgs {
+                account: "lin@example.com".into(),
+                yes: true,
+            })
+        );
+        let refresh: Command =
+            serde_json::from_str(r#"{"command":"refresh","args":{}}"#).expect("parses");
+        assert_eq!(refresh, Command::Refresh(RefreshArgs { yes: false }));
         for refused in [
             r#"{"command":"stop","args":{"runtime":"t4-91c2","force":true}}"#,
+            r#"{"command":"set_auto_stop","args":{"runtime":"t4-91c2","in":600}}"#,
+            r#"{"command":"refresh","args":{"account":"lin"}}"#,
+            r#"{"command":"switch_account","args":{}}"#,
             r#"{"command":"stop"}"#,
             r#"{"command":"start","args":{"yes":"true"}}"#,
             r#"{"command":"status","args":{"account":"lin"}}"#,

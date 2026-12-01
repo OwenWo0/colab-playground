@@ -10,7 +10,8 @@ use std::time::Duration;
 use colab_playground::{
     control::{
         self, CancelArgs, Claim, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs,
-        OperationArgs, Owner, Response, StartArgs, StopArgs,
+        OperationArgs, Owner, RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs,
+        SwitchAccountArgs,
     },
     i18n::{self, keys},
     route::Route,
@@ -26,7 +27,7 @@ use colab_playground::{
 };
 use colab_playground_core::{
     CancelToken,
-    backend::{Backend, BackendKind as Flavor},
+    backend::{Backend, BackendKind as Flavor, RuntimeRef},
     guard::USAGE_STALE_AFTER,
     mock::{MockFailures, MockScenario},
     sessions::Accelerator,
@@ -1075,6 +1076,16 @@ fn what_is_not_loaded_yet_is_not_ready_rather_than_absent(cx: &mut TestAppContex
         refusal(answer(cx, forward("a100-7f3a", None, None, true))),
         Code::NotReady
     );
+    assert_eq!(
+        refusal(answer(cx, set_auto_stop("a100-7f3a", true))),
+        Code::NotReady
+    );
+    assert_eq!(refusal(answer(cx, refresh(true))), Code::NotReady);
+    assert_eq!(
+        refusal(answer(cx, switch_account("lin@example.com", true))),
+        Code::NotReady,
+        "not that no such account is saved"
+    );
 }
 
 fn extend(runtime: &str, account: Option<&str>, yes: bool) -> Command {
@@ -1590,5 +1601,483 @@ fn closing_a_forward_leaves_the_runtime_billing(cx: &mut TestAppContext) {
     assert_eq!(
         refusal(ask(&mut app, close_forward(8000, true))),
         Code::NoSuchForward
+    );
+}
+
+fn set_auto_stop(runtime: &str, yes: bool) -> Command {
+    Command::SetAutoStop(SetAutoStopArgs {
+        runtime: runtime.into(),
+        account: None,
+        yes,
+    })
+}
+
+fn refresh(yes: bool) -> Command {
+    Command::Refresh(RefreshArgs { yes })
+}
+
+fn switch_account(account: &str, yes: bool) -> Command {
+    Command::SwitchAccount(SwitchAccountArgs {
+        account: account.into(),
+        yes,
+    })
+}
+
+/// The id of the listed runtime with session name `name`.
+fn runtime_ref(app: &mut TestApp<'_>, name: &str) -> RuntimeRef {
+    app.read(|state, _| {
+        state
+            .runtimes()
+            .ready()
+            .and_then(|view| {
+                view.runtimes
+                    .iter()
+                    .find(|runtime| runtime.id.name.as_deref() == Some(name))
+            })
+            .map(|runtime| runtime.id.clone())
+            .unwrap_or_else(|| panic!("{name} is listed"))
+    })
+}
+
+#[gpui::test]
+fn an_auto_stop_is_set_only_where_there_is_none(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
+    on_sessions(&mut app);
+    for yes in [false, true] {
+        assert_eq!(
+            refusal(ask(&mut app, set_auto_stop("a100-7f3a", yes))),
+            Code::HasAutoStop,
+            "one it has is moved by extend, which keeps it within two extensions"
+        );
+    }
+    let endpoint = browser_runtime(&mut app);
+    assert_eq!(
+        refusal(ask(&mut app, set_auto_stop(&endpoint, false))),
+        Code::NotManaged
+    );
+    assert_eq!(
+        refusal(ask(&mut app, set_auto_stop("cpu-0b5e", false))),
+        Code::AccountNotActive
+    );
+
+    let a100 = runtime_ref(&mut app, "a100-7f3a");
+    app.update(|state, cx| state.cancel_auto_stop(a100.clone(), cx));
+    app.settle();
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"],
+        Value::Null
+    );
+    let preview = data(ask(&mut app, set_auto_stop("a100-7f3a", false)));
+    let preview = &preview["preview"];
+    assert_eq!(preview["runtime"]["label"], "a100-7f3a");
+    assert_eq!(preview["runtime"]["auto_stop_at"], Value::Null);
+    assert_eq!(
+        preview["auto_stop_in"], 7200,
+        "what the card's Set auto-stop puts it at: the default runtime limit"
+    );
+    app.settle();
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"],
+        Value::Null,
+        "a preview sets nothing"
+    );
+
+    let (setting, id) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
+    assert_eq!(setting["kind"], "set_auto_stop");
+    assert_eq!(setting["state"], "running");
+    assert_eq!(setting["runtime"]["label"], "a100-7f3a");
+    assert_eq!(setting["auto_stop_in"], 7200);
+    assert_eq!(setting["outcome"], Value::Null);
+    assert_eq!(setting["account"]["email"], "ada@example.com");
+    let notice = toast_text(&mut app, keys::CTL_SETTING_AUTO_STOP_TOAST, "a100-7f3a");
+    assert!(app.toasts().contains(&notice));
+    assert_eq!(
+        refusal(ask(&mut app, set_auto_stop("a100-7f3a", true))),
+        Code::AutoStopChanging,
+        "refused, not queued"
+    );
+    assert_eq!(
+        refusal(ask(&mut app, extend("a100-7f3a", None, true))),
+        Code::NoAutoStop,
+        "the listing shows none yet, and extend does not stand in for it"
+    );
+    assert_eq!(
+        refusal(ask(&mut app, cancel(&id, true))),
+        Code::NotCancellable
+    );
+
+    app.settle();
+    let (ended, _) = followed(ask(&mut app, operation(&id)));
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    let at = ended["outcome"]["auto_stop_at"]
+        .as_u64()
+        .expect("the new auto-stop");
+    let started = ended["started_at"].as_u64().expect("when it began");
+    assert!(at >= started + 7200, "{ended}");
+    assert_eq!(
+        ended["outcome"]["auto_stop_on_runtime_at"], at,
+        "the runtime stops itself then, also with the app closed"
+    );
+    let listed = listed_runtime(&mut app, "a100-7f3a");
+    assert_eq!(listed["auto_stop_at"], at, "as `sessions` lists it");
+    assert_eq!(listed["auto_stop_on_runtime_at"], at);
+    assert_eq!(
+        refusal(ask(&mut app, set_auto_stop("a100-7f3a", true))),
+        Code::HasAutoStop
+    );
+
+    // Where the watchdog cannot start again, the stop is the app's alone, and the answer says so.
+    app.update(|state, cx| state.cancel_auto_stop(a100, cx));
+    app.settle();
+    app.set_failures(MockFailures {
+        watchdog_restart_fails: true,
+        ..MockFailures::default()
+    });
+    let (_, id) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
+    app.settle();
+    let (ended, _) = followed(ask(&mut app, operation(&id)));
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    assert!(ended["outcome"]["auto_stop_at"].is_u64(), "{ended}");
+    assert_eq!(ended["outcome"]["auto_stop_on_runtime_at"], Value::Null);
+}
+
+/// The listing is read again only after an auto-stop is set, so a second one asked before that
+/// passes the check at the request; core finds the auto-stop and refuses it.
+#[gpui::test]
+fn an_auto_stop_the_listing_does_not_show_yet_still_counts(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
+    let a100 = runtime_ref(&mut app, "a100-7f3a");
+    app.update(|state, cx| state.cancel_auto_stop(a100, cx));
+    app.settle();
+    let listings = app.mock.runtime_listings();
+    let (_, first) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
+    let ended = run_until_ended(&mut app, &first);
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    let set = ended["outcome"]["auto_stop_at"]
+        .as_u64()
+        .expect("the new auto-stop");
+    assert_eq!(
+        app.mock.runtime_listings(),
+        listings,
+        "the runtimes are not listed again yet"
+    );
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"],
+        Value::Null
+    );
+
+    let (asked, second) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
+    assert_eq!(asked["state"], "running", "the old listing lets it through");
+    app.settle();
+    let (ended, _) = followed(ask(&mut app, operation(&second)));
+    assert_eq!(ended["state"], "failed", "{ended}");
+    assert_eq!(ended["error"]["kind"], "has_auto_stop", "{ended}");
+    assert_eq!(ended["outcome"], Value::Null);
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"],
+        set,
+        "where the first one put it"
+    );
+    let message = app.text(keys::ERR_HAS_AUTO_STOP);
+    assert!(app.toasts().contains(&message), "{:?}", app.toasts());
+}
+
+#[gpui::test]
+fn a_refresh_ends_once_the_runtimes_are_listed_again(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
+    let preview = data(ask(&mut app, refresh(false)));
+    let preview = &preview["preview"];
+    let emails: Vec<&Value> = preview["accounts"]
+        .as_array()
+        .expect("the accounts")
+        .iter()
+        .map(|account| &account["email"])
+        .collect();
+    assert_eq!(emails, ["ada@example.com", "lin@example.com"]);
+    assert_eq!(preview["guard_round"], true, "the app manages runtimes");
+    let guarded: Vec<&Value> = preview["guarded"]
+        .as_array()
+        .expect("listed")
+        .iter()
+        .map(|runtime| &runtime["label"])
+        .collect();
+    assert_eq!(
+        guarded,
+        ["a100-7f3a", "t4-91c2", "cpu-0b5e"],
+        "those this app started; the one opened in the browser has no limits to check"
+    );
+    assert_eq!(
+        data(ask(&mut app, Command::Usage))["refreshing"],
+        false,
+        "a preview fetches nothing"
+    );
+
+    // Past the A100's auto-stop on the mock's clock alone, so the poller stays asleep.
+    let left = seconds_left(&mut app, "a100-7f3a");
+    app.clock.advance(Duration::from_secs(left + 60));
+    let listings = app.mock.runtime_listings();
+    let (refreshing, id) = followed(ask(&mut app, refresh(true)));
+    assert_eq!(refreshing["kind"], "refresh");
+    assert_eq!(refreshing["state"], "running");
+    assert_eq!(refreshing["guard_round"], true);
+    assert_eq!(
+        refreshing["account"],
+        Value::Null,
+        "it covers every saved account"
+    );
+    let notice = app.text(keys::CTL_REFRESHING_TOAST);
+    assert!(app.toasts().contains(&notice));
+    assert_eq!(data(ask(&mut app, Command::Usage))["refreshing"], true);
+    assert_eq!(
+        refusal(ask(&mut app, refresh(true))),
+        Code::AlreadyRefreshing,
+        "refused, not queued"
+    );
+    assert_eq!(
+        refusal(ask(&mut app, cancel(&id, true))),
+        Code::NotCancellable
+    );
+
+    let ended = run_until_ended(&mut app, &id);
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    assert!(app.mock.runtime_listings() > listings);
+    let sessions = data(ask(&mut app, Command::Sessions));
+    assert_eq!(
+        sessions["refreshing"], false,
+        "no listing is left to come: {sessions}"
+    );
+    // Its cost-guard round stopped every runtime past its runtime limit, and the listing it
+    // waited for shows only the one opened in the browser.
+    let ended: Vec<(&Value, &Value)> = sessions["ended"]
+        .as_array()
+        .expect("ended")
+        .iter()
+        .map(|ended| (&ended["label"], &ended["reason"]))
+        .collect();
+    assert!(
+        ended.contains(&(&Value::from("a100-7f3a"), &Value::from("guard"))),
+        "{sessions}"
+    );
+    let left = listed(&mut app);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0]["managed"], false);
+}
+
+#[gpui::test]
+fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
+    app.set_failures(MockFailures {
+        usage_fetch_fails: true,
+        ..MockFailures::default()
+    });
+    let (_, id) = followed(ask(&mut app, refresh(true)));
+    app.settle();
+    let (ended, _) = followed(ask(&mut app, operation(&id)));
+    assert_eq!(
+        ended["state"], "succeeded",
+        "it ran; what it could not fetch is marked where it shows: {ended}"
+    );
+    let usage = data(ask(&mut app, Command::Usage));
+    let accounts = usage["accounts"].as_array().expect("the accounts");
+    assert!(
+        accounts.iter().all(|account| account["error"].is_object()),
+        "as the window marks it: {usage}"
+    );
+
+    // An account whose runtimes could not be listed may have some the round checks.
+    app.set_failures(MockFailures {
+        unlisted_accounts: vec!["lin@example.com".into()],
+        ..MockFailures::default()
+    });
+    let (_, id) = followed(ask(&mut app, refresh(true)));
+    app.settle();
+    assert_eq!(
+        followed(ask(&mut app, operation(&id))).0["state"],
+        "succeeded"
+    );
+    let preview = data(ask(&mut app, refresh(false)));
+    assert_eq!(preview["preview"]["guard_round"], true);
+    assert_eq!(
+        preview["preview"]["guarded"],
+        Value::Null,
+        "not a list that leaves out the runtimes of lin@example.com: {preview}"
+    );
+
+    // Nothing listed that the app manages, and still a round: it checks what the app started
+    // on the accounts that could not be listed.
+    app.set_failures(MockFailures {
+        unlisted_accounts: vec!["ada@example.com".into(), "lin@example.com".into()],
+        ..MockFailures::default()
+    });
+    app.update(|state, cx| state.load_runtimes(cx));
+    app.settle();
+    let preview = data(ask(&mut app, refresh(false)));
+    assert_eq!(preview["preview"]["guard_round"], true, "{preview}");
+    assert_eq!(preview["preview"]["guarded"], Value::Null);
+
+    app.update(|state, cx| state.request_quit(cx));
+    assert_eq!(refusal(ask(&mut app, refresh(true))), Code::Quitting);
+}
+
+#[gpui::test]
+fn a_refresh_needs_a_saved_account(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(
+        cx,
+        changes_allowed(CHANGES_ALLOWED, MockScenario::signed_out()),
+    );
+    assert_eq!(refusal(ask(&mut app, refresh(false))), Code::NotReady);
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("lin@example.com", false))),
+        Code::NoSuchAccount
+    );
+}
+
+#[gpui::test]
+fn a_switch_goes_through_the_windows_own_switch(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
+    ask(&mut app, forward("a100-7f3a", None, None, true));
+    app.settle();
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("ada@example.com", true))),
+        Code::AlreadyActive
+    );
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("nobody@example.com", true))),
+        Code::NoSuchAccount
+    );
+
+    let preview = data(ask(&mut app, switch_account("LIN@example.com", false)));
+    let preview = &preview["preview"];
+    assert_eq!(preview["from"]["email"], "ada@example.com");
+    assert_eq!(preview["to"]["email"], "lin@example.com");
+    let lin = preview["to"]["id"].as_str().expect("an id").to_owned();
+    let closing = preview["forwards_closing"].as_array().expect("listed");
+    assert_eq!(closing.len(), 1, "{preview}");
+    assert_eq!(closing[0]["spec"]["session"], "a100-7f3a");
+    assert_eq!(closing[0]["url"], "http://localhost:8000");
+    let left: Vec<(&Value, &Value)> = preview["runtimes_left_running"]
+        .as_array()
+        .expect("listed")
+        .iter()
+        .map(|runtime| (&runtime["id"]["name"], &runtime["managed"]))
+        .collect();
+    assert_eq!(left.len(), 3, "{preview}");
+    assert!(left.contains(&(&Value::from("a100-7f3a"), &Value::Bool(true))));
+    assert!(
+        left.contains(&(&Value::Null, &Value::Bool(false))),
+        "the one opened in the browser keeps billing too, with no auto-stop"
+    );
+    assert_eq!(
+        data(ask(&mut app, switch_account(&lin, false)))["preview"]["to"]["email"],
+        "lin@example.com",
+        "named by its id as well"
+    );
+    app.settle();
+    assert_eq!(
+        data(ask(&mut app, Command::Accounts))["active_email"],
+        "ada@example.com",
+        "a preview switches nothing"
+    );
+
+    // The window's own dialog holds what it lists.
+    let lin_id = app.read(|state, _| {
+        state
+            .accounts()
+            .ready()
+            .and_then(|view| {
+                view.accounts
+                    .iter()
+                    .find(|account| account.id.as_str() == lin)
+                    .map(|account| account.id.clone())
+            })
+            .expect("the second account")
+    });
+    app.update(|state, cx| state.request_switch(lin_id, cx));
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("lin@example.com", true))),
+        Code::AccountChanging
+    );
+    app.update(|state, cx| state.close_dialog(cx));
+
+    // What the window has open for the active account stays tied to it.
+    on_sessions(&mut app);
+    app.click(NEW_SESSION_SELECTOR);
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("lin@example.com", true))),
+        Code::FormOpen,
+        "a start from it would land on the other account"
+    );
+    app.update(|state, cx| state.close_overlay(cx));
+    let a100 = runtime_ref(&mut app, "a100-7f3a");
+    app.update(|state, cx| state.open_forward_dialog(a100.clone(), cx));
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("lin@example.com", true))),
+        Code::FormOpen
+    );
+    app.update(|state, cx| {
+        state.close_overlay(cx);
+        state.request_cancel_auto_stop(a100, cx);
+    });
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("lin@example.com", true))),
+        Code::FormOpen
+    );
+    app.update(|state, cx| state.close_overlay(cx));
+    assert!(app.read(|state, _| state.overlay().is_none()));
+
+    let (switching, id) = followed(ask(&mut app, switch_account("lin@example.com", true)));
+    assert_eq!(switching["kind"], "switch_account");
+    assert_eq!(switching["state"], "running");
+    assert_eq!(switching["account"]["email"], "lin@example.com");
+    assert_eq!(switching["from"]["email"], "ada@example.com");
+    let notice = toast_with(
+        &mut app,
+        keys::CTL_SWITCHING_TOAST,
+        &[("email", "lin@example.com")],
+    );
+    assert!(app.toasts().contains(&notice));
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("ada@example.com", true))),
+        Code::AccountChanging,
+        "refused, not queued"
+    );
+    assert_eq!(
+        refusal(ask(&mut app, start(None, None, true))),
+        Code::AccountChanging
+    );
+    assert_eq!(
+        refusal(ask(&mut app, cancel(&id, true))),
+        Code::NotCancellable
+    );
+
+    app.settle();
+    let (ended, _) = followed(ask(&mut app, operation(&id)));
+    assert_eq!(ended["state"], "succeeded", "{ended}");
+    assert_eq!(
+        data(ask(&mut app, Command::Accounts))["active_email"],
+        "lin@example.com"
+    );
+    let done = toast_with(&mut app, keys::SWITCH_DONE, &[("email", "lin@example.com")]);
+    assert!(app.toasts().contains(&done), "as the window's switch says");
+    assert_eq!(
+        listed_runtime(&mut app, "a100-7f3a")["tunnels"],
+        serde_json::json!([]),
+        "the forward closed"
+    );
+    assert_eq!(
+        listed_runtime(&mut app, "cpu-0b5e")["on_active_account"],
+        true
+    );
+
+    // A start under way is let end first, as the window does.
+    let (_, start_id) = followed(ask(&mut app, start(Some(Accelerator::None), None, true)));
+    assert_eq!(
+        refusal(ask(&mut app, switch_account("ada@example.com", true))),
+        Code::StartUnderWay
+    );
+    app.settle();
+    assert_eq!(
+        followed(ask(&mut app, operation(&start_id))).0["state"],
+        "succeeded"
     );
 }

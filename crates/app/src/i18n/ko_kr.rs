@@ -93,7 +93,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "변경도 허용"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "켜면 해당 프로그램이 활성 계정에서 런타임을 시작하고 자동 중지를 연장하며 포트를 포워딩할 수 있고, 저장된 모든 계정의 런타임을 중지할 수 있습니다. 런타임은 중지될 때까지 컴퓨팅 단위를 사용합니다. 기본값과 한도는 그대로 적용되며, 이를 변경할 수 있는 곳은 이 창뿐입니다.",
+        "켜면 해당 프로그램이 활성 계정에서 런타임을 시작하고 자동 중지를 연장하거나 설정하며 포트를 포워딩할 수 있고, 저장된 모든 계정의 런타임을 중지하고, 사용량을 새로 고치고, 저장된 계정 간에 전환할 수 있습니다. 런타임은 중지될 때까지 컴퓨팅 단위를 사용합니다. 기본값과 한도는 그대로 적용되며, 이를 변경할 수 있는 곳은 이 창뿐입니다.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "실행할 프로그램"),
     (
@@ -125,6 +125,18 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_CLOSING_FORWARD_TOAST,
         "명령줄 요청에 따라 localhost:{port} 포워딩 닫는 중",
+    ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "명령줄 요청에 따라 {name} 자동 중지 설정 중",
+    ),
+    (
+        CTL_REFRESHING_TOAST,
+        "명령줄 요청에 따라 사용량과 런타임 새로 고치는 중",
+    ),
+    (
+        CTL_SWITCHING_TOAST,
+        "명령줄 요청에 따라 {email}(으)로 전환 중",
     ),
     (TOAST_OPEN_FOLDER_FAILED_TITLE, "폴더를 열지 못했습니다"),
     (TOAST_SAVE_FAILED_TITLE, "설정을 저장하지 못했습니다"),
@@ -537,6 +549,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_EXTENSION_NOT_DUE,
         "연장되지 않았습니다. 명령줄에서는 남은 시간이 한 번 연장하는 시간 이하일 때만 자동 중지를 연장할 수 있습니다. 지금 시간을 늘리려면 런타임의 [연장]을 사용하십시오.",
+    ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "설정되지 않았습니다. 이 런타임에는 이미 자동 중지가 있으며, 명령줄에서는 연장으로만 변경할 수 있습니다.",
     ),
     (ERR_BUSY, "다른 계정 작업이 실행 중입니다."),
     (

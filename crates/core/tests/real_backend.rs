@@ -534,7 +534,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert_eq!(vm(&f)["running"], false);
 
     let hour = Duration::from_secs(3600);
-    let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap();
+    let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
     assert!(info.armed && !info.cancelled && info.deadline.is_some());
     assert_eq!(info.idle_timeout, Some(Duration::from_secs(900)));
     let starts = f.watchdog_starts();
@@ -559,7 +559,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     assert!(rt.auto_stop_at.is_some());
 
     // A running watchdog only gets the new deadline.
-    assert!(f.b.set_auto_stop(&rt.id, 2 * hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, 2 * hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(f.watchdog_starts().len(), 2);
 
     // One that exited without a cancel is started again too.
@@ -572,7 +577,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
             a["watchdog"]["running"] = json!(false);
         }
     });
-    assert!(f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(f.watchdog_starts().len(), 3);
 
     // It cannot be started: the call says the stop is not on the runtime and
@@ -580,7 +590,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     f.b.cancel_auto_stop(&rt.id, &nc()).unwrap();
     f.knob("watchdog_start_fails", json!(true));
     let half = hour / 2;
-    let info = f.b.set_auto_stop(&rt.id, half, &nc()).unwrap();
+    let info = f.b.set_auto_stop(&rt.id, half, &nc()).unwrap().watchdog;
     assert!(!info.armed && !info.cancelled);
     assert_eq!(info.deadline, None);
     assert_eq!(
@@ -599,7 +609,12 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
 
     // Once it can start, trying again puts the stop back on the runtime.
     f.knob("watchdog_start_fails", json!(false));
-    assert!(f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().armed);
+    assert!(
+        f.b.set_auto_stop(&rt.id, hour, &nc())
+            .unwrap()
+            .watchdog
+            .armed
+    );
     assert_eq!(vm(&f)["running"], true);
 }
 
@@ -701,6 +716,36 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
     let set = f.b.extend_session(&rt.id, limit, &nc()).unwrap();
     assert!(set.watchdog.armed);
     assert!(deadline_sends(&f) > sent);
+}
+
+/// An auto-stop a program may ask for again and again is set only where none is ahead, and a
+/// refused one sends nothing that moves the deadline.
+#[test]
+fn an_auto_stop_if_none_is_refused_without_moving_the_runtimes_deadline() {
+    let f = fixture();
+    f.adopt_alice();
+    let spec = ProvisionSpec::new("none", Accelerator::T4, &Defaults::default());
+    let (tx, _rx) = channel();
+    f.b.provision(spec, tx, &nc()).unwrap();
+    let limit = Defaults::default().max_runtime.unwrap();
+    let vm = |f: &Fixture| f.assignments("alice").values().next().unwrap()["watchdog"].clone();
+
+    let (rt, wd) = f.listed_watchdog("none");
+    let on_vm = vm(&f);
+    let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+    assert!(error.is(ErrorKind::HasAutoStop), "{error}");
+    assert_eq!(vm(&f), on_vm, "the watchdog on the runtime is as it was");
+    let (after, wd_after) = f.listed_watchdog("none");
+    assert_eq!(wd_after, wd, "the ledger keeps the watchdog it had");
+    assert_eq!(after.auto_stop_at, rt.auto_stop_at);
+
+    // Once it is cancelled, there is none to keep.
+    f.b.cancel_auto_stop(&rt.id, &nc()).unwrap();
+    let set = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap();
+    assert!(set.watchdog.armed);
+    assert_eq!(set.runtime, limit);
+    let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
+    assert!(error.is(ErrorKind::HasAutoStop), "{error}");
 }
 
 #[test]

@@ -92,7 +92,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "同時允許變更"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "開啟後，這些程式可以在目前帳號上啟動執行階段、延長其自動停止時間、轉送其連接埠，也可以停止任何已儲存帳號上的執行階段。執行階段在停止前會一直消耗運算單元。你的預設值和限制仍然適用，且只能在此視窗中變更。",
+        "開啟後，這些程式可以在目前帳號上啟動執行階段、延長或設定其自動停止時間、轉送其連接埠，停止任何已儲存帳號上的執行階段，重新整理用量，並在已儲存的帳號之間切換。執行階段在停止前會一直消耗運算單元。你的預設值和限制仍然適用，且只能在此視窗中變更。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "要執行的程式"),
     (
@@ -122,6 +122,15 @@ pub(super) const MESSAGES: Messages = &[
         CTL_CLOSING_FORWARD_TOAST,
         "正在依命令列的要求關閉 localhost:{port} 上的轉送",
     ),
+    (
+        CTL_SETTING_AUTO_STOP_TOAST,
+        "正在依命令列的要求為 {name} 設定自動停止",
+    ),
+    (
+        CTL_REFRESHING_TOAST,
+        "正在依命令列的要求重新整理用量和執行階段",
+    ),
+    (CTL_SWITCHING_TOAST, "正在依命令列的要求切換到 {email}"),
     (TOAST_OPEN_FOLDER_FAILED_TITLE, "無法開啟資料夾"),
     (TOAST_SAVE_FAILED_TITLE, "無法儲存設定"),
     (TOAST_SETTINGS_RESET_TITLE, "設定已重設"),
@@ -470,6 +479,10 @@ pub(super) const MESSAGES: Messages = &[
     (
         ERR_EXTENSION_NOT_DUE,
         "未延長：只有剩餘時間不超過一次延長所加的時長時，命令列才能延長自動停止。若要現在加時，請使用執行階段上的「延長」。",
+    ),
+    (
+        ERR_HAS_AUTO_STOP,
+        "未設定：這個執行階段已經有自動停止，命令列只能透過延長來移動它。",
     ),
     (ERR_BUSY, "另一個帳號工作正在進行。"),
     (
