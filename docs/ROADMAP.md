@@ -23,7 +23,11 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
   VM-side during the watchdog's wind-down.
 - Drive: the app connects it for a plugin that asks for it, when the user chooses to
   ([PLUGINS.md](PLUGINS.md#google-drive)). The keep plan adds copying the paths into it, and
-  pushing what is written there to Drive before an app-initiated stop.
+  pushing what is written there to Drive before an app-initiated stop. A runtime that has no Drive
+  yet gets it when the user picks Drive as a target, in the New session dialog or later while it
+  runs, since Colab mounts Drive at any time on a connected runtime. Before building on the
+  connection, see it work with the Google Drive check of the
+  [real-mode checklist](TESTING.md#real-mode-checklist).
 - Tokens: the CLI already passes values to the VM with `colab exec --env KEY=VALUE` (in memory,
   not on disk); that is how a Hugging Face token reaches a plugin. Colab's notebook "Secrets"
   (`google.colab.userdata`) are not exposed by the CLI.
