@@ -72,7 +72,7 @@ impl AppState {
         match &self.sessions.runtimes {
             Load::Ready(view) => {
                 for runtime in &view.runtimes {
-                    // Stops on its own only if the watchdog on the runtime is armed with a deadline.
+                    // Stops on its own only if the runtime's watchdog is armed with a deadline.
                     let watched = runtime
                         .tracked
                         .as_ref()

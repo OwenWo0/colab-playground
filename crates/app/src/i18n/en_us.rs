@@ -632,7 +632,6 @@ pub(super) const MESSAGES: Messages = &[
         ERR_CODE_FAILED,
         "The code failed: it exited with a code other than 0, or something on the runtime ended it.",
     ),
-    (ERR_HEALTH_CHECK_FAILED, "The service didn't answer."),
     (ERR_GIT_FAILED, "The Git repository couldn't be downloaded."),
     (ERR_INSTALL_FAILED, "Installing the Colab CLI failed."),
     (ERR_HTTP, "A network request failed."),

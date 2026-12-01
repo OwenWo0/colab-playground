@@ -10,7 +10,6 @@ mod control;
 mod defaults;
 mod environment;
 mod feedback;
-mod operations;
 mod ops;
 mod plugins;
 mod provision;
@@ -44,6 +43,7 @@ use gpui::{App, AppContext, Context, Entity, FontFallbacks, Global, Task};
 pub use accounts::{
     AccountDialog, AccountRow, AddPhase, RemoveBlock, SignInStatus, account_row, sign_in_status,
 };
+pub use control::{CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
 pub use defaults::{MIN_DURATION, sanitize};
 pub use environment::{
     Checklist, EnvironmentStep, InstallPhase, InstallState, Step, StepState, checklist,
@@ -52,7 +52,6 @@ pub use environment::{
 pub use feedback::{
     ASK_AGAIN_AFTER, MOST_ASKS, PROJECT_PAGE, READY_BEFORE_ASKING, SPONSOR_PAGE, feedback_page,
 };
-pub use operations::{CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
 pub use ops::{Op, key_of};
 pub use plugins::{HF_TOKEN, InstallPrompt, RemovePrompt, failed_op, is_git_source};
 pub use provision::{LimitReached, NewSession, ProvisionPhase, ProvisionProgress};
@@ -186,7 +185,7 @@ pub struct AppState {
     /// When an update check last got an answer in this run. Not saved, so every start checks.
     update_answered_at: Option<u64>,
     /// What `colab-playground ctl` started or stopped, and how it went.
-    operations: operations::Operations,
+    operations: control::Operations,
     window: window::WindowState,
 }
 
@@ -330,7 +329,7 @@ impl AppState {
                 installed: None,
                 update_attempted_at: None,
                 update_answered_at: None,
-                operations: operations::Operations::default(),
+                operations: control::Operations::default(),
                 window: window::WindowState::default(),
             };
             state.font_fallbacks = platform::font_fallbacks(language, &state.cjk_fonts);

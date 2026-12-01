@@ -608,7 +608,6 @@ pub(super) const MESSAGES: Messages = &[
         ERR_CODE_FAILED,
         "코드가 실패했습니다. 종료 코드가 0이 아니었거나 런타임의 다른 무언가가 종료했습니다.",
     ),
-    (ERR_HEALTH_CHECK_FAILED, "서비스가 응답하지 않았습니다."),
     (ERR_GIT_FAILED, "Git 저장소를 다운로드하지 못했습니다."),
     (ERR_INSTALL_FAILED, "Colab CLI를 설치하지 못했습니다."),
     (ERR_HTTP, "네트워크 요청이 실패했습니다."),

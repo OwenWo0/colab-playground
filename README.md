@@ -62,8 +62,8 @@ so is running a notebook as a job.
   `colab-playground ctl` reads the accounts, runtimes and usage from the running app as JSON. With
   a second permission it also starts, stops and extends runtimes, runs code on them, forwards their
   ports, refreshes the usage and switches accounts there, and the window shows it as it happens
-  ([how](docs/USAGE.md#control-from-the-command-line)). `colab-playground mcp` offers the same
-  commands to agents that speak MCP ([how](docs/USAGE.md#control-from-an-mcp-client)).
+  ([how](docs/COMMAND_LINE.md)). `colab-playground mcp` offers the same commands to agents that
+  speak MCP ([how](docs/COMMAND_LINE.md#control-from-an-mcp-client)).
 - **Languages and theme.** 简体中文, 繁體中文, 日本語, 한국어 and English; light, dark or follow the
   system.
 
@@ -109,8 +109,10 @@ Requirements, backend flags, demo scenarios and where settings are stored:
 
 ## Documentation
 
-- [docs/USAGE.md](docs/USAGE.md): install a release, build and run, demo data, where things are
-  stored.
+- [docs/USAGE.md](docs/USAGE.md): install and update a release, build and run, demo data, where
+  things are stored, closing the window.
+- [docs/COMMAND_LINE.md](docs/COMMAND_LINE.md): controlling the running app from scripts and AI
+  agents with `ctl` and `mcp`.
 - [docs/PLUGINS.md](docs/PLUGINS.md): writing a plugin (manifest, environment, status, security).
 - [docs/COMMUNITY_PLUGINS.md](docs/COMMUNITY_PLUGINS.md): plugins by others, and how to get yours
   listed.

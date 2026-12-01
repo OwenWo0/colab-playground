@@ -21,7 +21,7 @@ use colab_playground::{
 use colab_playground_core::mock::{MockAccount, MockFailures, MockScenario};
 use gpui::TestAppContext;
 
-use crate::support::{Options, TestApp};
+use crate::support::{Options, TestApp, on_sessions};
 
 const LISTING_FAILED: &str = "error-sessions";
 
@@ -39,11 +39,6 @@ fn two_accounts_nothing_running() -> MockScenario {
         ],
         runtimes: vec![],
     }
-}
-
-fn on_sessions(app: &mut TestApp<'_>) {
-    app.click(Route::Sessions.nav_selector());
-    assert_eq!(app.route(), Route::Sessions);
 }
 
 /// Opens the switch dialog from ada (active) to lin; how many unmanaged runtimes it was

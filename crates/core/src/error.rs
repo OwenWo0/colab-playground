@@ -101,8 +101,6 @@ pub enum ErrorKind {
     PluginRunFailed,
     /// The user's Google Drive could not be connected to the runtime; `detail` says why.
     DriveNotConnected,
-    /// A plugin's endpoint did not answer its health probe.
-    HealthCheckFailed,
     /// Code run on a runtime exited with a code other than 0 (param: `exit_code`), or ended
     /// without one ([`crate::backend::Backend::poll_code`]).
     CodeFailed,
@@ -170,9 +168,7 @@ impl ErrorKind {
             K::WslUnavailable => NextStep::InstallWsl,
             K::UnsupportedCliVersion => NextStep::UpdateApp,
             K::InstallFailed | K::PluginRunFailed | K::CodeFailed => NextStep::ViewLog,
-            K::Http | K::HttpUnavailable | K::GitFailed | K::HealthCheckFailed => {
-                NextStep::CheckNetwork
-            }
+            K::Http | K::HttpUnavailable | K::GitFailed => NextStep::CheckNetwork,
             // For the update kinds another attempt would fetch the same files; the app offers
             // what is left itself.
             K::PluginExists | K::Cancelled | K::UpdateUnverified | K::UpdateUnavailable => {

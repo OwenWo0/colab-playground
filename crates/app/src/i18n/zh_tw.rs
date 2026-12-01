@@ -529,7 +529,6 @@ pub(super) const MESSAGES: Messages = &[
         ERR_CODE_FAILED,
         "程式碼執行失敗：結束代碼不是 0，或被執行階段上的其他程式結束。",
     ),
-    (ERR_HEALTH_CHECK_FAILED, "服務沒有回應。"),
     (ERR_GIT_FAILED, "無法下載 Git 存放庫。"),
     (ERR_INSTALL_FAILED, "安裝 Colab CLI 失敗。"),
     (ERR_HTTP, "網路要求失敗。"),

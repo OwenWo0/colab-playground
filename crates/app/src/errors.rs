@@ -95,7 +95,6 @@ pub fn kind_key(kind: ErrorKind) -> Option<&'static str> {
         K::PluginNotFound => keys::ERR_PLUGIN_NOT_FOUND,
         K::PluginRunFailed => keys::ERR_PLUGIN_RUN_FAILED,
         K::DriveNotConnected => keys::ERR_DRIVE_NOT_CONNECTED,
-        K::HealthCheckFailed => keys::ERR_HEALTH_CHECK_FAILED,
         K::CodeFailed => keys::ERR_CODE_FAILED,
         K::GitFailed => keys::ERR_GIT_FAILED,
         K::InstallFailed => keys::ERR_INSTALL_FAILED,

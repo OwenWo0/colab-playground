@@ -680,7 +680,6 @@ pub(super) const MESSAGES: Messages = &[
         ERR_CODE_FAILED,
         "コードが失敗しました。終了コードが 0 以外だったか、ランタイム上の何かによって終了されました。",
     ),
-    (ERR_HEALTH_CHECK_FAILED, "サービスが応答しませんでした。"),
     (
         ERR_GIT_FAILED,
         "Git リポジトリをダウンロードできませんでした。",

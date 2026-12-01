@@ -26,7 +26,7 @@ use super::{
     kind_name, state_dir,
 };
 use crate::{
-    backend::{BackendKind, Build},
+    backend::{Build, resolve_flavor},
     state::FORWARD_START_PORT,
 };
 
@@ -109,8 +109,9 @@ pub fn parse_args<S: AsRef<str>>(
     if help {
         return Ok(None);
     }
-    let kind = BackendKind::resolve(&backends, env, build).map_err(CtlError::Backend)?;
-    Ok(Some(kind.flavor()))
+    resolve_flavor(&backends, env, build)
+        .map(Some)
+        .map_err(CtlError::Backend)
 }
 
 /// Runs `mcp` with `args` (after `mcp`) until the client closes standard input, and returns the

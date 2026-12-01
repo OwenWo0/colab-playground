@@ -518,7 +518,6 @@ pub(super) const MESSAGES: Messages = &[
         ERR_CODE_FAILED,
         "代码运行失败：退出码不是 0，或被运行时上的其他程序结束。",
     ),
-    (ERR_HEALTH_CHECK_FAILED, "服务没有响应。"),
     (ERR_GIT_FAILED, "无法下载 Git 仓库。"),
     (ERR_INSTALL_FAILED, "安装 Colab CLI 失败。"),
     (ERR_HTTP, "网络请求失败。"),

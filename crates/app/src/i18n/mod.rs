@@ -350,7 +350,6 @@ catalog_keys! {
     ERR_PLUGIN_NOT_FOUND => "app.err.plugin_not_found",
     ERR_PLUGIN_RUN_FAILED => "app.err.plugin_run_failed",
     ERR_CODE_FAILED => "app.err.code_failed",
-    ERR_HEALTH_CHECK_FAILED => "app.err.health_check_failed",
     ERR_GIT_FAILED => "app.err.git_failed",
     ERR_INSTALL_FAILED => "app.err.install_failed",
     ERR_HTTP => "app.err.http",

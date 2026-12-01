@@ -57,7 +57,6 @@ does, and what Package checks before anything is attached:
   archive unpacks into stays where the user put it. Installed copies fetch the files by these names
   from `releases/download/<tag>/`: renaming a download, or the folder inside an archive, breaks
   updating for every installed copy.
-
 - **Windows: the bare `.exe`.** It is built with the C runtime linked statically
   (`+crt-static`), so it starts without the Visual C++ Redistributable; the build fails if the exe
   still imports `VCRUNTIME140.dll`. It is not code-signed.

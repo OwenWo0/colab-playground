@@ -44,19 +44,17 @@ use ely_gpui_component::{feedback::Toast, primitives::Severity};
 use gpui::Context;
 use serde::Serialize;
 
-use super::{
-    AccountDialog, AppState, Load, Op, Overlay, ProvisionPhase, SignInStatus, UpdatePhase,
-    control::RuntimeAnswer,
-    ops::key_of,
-    runtime_label,
-    tunnels::{FORWARD_START_PORT, local_url},
-};
+use super::RuntimeAnswer;
 use crate::{
     control::{
         CancelArgs, CloseForwardArgs, Code, ExtendArgs, ForwardArgs, OperationState, RefreshArgs,
         SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs,
     },
     i18n::{keys, tr_args},
+    state::{
+        AccountDialog, AppState, FORWARD_START_PORT, Load, Op, Overlay, ProvisionPhase,
+        SignInStatus, UpdatePhase, key_of, local_url, runtime_label,
+    },
 };
 
 /// Operations that ended and can still be read; older ones are forgotten.
@@ -1612,7 +1610,11 @@ impl AppState {
 
     /// The extension, or the auto-stop set where there was none, that operation `id` follows
     /// ended with `result`.
-    pub(super) fn operation_extended(&mut self, id: &str, result: Result<&Extension, &Error>) {
+    pub(in crate::state) fn operation_extended(
+        &mut self,
+        id: &str,
+        result: Result<&Extension, &Error>,
+    ) {
         if let (
             Ok(set),
             Some(Operation {
@@ -1630,7 +1632,7 @@ impl AppState {
     }
 
     /// The usage that refresh `id` fetched is back; it waits for a listing begun from now on.
-    pub(super) fn operation_usage_back(&mut self, id: &str) {
+    pub(in crate::state) fn operation_usage_back(&mut self, id: &str) {
         let begun = self.sessions.listings;
         if let Some(Operation {
             kind: Kind::Refresh { listed_after, .. },
@@ -1648,7 +1650,11 @@ impl AppState {
     /// one failed. When none began after it, because what a listing needs (the CLI, a saved
     /// account) went away meanwhile, the refresh fails too: `sessions` still shows what was
     /// there before.
-    pub(super) fn operations_listed(&mut self, listing: Option<u64>, error: Option<&Error>) {
+    pub(in crate::state) fn operations_listed(
+        &mut self,
+        listing: Option<u64>,
+        error: Option<&Error>,
+    ) {
         if self.ops.is_running(Op::Runtimes) {
             return;
         }
@@ -1690,7 +1696,7 @@ impl AppState {
     }
 
     /// The forward that operation `id` opens got `tunnel` as its id.
-    pub(super) fn operation_follows_tunnel(&mut self, id: &str, tunnel: TunnelId) {
+    pub(in crate::state) fn operation_follows_tunnel(&mut self, id: &str, tunnel: TunnelId) {
         if let Some(Operation {
             kind: Kind::Forward {
                 tunnel: followed, ..
@@ -1704,7 +1710,11 @@ impl AppState {
 
     /// Forward `tunnel` reached `state`. Every backend reports a forward's last state before it
     /// stops reporting, so an operation that opens one always ends here.
-    pub(super) fn operation_tunnel_state(&mut self, tunnel: TunnelId, state: &TunnelState) {
+    pub(in crate::state) fn operation_tunnel_state(
+        &mut self,
+        tunnel: TunnelId,
+        state: &TunnelState,
+    ) {
         let opening = self.operations.list.iter().find(|operation| {
             operation.state == OperationState::Running
                 && matches!(operation.kind, Kind::Forward { tunnel: Some(followed), .. } if followed == tunnel)
@@ -1720,7 +1730,7 @@ impl AppState {
     }
 
     /// The provision that operation `id` follows reported `event`.
-    pub(super) fn operation_progress(&mut self, id: &str, event: &ProvisionEvent) {
+    pub(in crate::state) fn operation_progress(&mut self, id: &str, event: &ProvisionEvent) {
         if let Some(Operation {
             kind: Kind::Start { progress, .. },
             ..
@@ -1731,7 +1741,7 @@ impl AppState {
     }
 
     /// What operation `id` follows ended with `result`; only a start has an outcome to keep.
-    pub(super) fn operation_ended(
+    pub(in crate::state) fn operation_ended(
         &mut self,
         id: &str,
         result: Result<Option<&ProvisionOutcome>, &Error>,

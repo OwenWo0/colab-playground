@@ -50,12 +50,10 @@ Goals
   `notebook-job` (run a notebook) are bundled.
 - A mock backend drives the whole UI without WSL, the CLI or a Google account.
 - Control from the command line: `colab-playground ctl` lets scripts and AI agents read what the
-  running app shows, and start, stop and extend runtimes, set an auto-stop on one that has none,
-  forward their ports, run code on them, refresh what the app shows and switch accounts through
-  it. It asks the copy of the app that owns the state and never builds a backend of its own, so
-  what it reads and does is what the window shows. It is off until the user turns it on in
-  Settings, and changes need a second permission of their own
-  ([what comes next](ROADMAP.md#headless-control)).
+  running app shows and make changes through it ([COMMAND_LINE.md](COMMAND_LINE.md)). It asks the
+  copy of the app that owns the state and never builds a backend of its own, so what it reads and
+  does is what the window shows. It is off until the user turns it on in Settings, and changes
+  need a second permission of their own ([what comes next](ROADMAP.md#headless-control)).
 
 Non-goals (v1)
 
@@ -76,8 +74,8 @@ They apply to every contributor and agent.
    task only. Afterwards it tells the user what ran and that every runtime it started is gone.
    Prefer a CPU runtime, stop every runtime you start, and confirm with `colab sessions` that it
    is gone. No test runs a real `colab` (rules 3 and 4). The CLI is open source
-   (github.com/googlecolab/google-colab-cli, installed version 0.8.0), and its source answers
-   most questions without a runtime.
+   (github.com/googlecolab/google-colab-cli), and its source answers most questions without a
+   runtime.
    - Pass one throw-away state file (`--config`) to every command: `sessions` prunes from the
      state file it is given every record the signed-in account does not hold, the app keeps one
      such file per account, and `stop` of a name its file does not know prints "not found" and

@@ -38,10 +38,11 @@ use gpui::TestAppContext;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{ConfigDir, Launch, Options, TestApp};
+use crate::support::{ConfigDir, Launch, Options, TestApp, on_sessions};
 
-const ALLOWED: &str = r#"{ "allow_cli_control": true }"#;
-const CHANGES_ALLOWED: &str = r#"{ "allow_cli_control": true, "allow_cli_changes": true }"#;
+pub(crate) const ALLOWED: &str = r#"{ "allow_cli_control": true }"#;
+pub(crate) const CHANGES_ALLOWED: &str =
+    r#"{ "allow_cli_control": true, "allow_cli_changes": true }"#;
 /// The demo's active account already has two named runtimes, the default limit.
 const CHANGES_ALLOWED_ROOMY: &str = r#"{
     "allow_cli_control": true,
@@ -63,18 +64,18 @@ fn changes_allowed(settings: &str, scenario: MockScenario) -> Options {
     }
 }
 
-fn ask(app: &mut TestApp<'_>, command: Command) -> Response {
+pub(crate) fn ask(app: &mut TestApp<'_>, command: Command) -> Response {
     let state = app.state.clone();
     app.cx.update(|_, cx| control::answer(command, &state, cx))
 }
 
-fn data(response: Response) -> Value {
+pub(crate) fn data(response: Response) -> Value {
     assert!(response.ok, "{response:?}");
     assert_eq!(response.backend, Some(Flavor::Mock));
     response.data.expect("data")
 }
 
-fn refusal(response: Response) -> Code {
+pub(crate) fn refusal(response: Response) -> Code {
     assert!(!response.ok, "{response:?}");
     assert_eq!(response.backend, Some(Flavor::Mock));
     assert!(
@@ -109,16 +110,16 @@ fn stop(runtime: &str, account: Option<&str>, yes: bool) -> Command {
     })
 }
 
-fn operation(id: &str) -> Command {
+pub(crate) fn operation(id: &str) -> Command {
     Command::Operation(OperationArgs { id: id.into() })
 }
 
-fn cancel(id: &str, yes: bool) -> Command {
+pub(crate) fn cancel(id: &str, yes: bool) -> Command {
     Command::Cancel(CancelArgs { id: id.into(), yes })
 }
 
 /// The operation in an answer, and its id.
-fn followed(response: Response) -> (Value, String) {
+pub(crate) fn followed(response: Response) -> (Value, String) {
     let operation = data(response)["operation"].clone();
     let id = operation["id"].as_str().expect("an id").to_owned();
     (operation, id)
@@ -138,12 +139,7 @@ fn listed_names(app: &mut TestApp<'_>) -> Vec<String> {
         .collect()
 }
 
-fn on_sessions(app: &mut TestApp<'_>) {
-    app.click(Route::Sessions.nav_selector());
-    assert_eq!(app.route(), Route::Sessions);
-}
-
-fn toast_text(app: &mut TestApp<'_>, key: &str, name: &str) -> gpui::SharedString {
+pub(crate) fn toast_text(app: &mut TestApp<'_>, key: &str, name: &str) -> gpui::SharedString {
     app.cx
         .update(|_, cx| i18n::tr_args(cx, key, &[("name", name)]))
 }
