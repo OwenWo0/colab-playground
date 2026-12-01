@@ -309,6 +309,13 @@ the CI jobs, so the release pull request cannot be merged until they have run on
   met** on the pull request. The release commit then reaches `main` unchecked; CI still runs on
   `main` after the merge, at the same time as the release is built.
 
+The ruleset also requires the release pull request to be up to date with `main`, and release-please
+does not keep it so: it rewrites its branch only when the release it proposes changes. A commit of a
+hidden type (see the [table](#writing-commits-for-the-changelog)) leaves the pull request where it
+was, behind `main`, and it cannot be merged. Click **Update branch** on the pull request, or run
+`gh pr update-branch <number>`. That push is your event as well, so CI and the Package dry run start
+on it without approval.
+
 ## Dry-running the packaging
 
 - **On pull requests** that change `release.yml`, `package.yml`, `release-please-config.json`,
