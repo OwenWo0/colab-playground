@@ -561,15 +561,20 @@ demo data. `mcp --help` prints the usage.
 | `cancel_operation` | `ctl cancel` | `id`, `yes` |
 | `run_code` | `ctl exec` | `runtime`, `code`, `language` (`python` or `bash`), `account`, `yes` |
 
+- **Arguments:** a tool takes the arguments of its `ctl` command under the same names, with `_`
+  for `-` (`local_port` for `--local-port`), and checks them as `ctl` does, but for a shorter
+  `wait` (see **Waiting**); the description of each argument says which values it takes and what
+  the app uses when it is left out. Only `run_code` takes them another way: the code itself in
+  `code`, at most 256 KiB, where `ctl exec` takes `--code` or `--file`, and `language` where
+  `ctl exec` takes `--bash`.
 - **Answers:** what `ctl` would print, as the call's text and as its structured content. The call
   is an error (`isError`) when `ok` is `false`, with the codes in the table above; arguments the
-  tool cannot take answer `invalid_arguments` that way too, with the same checks as `ctl`'s.
+  tool cannot take answer `invalid_arguments` that way too.
 - **Changes:** a tool that takes `yes` answers with a preview unless `yes` is `true`, as `ctl`
   does without `--yes`. The tools say which of them only read, which add something (start,
   extend, forward, set an auto-stop) and which can end or delete something (stop, close a
   forward, cancel, refresh with its cost-guard round, switch accounts with the forwards it
-  closes, run code), so a client that asks before a call can tell them apart. `run_code` takes
-  the code itself, at most 256 KiB, as `ctl exec --code` does.
+  closes, run code), so a client that asks before a call can tell them apart.
 - **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
   give up on a call after a minute. Calling it again waits more; the operation goes on either way.
 - **Cancelling:** calls are answered one at a time, in the order they came. A call that the client
