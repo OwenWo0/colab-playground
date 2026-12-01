@@ -136,7 +136,7 @@ pub struct StartArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopArgs {
-    /// A session name or an endpoint, as `sessions` lists them.
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,7 +152,7 @@ pub struct StopArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtendArgs {
-    /// A session name or an endpoint, as `sessions` lists them.
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,7 +197,7 @@ pub struct CloseForwardArgs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetAutoStopArgs {
-    /// A session name or an endpoint, as `sessions` lists them.
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -303,7 +303,7 @@ pub enum Code {
     AutoStopChanging,
     /// More time is left before the runtime's auto-stop than an extension adds.
     ExtensionNotDue,
-    /// The runtime has no session name to forward it by (it was opened in the browser).
+    /// The runtime has no session name to forward it by (such as one opened in the browser).
     UnnamedRuntime,
     /// Another forward of the app listens on that port of this computer.
     PortInUse,

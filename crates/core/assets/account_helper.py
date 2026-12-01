@@ -25,6 +25,7 @@ to ``colab exec --env``; it is never logged or written to disk.
 Mechanism adapted from github.com/mizorewww/colab-account-changer (MIT).
 """
 
+import datetime
 import json
 import os
 import re
@@ -50,6 +51,9 @@ MAX_SECRET_BYTES = 16384
 # Where the Colab CLI appends every executed cell (its HistoryLogger default;
 # independent of --config). Expanded with the same HOME as the CLI.
 CLI_HISTORY_DIR = "~/.config/colab-cli/history"
+# The CLI's state file when no --config is given: the sessions a user started with the CLI
+# themselves. The app passes a --config of its own to every call, so none of its sessions are here.
+CLI_STATE_PATH = "~/.config/colab-cli/sessions.json"
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 MIN_REDACT_LEN = 4
 
@@ -626,6 +630,57 @@ def op_history_redact(args):
     return {"present": True, "redacted_lines": changed}
 
 
+def _created_epoch(name, endpoint):
+    """When the CLI reported `endpoint` ready under `name`: the latest `session_created` for it
+    in that session's history, which `colab new` writes once the runtime is ready."""
+    path = os.path.join(os.path.expanduser(CLI_HISTORY_DIR), name + ".jsonl")
+    created = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                # Most lines are executed cells with their output: skip them unparsed.
+                if '"session_created"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                    if event.get("event_type") != "session_created" or event.get("endpoint") != endpoint:
+                        continue
+                    created = datetime.datetime.fromisoformat(event["timestamp"]).timestamp()
+                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                    continue
+    except OSError:
+        return None
+    return created
+
+
+def op_cli_sessions(args):
+    """cli-sessions <endpoint>...: the runtimes among these that a user started with the CLI,
+    with their names in its default state file and when it reported them ready. Reads local
+    files only; the state file's tokens never leave this process."""
+    wanted = {e for e in args if ENDPOINT_RE.match(e)}
+    try:
+        with open(os.path.expanduser(CLI_STATE_PATH), encoding="utf-8") as fh:
+            records = json.load(fh)
+    except (OSError, ValueError):
+        records = None
+    sessions = []
+    for name, record in records.items() if isinstance(records, dict) else ():
+        endpoint = record.get("endpoint") if isinstance(record, dict) else None
+        if not isinstance(endpoint, str) or endpoint not in wanted:
+            continue
+        # The CLI takes any string as a name and keeps its history in <name>.jsonl: a name that
+        # would leave the history folder, or that no file can have, is not read.
+        if not name or "/" in name or "\0" in name:
+            continue
+        wanted.discard(endpoint)
+        item = {"endpoint": endpoint, "name": name}
+        created = _created_epoch(name, endpoint)
+        if created is not None:
+            item["created_epoch"] = created
+        sessions.append(item)
+    return {"sessions": sessions}
+
+
 def op_begin_add(args):
     if pending_backup() is not None:
         raise Fail("add_in_progress", "an add-account flow is already pending")
@@ -694,6 +749,7 @@ OPS = {
     "secret-has": op_secret_has,
     "secret-delete": op_secret_delete,
     "history-redact": op_history_redact,
+    "cli-sessions": op_cli_sessions,
     "begin-add": op_begin_add,
     "finish-add": op_finish_add,
     "rollback-add": op_rollback_add,

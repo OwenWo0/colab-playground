@@ -14,6 +14,7 @@
 //! A pending backup is never overwritten, and `status` reports it so an
 //! interrupted add can be rolled back on the next start.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -24,6 +25,7 @@ use crate::cli::find_result;
 use crate::clock::{CancelToken, serde_secs};
 use crate::error::{Error, ErrorKind, Result};
 use crate::host::{Host, ScriptRequest, tail};
+use crate::outside::CliSession;
 use crate::usage::{Usage, UsageSnapshot};
 
 /// Source of the account helper, embedded at build time.
@@ -487,6 +489,18 @@ impl Helper {
             out.push((id, res));
         }
         Ok(out)
+    }
+
+    /// `cli-sessions <endpoint>…`: the runtimes among `endpoints` that a user started with the
+    /// Colab CLI, by endpoint, with their names in its default state file and when it reported
+    /// them ready. Reads local files only.
+    pub fn cli_sessions(
+        &self,
+        endpoints: &[String],
+        cancel: &CancelToken,
+    ) -> Result<BTreeMap<String, CliSession>> {
+        let v = self.call("cli-sessions", endpoints, cancel)?;
+        Ok(crate::outside::parse_cli_sessions(&v, endpoints))
     }
 
     /// `unassign <id> <endpoint>`: releases a runtime of any saved account.

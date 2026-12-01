@@ -20,7 +20,9 @@ use colab_playground::{
         overlays::UPDATE_CONFIRM,
         pages::{
             UPDATE_NOTICE_INSTALL,
-            sessions::{NEW_SESSION_SELECTOR, PROVISIONING_SELECTOR, extend_selector},
+            sessions::{
+                NEW_SESSION_SELECTOR, PROVISIONING_SELECTOR, extend_selector, runtime_selector,
+            },
             settings::{CONTROL_CHANGES_SELECTOR, CONTROL_SELECTOR},
         },
     },
@@ -29,7 +31,7 @@ use colab_playground_core::{
     CancelToken,
     backend::{Backend, BackendKind as Flavor, RuntimeRef},
     guard::USAGE_STALE_AFTER,
-    mock::{MockFailures, MockScenario},
+    mock::{MockFailures, MockRuntime, MockScenario},
     sessions::Accelerator,
 };
 use gpui::TestAppContext;
@@ -263,6 +265,75 @@ fn the_answers_carry_what_the_window_shows(cx: &mut TestAppContext) {
             .all(|account| account["snapshot"]["balance_cu"].is_f64())
     );
     assert_eq!(accounts[0]["stale"], false);
+}
+
+#[gpui::test]
+fn a_runtime_started_with_the_cli_is_shown_by_its_name_there(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(
+        cx,
+        changes_allowed(CHANGES_ALLOWED, MockScenario::outside()),
+    );
+    on_sessions(&mut app);
+    assert!(app.shown(&runtime_selector("finetune")));
+    assert!(app.shown(&runtime_selector("L4")), "no name in the browser");
+
+    let answer = data(ask(&mut app, Command::Sessions));
+    let now = answer["now"].as_u64().expect("the app's clock");
+    let runtimes = answer["runtimes"].as_array().expect("a list");
+    let cli = runtimes
+        .iter()
+        .find(|runtime| runtime["label"] == "finetune")
+        .expect("the runtime started with the CLI");
+    assert_eq!(cli["managed"], false);
+    assert_eq!(cli["id"].get("name"), Some(&Value::Null));
+    let started = cli["started_at"]
+        .as_u64()
+        .expect("when the CLI had it ready");
+    assert!(now - started >= 600, "{now} - {started}");
+    let browser = runtimes
+        .iter()
+        .find(|runtime| runtime["label"] == "L4")
+        .expect("the runtime opened in the browser");
+    assert_eq!(
+        browser.get("started_at"),
+        Some(&Value::Null),
+        "nothing tells when Colab assigned it"
+    );
+    // A command takes the name the window shows, as it takes a session name.
+    let preview = data(ask(&mut app, stop("finetune", None, false)));
+    assert_eq!(
+        preview["preview"]["runtime"]["id"]["endpoint"],
+        cli["id"]["endpoint"]
+    );
+}
+
+#[gpui::test]
+fn a_name_a_session_and_a_runtime_started_with_the_cli_share_names_neither(
+    cx: &mut TestAppContext,
+) {
+    let mut scenario = MockScenario::outside();
+    scenario.runtimes.push(MockRuntime {
+        account: 0,
+        name: Some("finetune".into()),
+        cli_name: None,
+        accelerator: Accelerator::A100,
+        managed: true,
+        run: None,
+    });
+    let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, scenario));
+    on_sessions(&mut app);
+    assert_eq!(
+        refusal(ask(&mut app, stop("finetune", None, false))),
+        Code::AmbiguousRuntime,
+        "never a guess between the two runtimes the window shows as finetune"
+    );
+    let cli = listed(&mut app)
+        .into_iter()
+        .find(|runtime| runtime["label"] == "finetune" && runtime["managed"] == false)
+        .expect("the runtime started with the CLI");
+    let endpoint = cli["id"]["endpoint"].as_str().expect("an endpoint");
+    let preview = data(ask(&mut app, stop(endpoint, None, false)));
+    assert_eq!(preview["preview"]["runtime"]["managed"], false);
 }
 
 #[gpui::test]

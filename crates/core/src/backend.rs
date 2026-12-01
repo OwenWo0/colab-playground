@@ -19,6 +19,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::guard::Decision;
 use crate::hf::HfModel;
 use crate::host::{Line, ProbeReport};
+use crate::outside::CliSession;
 use crate::plugins::{InputValue, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint};
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
@@ -88,6 +89,10 @@ pub struct Runtime {
     pub managed: bool,
     /// Ledger entry (start time, policy, spend, watchdog) when managed.
     pub tracked: Option<TrackedSession>,
+    /// For a runtime this app did not start, its record in the Colab CLI when a user started it
+    /// there.
+    #[serde(default)]
+    pub cli_session: Option<CliSession>,
     /// Estimated burn rate (≈).
     pub estimated_rate_cu_per_hour: Option<f64>,
     /// Estimated spend so far (≈).

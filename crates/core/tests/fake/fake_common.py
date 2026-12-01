@@ -10,6 +10,7 @@ Files:
   keyring.json   {"<service>\\u0000<user>": "<value>"}  (fake OS keyring)
   server.json    accounts, their balances and assignments, and test knobs
   calls.jsonl    one line per fake ``colab`` invocation (argv)
+  helper_calls.jsonl  one line per account-helper operation (op, args)
 
 Fake identities: account ``alice`` has the token
 ``{"token": "fake-access-alice", "refresh_token": "rt-alice", ...}`` and the
@@ -51,6 +52,7 @@ DEFAULT_KNOBS = {
     "proxy_record_pruned": False,   # `ssh --proxy-mode` finds its session's record gone
     "watchdog_start_fails": False,  # a started watchdog exits at once
     "keyring_locked": False,        # keyring reads fail
+    "helper_fails": [],             # account-helper operations that exit at once with status 1
     "cli_api_broken": False,        # colab_cli cannot be imported
     "drive_consent": False,         # the user allowed access to Google Drive (fake_automation)
     "drive_handover_hold": False,   # handing the Drive consent over waits while set
@@ -92,6 +94,15 @@ def save_server(s):
 
 def knob(name):
     return server()["knobs"].get(name, DEFAULT_KNOBS.get(name))
+
+
+def helper_op(op, args):
+    """Records an account-helper operation in helper_calls.jsonl; one named in the `helper_fails`
+    knob then exits at once, before the helper runs."""
+    with open(os.path.join(STATE, "helper_calls.jsonl"), "a") as fh:
+        fh.write(json.dumps({"op": op, "args": args}) + "\n")
+    if op in knob("helper_fails"):
+        sys.exit(1)
 
 
 def token_for(name):

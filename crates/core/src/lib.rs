@@ -18,6 +18,7 @@ pub mod http;
 pub mod location;
 #[cfg(feature = "mock")]
 pub mod mock;
+pub mod outside;
 pub mod paths;
 pub mod plugins;
 pub mod provision;

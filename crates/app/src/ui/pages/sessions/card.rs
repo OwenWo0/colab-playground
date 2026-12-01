@@ -83,11 +83,16 @@ pub(super) fn render(
         .region
         .as_deref()
         .map_or_else(unknown, |r| format::location(cx, r));
-    let uptime = match (tracked, now) {
-        (Some(t), Some(now)) => format::duration(
-            cx,
-            now.duration_since(t.spend.started_at).unwrap_or_default(),
-        ),
+    let started = tracked.map(|t| t.spend.started_at).or_else(|| {
+        runtime
+            .cli_session
+            .as_ref()
+            .and_then(|session| session.created_at)
+    });
+    let uptime = match (started, now) {
+        (Some(started), Some(now)) => {
+            format::duration(cx, now.duration_since(started).unwrap_or_default())
+        }
         _ => unknown(),
     };
     let rate = runtime

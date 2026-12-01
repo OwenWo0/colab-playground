@@ -183,6 +183,7 @@ const SCENARIOS: &[(&str, StartWorld)] = &[
     ("demo", MockScenario::demo),
     ("single", MockScenario::single),
     ("left-running", MockScenario::left_running),
+    ("outside", MockScenario::outside),
     ("signed-out", MockScenario::signed_out),
 ];
 

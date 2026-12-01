@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use colab_playground_core::accounts::{Account, AccountId, Helper};
 use colab_playground_core::backend::{
@@ -182,6 +182,50 @@ impl Fixture {
 
     fn history(&self, session: &str) -> String {
         std::fs::read_to_string(self.history_path(session)).unwrap_or_default()
+    }
+
+    /// The arguments of every `cli-sessions` the account helper ran, in order.
+    fn cli_lookups(&self) -> Vec<Vec<String>> {
+        std::fs::read_to_string(self.state.join("helper_calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|c| c["op"] == "cli-sessions")
+            .map(|c| serde_json::from_value(c["args"].clone()).unwrap())
+            .collect()
+    }
+
+    /// A runtime on `account` that a user started with the Colab CLI as `name`: its record in the
+    /// CLI's default state file and a `session_created` line at `created`, as the CLI writes them.
+    fn cli_started(&self, account: &str, endpoint: &str, name: &str, created: &str) {
+        self.edit_server(|s| {
+            s["accounts"][account]["assignments"][endpoint] =
+                json!({"accelerator": "T4", "variant": "GPU", "shape": "STANDARD"});
+        });
+        let dir = self.root.join("home/.config/colab-cli");
+        std::fs::create_dir_all(dir.join("history")).unwrap();
+        let state = dir.join("sessions.json");
+        let mut records: Value = std::fs::read_to_string(&state)
+            .map(|t| serde_json::from_str(&t).unwrap())
+            .unwrap_or_else(|_| json!({}));
+        records[name] = json!({
+            "name": name,
+            "token": "cli-proxy-token",
+            "url": format!("https://8080-{endpoint}-b.us-west1.prod.r.colab.dev"),
+            "endpoint": endpoint,
+        });
+        std::fs::write(&state, records.to_string()).unwrap();
+        let event = json!({
+            "timestamp": created,
+            "event_type": "session_created",
+            "endpoint": endpoint,
+            "variant": "GPU",
+            "accelerator": "T4",
+            "machine_shape": "STANDARD",
+        });
+        let mut history = self.history(name);
+        history.push_str(&format!("{event}\n"));
+        std::fs::write(self.history_path(name), history).unwrap();
     }
 
     fn helper(&self) -> Helper {
@@ -2703,4 +2747,141 @@ fn probe_blames_the_configured_path_when_nothing_runs_there() {
     // `NotInstalled` would make the checklist offer an install that cannot help.
     let error = backend.probe(&nc()).unwrap_err();
     assert!(error.is(ErrorKind::InvalidInput), "{error}");
+}
+
+#[test]
+fn a_runtime_started_with_the_cli_is_listed_by_its_name_there_since_it_was_ready() {
+    let f = fixture();
+    f.adopt_alice();
+    // Half an hour before the fixed clock (2026-01-01T00:00:00Z), after an older session of
+    // the same name on another runtime.
+    f.cli_started("alice", "old-1", "finetune", "2025-12-30T09:00:00+00:00");
+    f.edit_server(|s| {
+        s["accounts"]["alice"]["assignments"]
+            .as_object_mut()
+            .unwrap()
+            .remove("old-1");
+    });
+    f.cli_started(
+        "alice",
+        "cli-1",
+        "finetune",
+        "2025-12-31T23:30:00.250000+00:00",
+    );
+    f.edit_server(|s| {
+        s["accounts"]["alice"]["assignments"]["browser-1"] =
+            json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"});
+    });
+    let rt = f.b.runtimes(&nc()).unwrap();
+    assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+    let cli = rt
+        .runtimes
+        .iter()
+        .find(|r| r.id.endpoint == "cli-1")
+        .unwrap();
+    assert!(!cli.managed && cli.id.name.is_none());
+    let session = cli.cli_session.as_ref().unwrap();
+    assert_eq!(session.name, "finetune");
+    assert_eq!(
+        session.created_at,
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs_f64(1_767_223_800.25))
+    );
+    let browser = rt
+        .runtimes
+        .iter()
+        .find(|r| r.id.endpoint == "browser-1")
+        .unwrap();
+    assert_eq!(browser.cli_session, None);
+    // The tokens in the CLI's state file stay in the helper.
+    let reply = f
+        .helper()
+        .call("cli-sessions", &["cli-1".to_owned()], &nc())
+        .unwrap();
+    assert!(reply.to_string().contains("finetune"), "{reply}");
+    assert!(!reply.to_string().contains("cli-proxy-token"), "{reply}");
+    // The name is the CLI's: a stop goes by endpoint, as for any runtime opened elsewhere.
+    f.b.stop_session(&cli.id, StopOptions::default(), &nc())
+        .unwrap();
+    assert!(!f.assignments("alice").contains_key("cli-1"));
+}
+
+#[test]
+fn only_the_listing_looks_runtimes_up_in_the_cli_and_once_each() {
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("mine", Accelerator::T4);
+    f.cli_started("alice", "cli-1", "finetune", "2025-12-31T23:30:00+00:00");
+    let rt = f.b.runtimes(&nc()).unwrap();
+    assert_eq!(
+        f.cli_lookups(),
+        [["cli-1"]],
+        "the runtime without a name only"
+    );
+    f.b.runtimes(&nc()).unwrap();
+    assert_eq!(f.cli_lookups().len(), 1, "found, kept");
+    f.b.guard_poll(&nc()).unwrap();
+    f.b.refresh_usage(&[], &nc()).unwrap();
+    let mine = rt
+        .runtimes
+        .iter()
+        .find(|r| r.id.name.as_deref() == Some("mine"))
+        .unwrap();
+    f.b.stop_session(&mine.id, StopOptions::default(), &nc())
+        .unwrap();
+    assert_eq!(
+        f.cli_lookups().len(),
+        1,
+        "guard, usage and stop never look up"
+    );
+}
+
+#[test]
+fn a_failed_cli_lookup_leaves_the_listing_and_is_tried_again_a_minute_later() {
+    let mut f = fixture();
+    let clock = Arc::new(ManualClock::fixed());
+    f.cfg.clock = clock.clone();
+    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.adopt_alice();
+    f.cli_started("alice", "cli-1", "finetune", "2025-12-31T23:30:00+00:00");
+    f.knob("helper_fails", json!(["cli-sessions"]));
+    let listed = |f: &Fixture| {
+        let rt = f.b.runtimes(&nc()).unwrap();
+        assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+        rt.runtimes
+            .into_iter()
+            .find(|r| r.id.endpoint == "cli-1")
+            .unwrap()
+    };
+    assert_eq!(listed(&f).cli_session, None);
+    f.knob("helper_fails", json!([]));
+    assert_eq!(listed(&f).cli_session, None, "not again within a minute");
+    clock.advance(Duration::from_secs(60));
+    assert_eq!(listed(&f).cli_session.unwrap().name, "finetune");
+    assert_eq!(f.cli_lookups().len(), 2);
+}
+
+#[test]
+fn a_runtime_the_cli_started_before_its_account_was_adopted_runs_since_it_was_ready() {
+    let f = fixture();
+    // Adopting copies the CLI's default state file into the account's: the runtime arrives with
+    // a name, but this app did not start it. The CLI takes any string as a name.
+    f.cli_started(
+        "alice",
+        "cli-1",
+        "training run",
+        "2025-12-31T23:30:00+00:00",
+    );
+    f.adopt_alice();
+    let rt = f.b.runtimes(&nc()).unwrap();
+    let cli = rt
+        .runtimes
+        .iter()
+        .find(|r| r.id.endpoint == "cli-1")
+        .unwrap();
+    assert!(!cli.managed);
+    assert_eq!(cli.id.name.as_deref(), Some("training run"));
+    assert_eq!(
+        cli.cli_session.as_ref().and_then(|s| s.created_at),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_223_800))
+    );
 }

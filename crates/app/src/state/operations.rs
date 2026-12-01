@@ -956,9 +956,9 @@ impl AppState {
         let Some(session) = runtime.id.name.clone() else {
             return Err(Refusal::new(
                 Code::UnnamedRuntime,
+                // The label can be a name from the Colab CLI, which this app cannot reach it by.
                 format!(
-                    "{label} was opened in the browser or another tool and has no session name, \
-                     which a forward needs"
+                    "{label} has no session name this app can reach it by, which a forward needs"
                 ),
             ));
         };
@@ -1447,9 +1447,10 @@ impl AppState {
         Ok(())
     }
 
-    /// The one listed runtime with `wanted` as its session name or endpoint, on the account
-    /// `account` names (by email or id) when given. Never a guess: none, or more than one, is
-    /// refused.
+    /// The one listed runtime with `wanted` as its session name, its name in the Colab CLI or its
+    /// endpoint, on the account `account` names (by email or id) when given. Never a guess: none,
+    /// or more than one, is refused, such as a session and a runtime the CLI started that both
+    /// show one name.
     fn find_runtime(&self, wanted: &str, account: Option<&str>) -> Result<&Runtime, Refusal> {
         let view = match &self.sessions.runtimes {
             Load::Ready(view) => view,
@@ -1481,7 +1482,12 @@ impl AppState {
             .filter(|runtime| on_account(runtime))
             .filter(|runtime| {
                 !wanted.is_empty()
-                    && (runtime.id.name.as_deref() == Some(wanted) || runtime.id.endpoint == wanted)
+                    && (runtime.id.name.as_deref() == Some(wanted)
+                        || runtime.id.endpoint == wanted
+                        || runtime
+                            .cli_session
+                            .as_ref()
+                            .is_some_and(|session| session.name == wanted))
             })
             .collect();
         match found.as_slice() {

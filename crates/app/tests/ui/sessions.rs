@@ -617,6 +617,7 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
         runtimes: vec![MockRuntime {
             account: 0,
             name: Some("a100-7f3a".into()),
+            cli_name: None,
             accelerator: Accelerator::A100,
             managed: true,
             run: None,

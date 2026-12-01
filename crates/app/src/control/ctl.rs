@@ -54,7 +54,7 @@ const COMMANDS: [&str; 14] = [
     "operation",
     "cancel",
 ];
-const RUNTIME: &str = "a runtime: its session name or endpoint, as `sessions` lists them";
+const RUNTIME: &str = "a runtime: its session name, its name in the Colab CLI or its endpoint, as `sessions` lists them";
 const ACCOUNT: &str = "an account: its email or id, as `accounts` lists them";
 const LOCAL_PORT: &str = "the port on this computer that the forward listens on";
 const OPERATION_ID: &str = "the operation's id, as the command that began it answered";
@@ -159,7 +159,8 @@ pub fn usage() -> String {
 Prints the running Colab Playground's answer as one line of JSON. It must allow control from
 the command line (Settings); the commands that take --yes need it to allow changes too, and
 without --yes they change nothing and answer with what they would do. <runtime> is a session
-name or endpoint as `sessions` lists them, <account> an email or id as `accounts` lists them.
+name, a name in the Colab CLI or an endpoint as `sessions` lists them (after --, for a name that
+starts with -), <account> an email or id as `accounts` lists them.
 A change answers with an operation <id>; a wait that runs out leaves the operation running."
     )
 }
@@ -250,6 +251,11 @@ pub fn parse_args<S: AsRef<str>>(
             ("--health", _) => {
                 health = Some(value_of("--health", inline, &mut rest)?);
                 given.push("--health");
+            }
+            ("--", None) => {
+                // A name from the Colab CLI can start with `-`: after `--`, nothing is a flag.
+                words.extend(rest.by_ref());
+                break;
             }
             _ if arg.starts_with('-') => return Err(CtlError::UnknownArgument(arg.to_owned())),
             _ => words.push(arg),
@@ -773,6 +779,27 @@ mod tests {
                 account: Some("lin@example.com".into()),
                 yes: true,
             })
+        );
+        // A name the Colab CLI took can start with `-`; after `--`, not even `--real` is a flag.
+        assert_eq!(
+            command(&["stop", "--yes", "--", "-train"]),
+            Command::Stop(StopArgs {
+                runtime: "-train".into(),
+                account: None,
+                yes: true,
+            })
+        );
+        assert_eq!(
+            parse_args(&["stop", "--", "--real"], None, DEBUG),
+            Ok(Some(CtlArgs {
+                command: Command::Stop(StopArgs {
+                    runtime: "--real".into(),
+                    account: None,
+                    yes: false,
+                }),
+                flavor: Flavor::Mock,
+                wait: None,
+            }))
         );
         assert_eq!(
             command(&["cancel", "1a2b3c4d-1"]),

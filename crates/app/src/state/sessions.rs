@@ -73,13 +73,14 @@ pub struct StopPrompt {
     pub error: Option<Error>,
 }
 
-/// The name a runtime is shown by: its session name, or its hardware for runtimes opened
-/// elsewhere (they have no name).
+/// The name a runtime is shown by: its session name; for one a user started with the Colab CLI,
+/// its name there; otherwise its hardware (runtimes opened in the browser have no name).
 pub fn runtime_label(runtime: &Runtime) -> String {
     runtime
         .id
         .name
         .clone()
+        .or_else(|| runtime.cli_session.as_ref().map(|s| s.name.clone()))
         .unwrap_or_else(|| runtime.hardware.clone())
 }
 

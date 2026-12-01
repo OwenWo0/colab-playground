@@ -27,5 +27,8 @@ if len(args) < 2 or args[0] != "-c":
     sys.exit(2)
 
 code = args[1]
+# The account helper's loader names the source it compiles, and the operation comes next.
+if "account_helper.py" in code and len(args) > 2:
+    fake_common.helper_op(args[2], args[3:])
 sys.argv = ["-c"] + args[2:]
 exec(compile(code, "<string>", "exec"), {"__name__": "__main__"})

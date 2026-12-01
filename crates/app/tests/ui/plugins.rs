@@ -199,6 +199,7 @@ fn a_deployment_on_another_account_is_not_picked_up(cx: &mut TestAppContext) {
     scenario.runtimes.push(MockRuntime {
         account: 1,
         name: Some(LEFT_RUNNING_SESSION.into()),
+        cli_name: None,
         accelerator: Accelerator::A100,
         managed: true,
         run: Some("llama-cpp".into()),
@@ -1222,6 +1223,7 @@ fn a_session_of_the_same_name_on_the_account_switched_to_is_not_the_target(
     scenario.runtimes.push(MockRuntime {
         account: 1,
         name: Some("a100-7f3a".into()),
+        cli_name: None,
         accelerator: Accelerator::T4,
         managed: true,
         run: None,

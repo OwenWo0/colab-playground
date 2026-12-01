@@ -33,6 +33,7 @@ use crate::host::{
 };
 use crate::hostfs::HostFs;
 use crate::http::HttpClient;
+use crate::outside;
 use crate::paths::{DataLayout, HostPath};
 use crate::plugins::{
     Capability, PluginInfo, PluginList, PluginOrigin, PluginPreview, PluginStore, clear_staging,
@@ -449,6 +450,8 @@ struct State {
     ledger: Ledger,
     plugins: PluginStore,
     usage: BTreeMap<AccountId, AccountUsage>,
+    /// Listed runtimes this app did not start, looked up in the Colab CLI's own records.
+    outside: outside::Lookups,
     defaults: Defaults,
     active: Option<AccountId>,
     active_known: bool,
@@ -506,6 +509,7 @@ impl RealBackend {
                 Some(&probe_layout.plugins_json()),
             )?,
             usage: BTreeMap::new(),
+            outside: outside::Lookups::default(),
             defaults: cfg.defaults.clone(),
             active: None,
             active_known: false,
@@ -790,6 +794,41 @@ impl Inner {
                 })
                 .collect(),
         )
+    }
+
+    /// Looks up in the Colab CLI's own records the listed runtimes this app did not start
+    /// (`outside`, every listed account's), those due for it. Runs without the state lock, as
+    /// it waits for the helper, and a failure only leaves them to the next lookup: the listing
+    /// stands without what it would add. A cancel is passed on.
+    fn look_up_cli_sessions(
+        &self,
+        outside: &[(AccountId, Vec<String>)],
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        let now = self.now();
+        let due: Vec<(&AccountId, Vec<String>)> = {
+            let mut st = self.st();
+            outside
+                .iter()
+                .map(|(account, endpoints)| (account, st.outside.due(account, endpoints, now)))
+                .collect()
+        };
+        let asked: Vec<String> = due.iter().flat_map(|(_, e)| e.iter().cloned()).collect();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let found = match self.helper().and_then(|h| h.cli_sessions(&asked, cancel)) {
+            Ok(found) => found,
+            Err(e) if e.is(ErrorKind::Cancelled) => return Err(e),
+            Err(_) => BTreeMap::new(),
+        };
+        // Read after the lookup: a start the CLI wrote while it ran is not in the future.
+        let now = self.now();
+        let mut st = self.st();
+        for (account, endpoints) in &due {
+            st.outside.record(account, endpoints, &found, now);
+        }
+        Ok(())
     }
 
     fn reconciliation_sample(&self) -> BTreeMap<AccountId, Vec<TrackedSession>> {
@@ -1550,6 +1589,7 @@ impl Backend for RealBackend {
         let sample = self.inner.reconciliation_sample();
         let listed = self.inner.helper()?.assignments(&ids, cancel)?;
         let tunnels = self.inner.tunnels.list();
+        let mut accounts = Vec::new();
         for (account, res) in listed {
             let list: Vec<RemoteAssignment> = match res {
                 Ok(l) => l,
@@ -1563,20 +1603,50 @@ impl Backend for RealBackend {
                 .reconcile(&account, &list, names.as_ref(), &sample);
             let names = names.unwrap_or_default();
             let st = self.inner.st();
+            let resolved: Vec<(Option<String>, Option<TrackedSession>)> = list
+                .iter()
+                .map(|a| {
+                    let name = names.get(&a.endpoint).cloned().or_else(|| {
+                        st.ledger
+                            .live_by_endpoint(&account, &a.endpoint)
+                            .map(|e| e.name.clone())
+                    });
+                    let tracked = name
+                        .as_ref()
+                        .and_then(|n| st.ledger.live(&account, n).cloned());
+                    (name, tracked)
+                })
+                .collect();
+            drop(st);
+            accounts.push((account, list, resolved));
+        }
+        // Not only runtimes without a name: adopting an account copies the CLI's default state
+        // file into the account's, so a runtime the CLI started before is named but not tracked.
+        let outside: Vec<(AccountId, Vec<String>)> = accounts
+            .iter()
+            .map(|(account, list, resolved)| {
+                let endpoints = list
+                    .iter()
+                    .zip(resolved)
+                    .filter(|(_, (_, tracked))| tracked.is_none())
+                    .map(|(a, _)| a.endpoint.clone())
+                    .collect();
+                (account.clone(), endpoints)
+            })
+            .collect();
+        self.inner.look_up_cli_sessions(&outside, cancel)?;
+        let st = self.inner.st();
+        for (account, list, resolved) in accounts {
             let email = st.accounts.get(&account).and_then(|a| a.email.clone());
             let usage = st.usage.get(&account);
-            for a in list {
-                let name = names.get(&a.endpoint).cloned().or_else(|| {
-                    st.ledger
-                        .live_by_endpoint(&account, &a.endpoint)
-                        .map(|e| e.name.clone())
-                });
-                let tracked = name
-                    .as_ref()
-                    .and_then(|n| st.ledger.live(&account, n).cloned());
+            for (a, (name, tracked)) in list.into_iter().zip(resolved) {
                 let rate = name
                     .as_ref()
                     .and_then(|n| usage.and_then(|u| u.attribution.rate_of(n)));
+                let cli_session = tracked
+                    .is_none()
+                    .then(|| st.outside.found(&account, &a.endpoint).cloned())
+                    .flatten();
                 view.runtimes.push(Runtime {
                     on_active_account: active.as_ref() == Some(&account),
                     account_email: email.clone(),
@@ -1600,6 +1670,7 @@ impl Backend for RealBackend {
                         .map(|t| t.id)
                         .collect(),
                     tracked,
+                    cli_session,
                     id: RuntimeRef {
                         account: account.clone(),
                         endpoint: a.endpoint.clone(),

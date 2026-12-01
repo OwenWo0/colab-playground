@@ -50,6 +50,22 @@ when changing either.
   (Cloudflare's `cdn-cgi/trace`, ipinfo.io) placed its address in The Dalles,
   Oregon, where `us-west1` is.
 
+## The runtime's Jupyter server
+
+- The CLI reaches it at the runtime's proxy URL with the query parameters
+  `authuser=0` and `colab-runtime-proxy-token` (its `ContentsClient`). The URL
+  and the token are in the state file and in every listed assignment.
+- `/api/status`'s `started` and the VM's `/proc/uptime` say when the VM came
+  up, not when Colab assigned it. On a CPU runtime (2026-12-01) both were about
+  15 minutes before `colab new` began: Colab starts VMs ahead. Nothing on the
+  server tells how long a runtime opened in the browser has billed.
+- On the same runtime, `/api/status` never moved `last_activity`.
+  `GET /api/sessions` moved it, and did not with `no_track_activity=1`; four
+  `GET /api/contents/...` reads, three without that parameter, did not. Until
+  the first `/api/sessions` it held a time from before the assignment; from
+  16 s after that call it moved about every 45 s with no client connected, for
+  reasons not known. Right after `colab new`, `/api/sessions` returned none.
+
 ## The CLI's state (`--config`)
 
 - `colab sessions` (and any command that resolves a session) **prunes local
@@ -60,6 +76,11 @@ when changing either.
 - `colab new -s NAME` with a name that already exists silently overwrites the
   local record; the previous VM becomes an unnamed `[?]` orphan. Never reuse a
   name that is still listed.
+- `colab new` writes the record, and a `session_created` line with the
+  `endpoint` to `~/.config/colab-cli/history/<name>.jsonl`, only once the
+  runtime is ready: on a CPU runtime (2026-12-01), 5 s after `new` began, as it
+  returned. The record holds no time, so that line is the only one on the host
+  of when the CLI got a runtime.
 - `[?]` in `colab sessions` is an assignment without a local record (opened in
   the browser, created under another state file, or a failed `new`). It still
   bills. `colab stop` cannot address it by name; it can be released through
