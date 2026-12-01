@@ -28,7 +28,8 @@ several Google accounts, starts and stops Colab runtimes under cost limits, forw
 runtime to your computer and runs plugins on the runtime. Written in Rust with GPUI and
 [Ely GPUI Components](https://github.com/ELY-Open-Source/Ely-GPUI-Components).
 
-**What it is not:** a notebook editor or a replacement for the CLI; everything goes through
+**What it is not:** a Google product (it is an independent project, not affiliated with or
+endorsed by Google), a notebook editor or a replacement for the CLI; everything goes through
 `colab`. Model deployment is not part of the core: it is a plugin (the bundled llama.cpp one), and
 so is running a notebook as a job.
 
