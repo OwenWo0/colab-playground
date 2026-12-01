@@ -28,12 +28,12 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         SESSIONS_SUBTITLE,
-        "Colab の GPU・TPU ランタイム（コストガード付き）。",
+        "Colab の CPU・GPU・TPU ランタイム（コストガード付き）。",
     ),
     (SESSIONS_EMPTY_TITLE, "実行中のランタイムはありません"),
     (
         SESSIONS_EMPTY_BODY,
-        "セッションを開始すると、GPU または TPU ランタイムを利用できます。保存済みのすべてのアカウントのランタイムが、ブラウザーで開いたものも含めてここに表示されます。",
+        "セッションを開始すると、CPU・GPU・TPU ランタイムを利用できます。保存済みのすべてのアカウントのランタイムが、ブラウザーで開いたものも含めてここに表示されます。",
     ),
     (
         PLUGINS_SUBTITLE,

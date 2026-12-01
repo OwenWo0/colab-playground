@@ -21,12 +21,12 @@ pub(super) const MESSAGES: Messages = &[
     (OVERVIEW_SUBTITLE, "執行環境、帳號與執行階段一覽無遺。"),
     (
         SESSIONS_SUBTITLE,
-        "Colab 上的 GPU 與 TPU 執行階段，並有費用防護。",
+        "Colab 上的 CPU、GPU 與 TPU 執行階段，並有費用防護。",
     ),
     (SESSIONS_EMPTY_TITLE, "目前沒有執行階段"),
     (
         SESSIONS_EMPTY_BODY,
-        "新增工作階段即可取得 GPU 或 TPU 執行階段。所有已儲存帳號上的執行階段都會列在這裡，包括在瀏覽器中開啟的。",
+        "新增工作階段即可取得 CPU、GPU 或 TPU 執行階段。所有已儲存帳號上的執行階段都會列在這裡，包括在瀏覽器中開啟的。",
     ),
     (
         PLUGINS_SUBTITLE,

@@ -22,12 +22,12 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         SESSIONS_SUBTITLE,
-        "GPU and TPU runtimes on Colab, with cost guards.",
+        "CPU, GPU and TPU runtimes on Colab, with cost guards.",
     ),
     (SESSIONS_EMPTY_TITLE, "Nothing is running"),
     (
         SESSIONS_EMPTY_BODY,
-        "Start a session to get a GPU or TPU runtime. Runtimes on all your saved accounts show up here, including ones opened in the browser.",
+        "Start a session to get a CPU, GPU or TPU runtime. Runtimes on all your saved accounts show up here, including ones opened in the browser.",
     ),
     (
         PLUGINS_SUBTITLE,

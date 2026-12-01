@@ -19,12 +19,12 @@ pub(super) const MESSAGES: Messages = &[
     (OVERVIEW_SUBTITLE, "运行环境、账号和运行时一目了然。"),
     (
         SESSIONS_SUBTITLE,
-        "Colab 上的 GPU 与 TPU 运行时，附带费用保护。",
+        "Colab 上的 CPU、GPU 与 TPU 运行时，附带费用保护。",
     ),
     (SESSIONS_EMPTY_TITLE, "当前没有运行时"),
     (
         SESSIONS_EMPTY_BODY,
-        "新建会话即可获得 GPU 或 TPU 运行时。所有已保存账号上的运行时都会显示在这里，包括在浏览器中打开的。",
+        "新建会话即可获得 CPU、GPU 或 TPU 运行时。所有已保存账号上的运行时都会显示在这里，包括在浏览器中打开的。",
     ),
     (
         PLUGINS_SUBTITLE,

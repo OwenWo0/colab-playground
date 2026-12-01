@@ -19,12 +19,12 @@ pub(super) const MESSAGES: Messages = &[
     (OVERVIEW_SUBTITLE, "환경, 계정, 런타임을 한눈에 확인합니다."),
     (
         SESSIONS_SUBTITLE,
-        "Colab의 GPU 및 TPU 런타임(비용 보호 포함).",
+        "Colab의 CPU, GPU 및 TPU 런타임(비용 보호 포함).",
     ),
     (SESSIONS_EMPTY_TITLE, "실행 중인 런타임이 없습니다"),
     (
         SESSIONS_EMPTY_BODY,
-        "세션을 시작하면 GPU 또는 TPU 런타임을 사용할 수 있습니다. 브라우저에서 연 런타임을 포함하여 저장된 모든 계정의 런타임이 여기에 표시됩니다.",
+        "세션을 시작하면 CPU, GPU 또는 TPU 런타임을 사용할 수 있습니다. 브라우저에서 연 런타임을 포함하여 저장된 모든 계정의 런타임이 여기에 표시됩니다.",
     ),
     (
         PLUGINS_SUBTITLE,
