@@ -183,6 +183,12 @@ servers should) keep running after `ready`. `failed` ends the run with your
 `message`. If the process exits without writing `ready` or `failed`, the run
 is reported as failed.
 
+A run outlives the app: closing the app during a run, or after it, leaves the
+script running. When the app starts again it follows the latest such run on
+the active account the same way, reading `status.json` and `run.log` from the
+start, and offers the endpoints again once the run is `ready`. Keep both files
+in the run directory for as long as the script runs.
+
 ## Heartbeat and idle shutdown
 
 The VM watchdog enforces the session's deadline and, if the user set one, an
@@ -223,6 +229,11 @@ then whenever `/slots` reports a request in progress.
     failure is shown as a warning in the run log without stopping the run.
   - On the VM the value is in your script's environment. Do not print it, and do
     not pass it on the command line of child processes.
+  - The kernel keeps the values only to hide them in what the polls print. If it
+    lost them (it restarted) and the app no longer knows them either (it was
+    started again since the run began), the polls print nothing your script
+    wrote, only the run's state: the app follows the run to its end but shows
+    neither its log nor its status message.
 - **Validation.** Manifests are validated strictly (types, ids, ports, paths),
   and so are input values (types, options, ranges, `owner/name` repo ids).
 - **No privileges.** A plugin gets no access to the user's accounts, tokens or

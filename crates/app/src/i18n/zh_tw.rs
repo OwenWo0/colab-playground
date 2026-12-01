@@ -880,6 +880,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "部分記錄未在此顯示：指令碼寫入的速度超過了應用程式讀取的速度。完整記錄位於執行階段上的 {path}。",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "此處不顯示記錄：執行階段已不再知道這次部署收到的機密資訊，無法將其隱藏。完整記錄位於執行階段上的 {path}。",
+    ),
     (RUN_OUTPUTS, "詳細資料"),
     (RUN_READY, "已就緒，存取位址見下方。"),
     (RUN_FAILED, "部署失敗"),
@@ -902,6 +906,7 @@ pub(super) const MESSAGES: Messages = &[
         "取消只會停止指令碼，工作階段會繼續執行。",
     ),
     (RUN_READY_TOAST, "{name} 已就緒"),
+    (RUN_REATTACHED_TOAST, "已重新連線到 {session}：{name}"),
     (RUN_BANNER_RUNNING, "正在部署 {name}。"),
     (RUN_BANNER_READY, "{name} 已就緒。"),
     (RUN_BANNER_FAILED, "{name} 失敗了。"),

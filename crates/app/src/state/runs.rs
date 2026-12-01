@@ -21,7 +21,9 @@ use colab_playground_core::{
 };
 use gpui::{App, AppContext, Context};
 
-use super::{AppState, InputSlot, Load, Op, ProvisionProgress, ops::key_of};
+use super::{
+    AppState, InputSlot, Load, Op, Overlay, ProvisionProgress, ops::key_of, quit::QuitState,
+};
 use crate::{
     i18n::{keys, tr_args},
     route::Route,
@@ -487,13 +489,93 @@ impl AppState {
                 cx.notify();
             },
             |state, result, cx| {
-                state.finish_run(result, cx);
+                state.finish_run(result, false, cx);
                 state.continue_stop_all(cx);
                 cx.notify();
             },
         );
         cx.notify();
         true
+    }
+
+    /// After a listing: when no run has been shown since the app started, the latest run it
+    /// started on a runtime of the active account before it was closed is followed again, so
+    /// that its view (stages, log, endpoints) comes back as if the app had stayed open.
+    pub(crate) fn reattach_run(&mut self, cx: &mut Context<Self>) {
+        if self.plugin_run.is_some()
+            || self.quit != QuitState::Ask
+            || self.stop_all_pending
+            || matches!(self.overlay, Some(Overlay::Quit(_)))
+            || self.ops.any_of(|op| {
+                matches!(
+                    op,
+                    Op::PluginRun | Op::Login | Op::Switch | Op::UpdateInstall | Op::UpdateRestart
+                )
+            })
+        {
+            return;
+        }
+        let Some(view) = self.runtimes().ready() else {
+            return;
+        };
+        let Some((target, record)) = view
+            .runtimes
+            .iter()
+            .filter(|runtime| runtime.on_active_account)
+            .filter_map(|runtime| {
+                let record = runtime.tracked.as_ref()?.run.as_ref()?;
+                Some((runtime.id.clone(), record.clone()))
+            })
+            .max_by_key(|(_, record)| record.started_at)
+        else {
+            return;
+        };
+        if self.ops.is_running(Op::Stop(key_of(&target))) {
+            return;
+        }
+        let session = target.name.clone().unwrap_or_default();
+        log::info!(
+            "plugins: following run {} on {session} again",
+            record.run_id
+        );
+        let name = self
+            .plugin(&record.plugin)
+            .map(|info| self.plugin_name(info))
+            .unwrap_or_else(|| record.plugin.clone());
+        self.plugin_run = Some(PluginRun {
+            plugin: record.plugin,
+            provisions: record.provisioned,
+            provision: ProvisionProgress::default(),
+            session: target.name.clone(),
+            account: Some(target.account.clone()),
+            status: None,
+            log: RunLog::default(),
+            phase: RunPhase::Running,
+            // A Google Drive the run was given was connected before it started.
+            drive: None,
+        });
+        self.toast_done(
+            tr_args(
+                cx,
+                keys::RUN_REATTACHED_TOAST,
+                &[("name", &name), ("session", &session)],
+            ),
+            cx,
+        );
+        self.run_backend_streaming(
+            Op::PluginRun,
+            cx,
+            move |backend, events, cancel| backend.reattach_run(&target, events, cancel),
+            |state, event, cx| {
+                state.apply_run_event(event, cx);
+                cx.notify();
+            },
+            |state, result, cx| {
+                state.finish_run(result, true, cx);
+                state.continue_stop_all(cx);
+                cx.notify();
+            },
+        );
     }
 
     pub fn apply_run_event(&mut self, event: PluginRunEvent, cx: &App) {
@@ -533,12 +615,19 @@ impl AppState {
                 run.log
                     .extend([tr_args(cx, keys::RUN_LOG_SKIPPED, &[("path", &path)]).into()])
             }
+            PluginRunEvent::LogWithheld { path } => {
+                run.log
+                    .extend([tr_args(cx, keys::RUN_LOG_WITHHELD, &[("path", &path)]).into()])
+            }
         }
     }
 
+    /// `reattached`: the run was started before the app was last closed. Its readiness is not
+    /// counted, as the app cannot tell whether the copy that started it counted it already.
     fn finish_run(
         &mut self,
         result: colab_playground_core::Result<PluginRunOutcome>,
+        reattached: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(run) = &mut self.plugin_run else {
@@ -579,7 +668,9 @@ impl AppState {
                 .map(|info| self.plugin_name(info))
                 .unwrap_or(plugin);
             self.toast_done(tr_args(cx, keys::RUN_READY_TOAST, &[("name", &name)]), cx);
-            self.count_ready(cx);
+            if !reattached {
+                self.count_ready(cx);
+            }
         }
         for spec in forwards {
             self.open_tunnel(spec, false, cx);

@@ -57,14 +57,6 @@ control from the command line, and nothing changes until they also allow changes
 - Image-generation UIs, notebooks-as-jobs, dataset preparation.
 - Other storage targets (S3, GCS) for the keep plan.
 
-### Plugin runs
-
-- Recover a plugin run's live view (stages, log, endpoint cards) after the app restarts. Today a
-  script that was already started keeps running on the runtime, and the runtime keeps billing and
-  still shows in Sessions (where it can be stopped or a port forwarded by hand), but the run view
-  is gone. A reattach
-  could read the run directory on the VM (`status.json`, `run.log`).
-
 ### The Colab API as a backend
 
 Colab has an official REST API and a hosted MCP endpoint

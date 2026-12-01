@@ -1025,6 +1025,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "Part of the log is not shown here: the script wrote faster than the app can read. The whole log is {path} on the runtime.",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "The log is not shown here: the runtime no longer knows the secrets given to this deployment, so it can't hide them. The whole log is {path} on the runtime.",
+    ),
     (RUN_OUTPUTS, "Details"),
     (RUN_READY, "Ready. Its addresses are below."),
     (RUN_FAILED, "The deployment failed"),
@@ -1056,6 +1060,7 @@ pub(super) const MESSAGES: Messages = &[
         "Cancel stops the script; the session keeps running.",
     ),
     (RUN_READY_TOAST, "{name} is ready"),
+    (RUN_REATTACHED_TOAST, "Reconnected to {session}: {name}"),
     (RUN_BANNER_RUNNING, "{name} is being deployed."),
     (RUN_BANNER_READY, "{name} is ready."),
     (RUN_BANNER_FAILED, "{name} failed."),

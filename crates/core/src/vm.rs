@@ -47,6 +47,10 @@ pub const ENV_LOG_OFFSET: &str = "CPG_LOG_OFFSET";
 /// [`plugin_poll_snippet`] can scrub them from what it prints (and therefore
 /// from the CLI's local history of executed cells).
 pub const ENV_SECRET_KEYS: &str = "CPG_SECRET_KEYS";
+/// Env var set to `1` for [`plugin_poll_snippet`] when the run was given secrets. If the
+/// kernel no longer holds them (it restarted since the launch), the poll cannot scrub what it
+/// prints, so it prints nothing the script wrote: no log and no status text, only the state.
+pub const ENV_SCRUB_REQUIRED: &str = "CPG_SCRUB_REQUIRED";
 
 pub fn run_dir(run_id: &str) -> String {
     format!("{VM_BASE}/runs/{run_id}")
@@ -104,6 +108,7 @@ pub fn plugin_poll_snippet() -> String {
 _rid = os.environ.pop("{ENV_RUN_ID}")
 _d = "{VM_BASE}/runs/" + _rid
 _off = int(os.environ.pop("{ENV_LOG_OFFSET}", "0") or 0)
+_required = os.environ.pop("{ENV_SCRUB_REQUIRED}", "") == "1"
 try:
     with open(_d + "/status.json") as _fh:
         _st = json.load(_fh)
@@ -144,7 +149,12 @@ except FileNotFoundError:
     pass
 # Scrub the run's secrets (kept in kernel memory by the launcher) before
 # printing: printed output is recorded in the CLI's local history.
-_sec = globals().get("_cpg_redact", {{}}).get(_rid, [])
+_sec = globals().get("_cpg_redact", {{}}).get(_rid)
+_withheld = _sec is None and _required
+if _withheld:
+    _log, _new, _skip = "", _size, 0
+    _st = {{"state": _st["state"]}} if isinstance(_st, dict) and _st.get("state") in ("running", "ready", "failed") else None
+_sec = _sec or []
 def _cpg_scrub(v):
     if isinstance(v, str):
         for _s in _sec:
@@ -155,7 +165,7 @@ def _cpg_scrub(v):
     if isinstance(v, dict):
         return {{k: _cpg_scrub(x) for k, x in v.items()}}
     return v
-print("__CPG_RESULT__ " + json.dumps({{"status": _cpg_scrub(_st), "alive": _alive, "log": _cpg_scrub(_log), "offset": _new, "size": _size, "skipped": _skip}}))
+print("__CPG_RESULT__ " + json.dumps({{"status": _cpg_scrub(_st), "alive": _alive, "log": _cpg_scrub(_log), "offset": _new, "size": _size, "skipped": _skip, "withheld": _withheld}}))
 "#
     )
 }
@@ -219,6 +229,9 @@ pub struct RunPoll {
     pub size: u64,
     /// Bytes left out before `log`, because the log grew faster than it was read.
     pub skipped: u64,
+    /// The kernel no longer holds the run's secrets, so the log and the status text were not
+    /// printed ([`ENV_SCRUB_REQUIRED`]).
+    pub withheld: bool,
 }
 
 pub fn parse_poll(v: &serde_json::Value) -> Result<RunPoll> {
@@ -239,6 +252,7 @@ pub fn parse_poll(v: &serde_json::Value) -> Result<RunPoll> {
         offset: number("offset"),
         size: number("size"),
         skipped: number("skipped"),
+        withheld: v.get("withheld").and_then(|w| w.as_bool()).unwrap_or(false),
     })
 }
 
@@ -290,6 +304,7 @@ mod tests {
         assert!(s.contains(ENV_SECRET_KEYS) && s.contains("_cpg_redact"));
         let p = plugin_poll_snippet();
         assert!(p.contains("_cpg_scrub(_log)") && p.contains("_cpg_scrub(_st)"));
+        assert!(p.contains(ENV_SCRUB_REQUIRED) && p.contains("_withheld"));
     }
 
     #[test]
@@ -309,6 +324,10 @@ mod tests {
             parse_poll(&serde_json::json!({"alive": true, "offset": 5, "size": 9, "skipped": 2}))
                 .unwrap();
         assert_eq!((p.offset, p.size, p.skipped), (5, 9, 2));
+        assert!(!p.withheld);
+        let p = parse_poll(&serde_json::json!({"status": {"state": "ready"}, "withheld": true}))
+            .unwrap();
+        assert!(p.withheld && p.status.unwrap().state == RunState::Ready);
         let p = parse_poll(&serde_json::json!({"status": null, "alive": false})).unwrap();
         assert!(p.status.is_none() && !p.alive);
         assert!(parse_poll(&serde_json::json!({"status": {"state": "bogus"}})).is_err());

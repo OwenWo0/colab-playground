@@ -123,8 +123,10 @@ and Settings → About → Backend must read "Colab CLI".
    30 minutes, keep "Stop the new session if this fails" on, "Deploy". Expect the stages "Check the
    GPU", "Choose a quantisation", "Download the model", "Start the server", "Warm up", then "Ready.
    Its addresses are below." Turn on "Forward to this computer" and expect "Answering"; open the
-   web chat or use "Try it". Then "Stop and end billing". Do not restart the app mid-run: the run
-   view is not recovered after a restart (see "Plugin runs" in [ROADMAP.md](ROADMAP.md)).
+   web chat or use "Try it". Then "Stop and end billing". Optional: deploy again, quit mid-run
+   with "Leave running and quit" and start the app again. Expect "Reconnected to `<name>`: Deploy
+   a GGUF model", the stages and the log from its start on the deployment's page, and the same end
+   as before; then "Stop and end billing".
 10. **Auto-stop with the app closed.** Start a CPU runtime with a 10-minute auto-stop and check
     that "Auto-stop is set on the runtime…" appears again. Quit and choose "Leave running and
     quit". After the deadline plus 2 minutes the runtime must be gone from the Colab web UI and,

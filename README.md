@@ -47,8 +47,9 @@ runtime to your computer and runs plugins on the runtime. Written in Rust with G
 - **Plugins.** A manifest plus one script that runs only on the Colab runtime, never on your
   computer. Bundled: "Deploy a GGUF model" serves a Hugging Face GGUF model with llama.cpp
   (OpenAI-compatible API plus web chat) and picks the best quantisation that fits the GPU it gets.
-  A plugin can ask for your Google Drive, which you connect for a run if you choose to.
-  Write your own with [docs/PLUGINS.md](docs/PLUGINS.md) and get it listed for others in
+  A deployment left running when the app closes is picked up again when it starts. A plugin can
+  ask for your Google Drive, which you connect for a run if you choose to. Write your own with
+  [docs/PLUGINS.md](docs/PLUGINS.md) and get it listed for others in
   [docs/COMMUNITY_PLUGINS.md](docs/COMMUNITY_PLUGINS.md).
 - **Command line for scripts and AI agents.** Once you allow it in Settings,
   `colab-playground ctl` reads the accounts, runtimes and usage from the running app as JSON. With

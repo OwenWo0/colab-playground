@@ -128,7 +128,9 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
 
 - `--mock-scenario demo` (default): two accounts; on the active one an A100 session, a T4 session
   and a runtime "opened in the browser"; one runtime on the second account.
-  `single`: one account, nothing running. `signed-out`: first run, no account.
+  `single`: one account, nothing running. `left-running`: one account and a deployment the app
+  started before it was last closed, which it picks up again. `signed-out`: first run, no
+  account.
 - `--mock-fail a,b,…` injects failures: `cli-missing`, `install-fails`, `install-off-path` (the
   install succeeds but `colab` is still not found, as when it lands in a folder outside `PATH`;
   add `cli-missing`), `keyring`, `usage-fails`,

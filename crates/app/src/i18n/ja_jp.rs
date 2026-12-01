@@ -1103,6 +1103,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "ログの一部はここに表示されていません。スクリプトの書き込みがアプリの読み取りより速かったためです。ログ全体はランタイムの {path} にあります。",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "ここにはログを表示しません。このデプロイに渡した秘密の値をランタイムが把握しておらず、隠せないためです。ログ全体はランタイムの {path} にあります。",
+    ),
     (RUN_OUTPUTS, "詳細"),
     (RUN_READY, "準備ができました。アドレスは下にあります。"),
     (RUN_FAILED, "デプロイに失敗しました"),
@@ -1134,6 +1138,10 @@ pub(super) const MESSAGES: Messages = &[
         "キャンセルするとスクリプトは停止しますが、セッションは実行を続けます。",
     ),
     (RUN_READY_TOAST, "「{name}」の準備ができました"),
+    (
+        RUN_REATTACHED_TOAST,
+        "{session} に再接続しました：「{name}」",
+    ),
     (RUN_BANNER_RUNNING, "「{name}」を実行しています。"),
     (RUN_BANNER_READY, "「{name}」の準備ができました。"),
     (RUN_BANNER_FAILED, "「{name}」は失敗しました。"),

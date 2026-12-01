@@ -1025,6 +1025,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "로그의 일부는 여기에 표시되지 않습니다. 스크립트가 앱이 읽는 속도보다 빠르게 기록했기 때문입니다. 전체 로그는 런타임의 {path}에 있습니다.",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "여기에는 로그를 표시하지 않습니다. 런타임이 이 배포에 전달된 비밀 값을 더 이상 알지 못해 숨길 수 없기 때문입니다. 전체 로그는 런타임의 {path}에 있습니다.",
+    ),
     (RUN_OUTPUTS, "세부 정보"),
     (RUN_READY, "준비되었습니다. 주소는 아래에 있습니다."),
     (RUN_FAILED, "배포하지 못했습니다"),
@@ -1053,6 +1057,10 @@ pub(super) const MESSAGES: Messages = &[
         "취소하면 스크립트는 중지되지만 세션은 계속 실행됩니다.",
     ),
     (RUN_READY_TOAST, "“{name}” 준비 완료"),
+    (
+        RUN_REATTACHED_TOAST,
+        "{session}에 다시 연결했습니다: “{name}”",
+    ),
     (RUN_BANNER_RUNNING, "“{name}” 실행 중입니다."),
     (RUN_BANNER_READY, "“{name}” 준비가 완료되었습니다."),
     (RUN_BANNER_FAILED, "“{name}” 실행에 실패했습니다."),

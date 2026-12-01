@@ -45,6 +45,7 @@ DEFAULT_KNOBS = {
     "plugin_stages": ["detect", "plan", "download", "server", "warmup"],
     "plugin_log_backlog": 0,        # lines a plugin run writes on top of the one read by each poll
     "plugin_log_skipped": 0,        # bytes the first poll of a plugin run reports as left out
+    "kernel_restarted": False,      # the kernel lost the secrets the launcher kept for the polls
     "ssh_busy": False,              # proxy-mode answers HTTP 429
     "stop_hold": False,             # `stop` waits while set, before it ends the session
     "proxy_record_pruned": False,   # `ssh --proxy-mode` finds its session's record gone

@@ -860,6 +860,10 @@ pub(super) const MESSAGES: Messages = &[
         RUN_LOG_SKIPPED,
         "部分日志未在此显示：脚本写入的速度超过了应用读取的速度。完整日志位于运行时上的 {path}。",
     ),
+    (
+        RUN_LOG_WITHHELD,
+        "此处不显示日志：运行时已不再知道这次部署收到的保密信息，无法将其隐藏。完整日志位于运行时上的 {path}。",
+    ),
     (RUN_OUTPUTS, "详情"),
     (RUN_READY, "已就绪，访问地址见下方。"),
     (RUN_FAILED, "部署失败"),
@@ -879,6 +883,7 @@ pub(super) const MESSAGES: Messages = &[
         "取消只会停止脚本，会话会继续运行。",
     ),
     (RUN_READY_TOAST, "{name} 已就绪"),
+    (RUN_REATTACHED_TOAST, "已重新连接到 {session}：{name}"),
     (RUN_BANNER_RUNNING, "正在部署 {name}。"),
     (RUN_BANNER_READY, "{name} 已就绪。"),
     (RUN_BANNER_FAILED, "{name} 失败了。"),

@@ -29,15 +29,16 @@ use crate::guard::{Decision, GuardPolicy, SpendMeter, evaluate};
 use crate::hf::HfModel;
 use crate::host::{Host, Line, ProbeReport, Stream};
 use crate::plugins::{
-    Capability, Manifest, PluginFailure, PluginInfo, PluginList, PluginOrigin, PluginPreview,
-    PluginStore, discard_preview, resolve_endpoints, resolve_inputs,
+    Capability, InputValue, LoadedPlugin, Manifest, PluginFailure, PluginInfo, PluginList,
+    PluginOrigin, PluginPreview, PluginStore, discard_preview, resolve_endpoints, resolve_inputs,
 };
 use crate::provision::{
     self, Hardware, ProvisionEvent, ProvisionOps, ProvisionOutcome, ProvisionSpec,
 };
 use crate::quant::{FitInput, GgufFile, GgufListing, fit_auto, group};
 use crate::sessions::{
-    Accelerator, HardwareRate, Ledger, ServerSession, StopReason, TrackedSession, WatchdogInfo,
+    Accelerator, HardwareRate, Ledger, RunRecord, ServerSession, StopReason, TrackedSession,
+    WatchdogInfo,
 };
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
 use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
@@ -184,6 +185,9 @@ pub struct MockRuntime {
     pub accelerator: Accelerator,
     /// Tracked by the app (ledger entry with the default guard policy).
     pub managed: bool,
+    /// A plugin (by id) the app started on it before this launch, with the run's endpoints on
+    /// their default ports (managed runtimes only).
+    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,24 +218,28 @@ impl MockScenario {
                     name: Some("a100-7f3a".into()),
                     accelerator: Accelerator::A100,
                     managed: true,
+                    run: None,
                 },
                 MockRuntime {
                     account: 0,
                     name: Some("t4-91c2".into()),
                     accelerator: Accelerator::T4,
                     managed: true,
+                    run: None,
                 },
                 MockRuntime {
                     account: 0,
                     name: None,
                     accelerator: Accelerator::L4,
                     managed: false,
+                    run: None,
                 },
                 MockRuntime {
                     account: 1,
                     name: Some("cpu-0b5e".into()),
                     accelerator: Accelerator::None,
                     managed: true,
+                    run: None,
                 },
             ],
         }
@@ -245,6 +253,20 @@ impl MockScenario {
             }],
             runtimes: vec![],
         }
+    }
+
+    /// One account with an A100 session the app started for a deployment of the bundled
+    /// plugin before it was last closed: the deployment is picked up again on start.
+    pub fn left_running() -> Self {
+        let mut scenario = Self::single();
+        scenario.runtimes.push(MockRuntime {
+            account: 0,
+            name: Some(LEFT_RUNNING_SESSION.into()),
+            accelerator: Accelerator::A100,
+            managed: true,
+            run: Some(LLAMA_CPP.into()),
+        });
+        scenario
     }
 
     /// No account yet (first run).
@@ -401,6 +423,9 @@ struct World {
     update_installs: u32,
     update_relaunches: u32,
 }
+
+/// The session of [`MockScenario::left_running`].
+pub const LEFT_RUNNING_SESSION: &str = "a100-3f9c";
 
 /// Email of the credential `MockFailures::unadopted_slot` puts in the slot.
 pub const MOCK_UNADOPTED_EMAIL: &str = "pat@example.com";
@@ -780,6 +805,18 @@ impl MockBackend {
                 watchdog_alive: watchdog.is_some(),
             });
             if let (true, Some(name)) = (r.managed, &r.name) {
+                let run = r.run.as_ref().and_then(|id| {
+                    let plugin = world.plugins.get(id)?;
+                    Some(RunRecord {
+                        plugin: id.clone(),
+                        run_id: format!("{id}-{}", &crate::accounts::nonce()[..8]),
+                        started_at: started,
+                        endpoints: default_endpoints(&plugin.manifest),
+                        provisioned: true,
+                        stop_on_failure: true,
+                        secrets: false,
+                    })
+                });
                 let _ = world.ledger.upsert(TrackedSession {
                     name: name.clone(),
                     account: account.clone(),
@@ -794,6 +831,7 @@ impl MockBackend {
                     stopped: None,
                     measured_rate: None,
                     drive_connected_at: None,
+                    run,
                 });
             }
         }
@@ -1710,6 +1748,7 @@ impl Backend for MockBackend {
             stopped: None,
             measured_rate: None,
             drive_connected_at: None,
+            run: None,
         })?;
         Ok(outcome)
     }
@@ -2016,23 +2055,6 @@ impl Backend for MockBackend {
                 (r?.name, true)
             }
         };
-        let endpoint_of = |m: &MockBackend| {
-            m.w()
-                .runtime(&account, &session)
-                .map(|r| r.endpoint.clone())
-        };
-        let stop_it = |m: &MockBackend| {
-            if let Some(ep) = endpoint_of(m) {
-                let _ = m.stop_inner(
-                    &RuntimeRef {
-                        account: account.clone(),
-                        endpoint: ep,
-                        name: Some(session.clone()),
-                    },
-                    StopReason::Provision,
-                );
-            }
-        };
         if spec.drive && plugin.manifest.needs.contains(&Capability::Drive) {
             match self.connect_drive(&account, &session, &events, cancel) {
                 Ok(folder) => {
@@ -2042,112 +2064,76 @@ impl Backend for MockBackend {
                 }
                 Err(e) => {
                     if provisioned && (e.is(ErrorKind::Cancelled) || spec.stop_on_failure) {
-                        stop_it(self);
+                        self.give_back(&account, &session);
                     }
                     return Err(e);
                 }
             }
         }
-        let run_id = format!("{}-{}", plugin.manifest.id, &crate::accounts::nonce()[..8]);
+        let record = RunRecord {
+            plugin: plugin.manifest.id.clone(),
+            run_id: format!("{}-{}", plugin.manifest.id, &crate::accounts::nonce()[..8]),
+            started_at: self.now_(),
+            endpoints,
+            provisioned,
+            stop_on_failure: spec.stop_on_failure,
+            secrets: !resolved.secrets.is_empty(),
+        };
+        self.w()
+            .ledger
+            .change(&account, &session, |e| e.run = Some(record.clone()));
         let _ = events.send(PluginRunEvent::Launched {
             session: session.clone(),
-            run_id: run_id.clone(),
+            run_id: record.run_id.clone(),
         });
-        let vram = self
-            .w()
-            .runtime(&account, &session)
-            .and_then(|r| r.vram_mib);
-        let fail_stage = self.w().failures.plugin_fail_stage.clone();
-        let stages: Vec<String> = plugin
-            .manifest
-            .stages
-            .iter()
-            .map(|s| s.id.clone())
-            .collect();
-        for (i, stage) in stages.iter().enumerate() {
-            if self.step(cancel).is_err() {
-                if provisioned {
-                    stop_it(self);
-                }
-                return Err(Error::cancelled());
-            }
-            let status = RunStatus {
-                state: RunState::Running,
-                stage: Some(stage.clone()),
-                progress: Some((i as f64 + 0.5) / stages.len() as f64),
-                message: Some(format!("simulated {stage}")),
-                outputs: Default::default(),
-            };
-            let _ = events.send(PluginRunEvent::Status(status));
-            let _ = events.send(PluginRunEvent::Log {
-                lines: vec![format!("[mock] {stage}: working")],
-            });
-            if fail_stage.as_deref() == Some(stage.as_str()) {
-                let failed = RunStatus {
-                    state: RunState::Failed,
-                    stage: Some(stage.clone()),
-                    progress: None,
-                    message: Some(format!("simulated failure in {stage}")),
-                    outputs: Default::default(),
-                };
-                let _ = events.send(PluginRunEvent::Status(failed));
-                if provisioned && spec.stop_on_failure {
-                    stop_it(self);
-                }
-                return Err(Error::new(ErrorKind::PluginRunFailed)
-                    .with("stage", stage)
-                    .with("message", format!("simulated failure in {stage}")));
-            }
+        let result = self.simulate_run(
+            &plugin,
+            &account,
+            &session,
+            &record,
+            Some(&resolved.values),
+            &events,
+            cancel,
+        );
+        self.end_run(&account, &session, &record, &result);
+        result
+    }
+
+    fn reattach_run(
+        &self,
+        target: &RuntimeRef,
+        events: Events<PluginRunEvent>,
+        cancel: &CancelToken,
+    ) -> Result<PluginRunOutcome> {
+        let account = self.active()?;
+        if target.account != account {
+            return Err(Error::new(ErrorKind::AccountNotActive).with("account", &target.account));
         }
-        let mut outputs = serde_json::Map::new();
-        // A worker reports outputs of its own choosing, and the mock knows only the llama.cpp
-        // worker's, so any other plugin's run reports none.
-        if plugin.manifest.id == LLAMA_CPP {
-            if let Some(crate::plugins::InputValue::Text(repo)) = resolved.values.get("repo") {
-                let listing = mock_listing(repo);
-                let input = FitInput {
-                    vram_mib: vram.unwrap_or(16_384),
-                    ctx: 0,
-                    model_ctx: Some(131_072),
-                    kv_bytes_per_token: Some(65_536),
-                    mmproj_bytes: 0,
-                    kv: None,
-                };
-                if let Ok(choice) = fit_auto(&listing, &input) {
-                    outputs.insert("quant".into(), choice.quant.clone().into());
-                    outputs.insert("n_ctx".into(), choice.ctx.into());
-                    outputs.insert("kv".into(), choice.kv.as_str().into());
-                }
-                outputs.insert(
-                    "model_id".into(),
-                    repo.rsplit('/')
-                        .next()
-                        .unwrap_or(repo)
-                        .trim_end_matches("-GGUF")
-                        .to_ascii_lowercase()
-                        .into(),
-                );
+        let session = target
+            .name
+            .clone()
+            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let (record, plugin) = {
+            let w = self.w();
+            if w.runtime(&account, &session).is_none() {
+                return Err(Error::new(ErrorKind::SessionGone).with("session", &session));
             }
-            if let Some(v) = vram {
-                outputs.insert("vram_total_mib".into(), v.into());
-            }
-            outputs.insert("tok_per_s".into(), 64.2.into());
-        }
-        let status = RunStatus {
-            state: RunState::Ready,
-            stage: stages.last().cloned(),
-            progress: Some(1.0),
-            message: Some("ready (simulated)".into()),
-            outputs,
+            let record = w
+                .ledger
+                .live(&account, &session)
+                .and_then(|e| e.run.clone())
+                .ok_or_else(|| {
+                    Error::invalid("session", "no plugin run is recorded on it")
+                        .with("session", &session)
+                })?;
+            let plugin = w.plugins.get(&record.plugin).cloned().ok_or_else(|| {
+                Error::new(ErrorKind::PluginNotFound).with("plugin", &record.plugin)
+            })?;
+            (record, plugin)
         };
-        let _ = events.send(PluginRunEvent::Status(status.clone()));
-        Ok(PluginRunOutcome {
-            session,
-            account,
-            run_id,
-            status,
-            endpoints,
-        })
+        let result = self.simulate_run(&plugin, &account, &session, &record, None, &events, cancel);
+        self.end_run(&account, &session, &record, &result);
+        result
     }
 
     fn confirm_drive_access(&self, account: &AccountId, session: &str) -> Result<()> {
@@ -2325,6 +2311,163 @@ pub fn mock_app_folder() -> &'static str {
 /// The simulated download: its size and the steps it takes (long enough to watch).
 const MOCK_UPDATE_SIZE: u64 = 31_457_280;
 const MOCK_UPDATE_STEPS: u64 = 16;
+
+impl MockBackend {
+    /// The stages of a run, one step each, then its end: what a run that is followed reports
+    /// (`values`: the inputs, when the run was started now).
+    #[allow(clippy::too_many_arguments)]
+    fn simulate_run(
+        &self,
+        plugin: &LoadedPlugin,
+        account: &AccountId,
+        session: &str,
+        record: &RunRecord,
+        values: Option<&BTreeMap<String, InputValue>>,
+        events: &Events<PluginRunEvent>,
+        cancel: &CancelToken,
+    ) -> Result<PluginRunOutcome> {
+        let vram = self.w().runtime(account, session).and_then(|r| r.vram_mib);
+        let fail_stage = self.w().failures.plugin_fail_stage.clone();
+        let stages: Vec<String> = plugin
+            .manifest
+            .stages
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        for (i, stage) in stages.iter().enumerate() {
+            if self.step(cancel).is_err() {
+                return Err(Error::cancelled());
+            }
+            let status = RunStatus {
+                state: RunState::Running,
+                stage: Some(stage.clone()),
+                progress: Some((i as f64 + 0.5) / stages.len() as f64),
+                message: Some(format!("simulated {stage}")),
+                outputs: Default::default(),
+            };
+            let _ = events.send(PluginRunEvent::Status(status));
+            let _ = events.send(PluginRunEvent::Log {
+                lines: vec![format!("[mock] {stage}: working")],
+            });
+            if fail_stage.as_deref() == Some(stage.as_str()) {
+                let failed = RunStatus {
+                    state: RunState::Failed,
+                    stage: Some(stage.clone()),
+                    progress: None,
+                    message: Some(format!("simulated failure in {stage}")),
+                    outputs: Default::default(),
+                };
+                let _ = events.send(PluginRunEvent::Status(failed));
+                return Err(Error::new(ErrorKind::PluginRunFailed)
+                    .with("stage", stage)
+                    .with("message", format!("simulated failure in {stage}")));
+            }
+        }
+        let mut outputs = serde_json::Map::new();
+        // A worker reports outputs of its own choosing, and the mock knows only the llama.cpp
+        // worker's, so any other plugin's run reports none.
+        if plugin.manifest.id == LLAMA_CPP {
+            if let Some(InputValue::Text(repo)) = values.and_then(|values| values.get("repo")) {
+                let listing = mock_listing(repo);
+                let input = FitInput {
+                    vram_mib: vram.unwrap_or(16_384),
+                    ctx: 0,
+                    model_ctx: Some(131_072),
+                    kv_bytes_per_token: Some(65_536),
+                    mmproj_bytes: 0,
+                    kv: None,
+                };
+                if let Ok(choice) = fit_auto(&listing, &input) {
+                    outputs.insert("quant".into(), choice.quant.clone().into());
+                    outputs.insert("n_ctx".into(), choice.ctx.into());
+                    outputs.insert("kv".into(), choice.kv.as_str().into());
+                }
+                outputs.insert(
+                    "model_id".into(),
+                    repo.rsplit('/')
+                        .next()
+                        .unwrap_or(repo)
+                        .trim_end_matches("-GGUF")
+                        .to_ascii_lowercase()
+                        .into(),
+                );
+            }
+            if let Some(v) = vram {
+                outputs.insert("vram_total_mib".into(), v.into());
+            }
+            outputs.insert("tok_per_s".into(), 64.2.into());
+        }
+        let status = RunStatus {
+            state: RunState::Ready,
+            stage: stages.last().cloned(),
+            progress: Some(1.0),
+            message: Some("ready (simulated)".into()),
+            outputs,
+        };
+        let _ = events.send(PluginRunEvent::Status(status.clone()));
+        Ok(PluginRunOutcome {
+            session: session.to_owned(),
+            account: account.clone(),
+            run_id: record.run_id.clone(),
+            status,
+            endpoints: record.endpoints.clone(),
+        })
+    }
+
+    /// After a run was followed, like the real backend: one that failed or was cancelled is
+    /// forgotten, and the session it provisioned is stopped where the run says so.
+    fn end_run(
+        &self,
+        account: &AccountId,
+        session: &str,
+        record: &RunRecord,
+        result: &Result<PluginRunOutcome>,
+    ) {
+        let Err(error) = result else {
+            return;
+        };
+        let cancelled = error.is(ErrorKind::Cancelled);
+        if !cancelled && !error.is(ErrorKind::PluginRunFailed) {
+            return;
+        }
+        self.w().ledger.change(account, session, |e| {
+            if e.run.as_ref().is_some_and(|r| r.run_id == record.run_id) {
+                e.run = None;
+            }
+        });
+        if record.provisioned && (cancelled || record.stop_on_failure) {
+            self.give_back(account, session);
+        }
+    }
+
+    /// Stops `session`, which a run provisioned, as the run gives it back.
+    fn give_back(&self, account: &AccountId, session: &str) {
+        let endpoint = self
+            .w()
+            .runtime(account, session)
+            .map(|r| r.endpoint.clone());
+        if let Some(endpoint) = endpoint {
+            let _ = self.stop_inner(
+                &RuntimeRef {
+                    account: account.clone(),
+                    endpoint,
+                    name: Some(session.to_owned()),
+                },
+                StopReason::Provision,
+            );
+        }
+    }
+}
+
+/// A plugin's endpoints on the ports its inputs default to.
+fn default_endpoints(manifest: &Manifest) -> Vec<crate::plugins::ResolvedEndpoint> {
+    let values = manifest
+        .inputs
+        .iter()
+        .filter_map(|i| i.default.clone().map(|d| (i.id.clone(), d)))
+        .collect();
+    resolve_endpoints(manifest, &values).unwrap_or_default()
+}
 
 #[cfg(test)]
 mod tests {

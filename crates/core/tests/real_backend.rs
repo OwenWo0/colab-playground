@@ -994,6 +994,128 @@ fn plugin_run_cancelled_while_its_last_log_lines_are_read_ends_as_cancelled() {
     );
 }
 
+/// The template's run of the bundled plugin on a fresh runtime, with `api_key` when given.
+fn llama_run(
+    f: &Fixture,
+    api_key: Option<&str>,
+) -> colab_playground_core::backend::PluginRunOutcome {
+    let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
+    spec.inputs.insert(
+        "repo".into(),
+        InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
+    );
+    if let Some(key) = api_key {
+        spec.inputs
+            .insert("api_key".into(), InputValue::Text(key.into()));
+    }
+    let (tx, _rx) = channel();
+    f.b.run_plugin(spec, tx, &nc()).unwrap()
+}
+
+/// The app was closed while the run's runtime kept running, and started again.
+fn restart_and_find(f: &mut Fixture, session: &str) -> Runtime {
+    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.b.runtimes(&nc())
+        .unwrap()
+        .runtimes
+        .into_iter()
+        .find(|r| r.id.name.as_deref() == Some(session))
+        .expect("the run's runtime is listed")
+}
+
+#[test]
+fn a_run_started_before_a_restart_is_followed_again() {
+    let mut f = fixture();
+    f.adopt_alice();
+    let out = llama_run(&f, None);
+    let runtime = restart_and_find(&mut f, &out.session);
+    let record = runtime
+        .tracked
+        .as_ref()
+        .and_then(|t| t.run.clone())
+        .expect("the run is recorded on its session");
+    assert_eq!(record.run_id, out.run_id);
+    assert_eq!(record.endpoints, out.endpoints);
+    assert!(record.provisioned && record.stop_on_failure && !record.secrets);
+
+    let (tx, rx) = channel();
+    let again = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap();
+    assert_eq!(
+        (again.run_id.as_str(), again.status.state),
+        (out.run_id.as_str(), RunState::Ready)
+    );
+    assert_eq!(again.endpoints, out.endpoints);
+    let lines: Vec<String> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            PluginRunEvent::Log { lines } => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("poll 0 (debug secret=)"),
+        "the log is shown from its start: {lines:?}"
+    );
+    assert_eq!(lines.len(), 6, "{lines:?}");
+
+    // The run failed while the app was closed again: the runtime started for it is stopped,
+    // as it would have been with the app open, and the run is no longer recorded.
+    f.knob("plugin_fail_stage", json!("download"));
+    let runtime = restart_and_find(&mut f, &out.session);
+    let (tx, _rx) = channel();
+    let err = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap_err();
+    assert!(err.is(ErrorKind::PluginRunFailed), "{err:?}");
+    assert!(
+        f.assignments("alice").is_empty(),
+        "the runtime started for the run is stopped"
+    );
+    let (tx, _rx) = channel();
+    let err = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap_err();
+    assert!(
+        err.is(ErrorKind::InvalidInput),
+        "nothing left to follow: {err:?}"
+    );
+}
+
+#[test]
+fn a_followed_run_with_secrets_shows_nothing_it_wrote_once_the_kernel_lost_them() {
+    let mut f = fixture();
+    f.adopt_alice();
+    let out = llama_run(&f, Some("sk-SECRET456"));
+    f.knob("kernel_restarted", json!(true));
+    let runtime = restart_and_find(&mut f, &out.session);
+    assert!(
+        runtime
+            .tracked
+            .as_ref()
+            .and_then(|t| t.run.as_ref())
+            .is_some_and(|r| r.secrets)
+    );
+    let (tx, rx) = channel();
+    let again = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap();
+    assert_eq!(again.status.state, RunState::Ready);
+    let events: Vec<PluginRunEvent> = rx.try_iter().collect();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, PluginRunEvent::Log { .. })),
+        "{events:?}"
+    );
+    let withheld = events
+        .iter()
+        .filter(|e| matches!(e, PluginRunEvent::LogWithheld { path } if path.ends_with("/run.log")))
+        .count();
+    assert_eq!(withheld, 1, "said once: {events:?}");
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("sk-SECRET456")
+            && !f.history(&out.session).contains("sk-SECRET456")
+    );
+}
+
 const DRIVE_PLUGIN: &str = "api = 1\nid = \"drive-demo\"\nversion = \"0.1.0\"\nneeds = [\"drive\"]\n\
                             [name]\nen = \"Drive demo\"\n[run]\nscript = \"main.py\"\n";
 const DRIVE_FOLDER: &str = "/content/drive/MyDrive";

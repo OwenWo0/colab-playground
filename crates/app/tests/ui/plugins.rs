@@ -27,7 +27,10 @@ use colab_playground_core::{
     CancelToken, ErrorKind,
     backend::{Backend, PluginRunEvent, RuntimeRef},
     drive::DriveStep,
-    mock::{MOCK_DRIVE_FOLDER, MockFailures, MockRuntime, MockScenario, UNLOADABLE_PLUGIN},
+    mock::{
+        LEFT_RUNNING_SESSION, MOCK_DRIVE_FOLDER, MockFailures, MockRuntime, MockScenario,
+        UNLOADABLE_PLUGIN,
+    },
     sessions::Accelerator,
     tunnel::TunnelState,
 };
@@ -104,6 +107,107 @@ fn quick_deploy_runs_to_a_ready_endpoint(cx: &mut TestAppContext) {
     assert_eq!(
         stages.map(|s| s.state),
         Some(colab_playground_core::vm::RunState::Ready)
+    );
+}
+
+#[gpui::test]
+fn a_deployment_left_running_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, Options::scenario(MockScenario::left_running()));
+    assert_eq!(
+        app.route(),
+        Route::Overview,
+        "the app opens where it always does"
+    );
+    let Some(RunPhase::Ready(outcome)) = run_phase(&mut app) else {
+        panic!(
+            "expected the run followed to its end, got {:?}",
+            run_phase(&mut app)
+        );
+    };
+    let (session, provisions, logged) = app.read(|state, _| {
+        let run = state.plugin_run().expect("a run");
+        (run.session.clone(), run.provisions, run.log.len())
+    });
+    assert_eq!(session.as_deref(), Some(LEFT_RUNNING_SESSION));
+    assert!(
+        provisions,
+        "Cancel would stop the runtime it started, as before"
+    );
+    assert!(logged > 0, "its log is shown again");
+    assert!(
+        app.toasts()
+            .iter()
+            .any(|toast| toast.contains("Reconnected to") && toast.contains(LEFT_RUNNING_SESSION)),
+        "{:?}",
+        app.toasts()
+    );
+
+    // Its endpoint is forwarded again and has its card on the run view.
+    let endpoint = &outcome.endpoints[0];
+    let forwards: Vec<(u16, TunnelState)> = app.read(|state, _| {
+        state
+            .tunnels()
+            .map(|t| (t.spec.remote_port, t.state.clone()))
+            .collect()
+    });
+    assert_eq!(forwards, [(endpoint.remote_port, TunnelState::Up)]);
+    app.update(|state, cx| state.show_plugin_run(cx));
+    assert!(app.shown(&format!("{ENDPOINT_SELECTOR} {}", endpoint.id)));
+    assert_eq!(
+        app.read(|state, _| state.settings().ready_count),
+        0,
+        "it was counted when it was started"
+    );
+
+    // Picked up once: later listings leave the run shown alone.
+    app.update(|state, cx| state.load_runtimes(cx));
+    app.settle();
+    let still = app.read(|state, _| state.plugin_run().map(|run| run.phase.clone()));
+    assert_eq!(still, Some(RunPhase::Ready(outcome)));
+}
+
+#[gpui::test]
+fn a_deployment_that_failed_while_the_app_was_closed_stops_its_runtime(cx: &mut TestAppContext) {
+    let options = Options {
+        failures: MockFailures {
+            plugin_fail_stage: Some("download".into()),
+            ..Default::default()
+        },
+        ..Options::scenario(MockScenario::left_running())
+    };
+    let mut app = TestApp::with(cx, options);
+    assert!(
+        matches!(run_phase(&mut app), Some(RunPhase::Failed(error)) if error.is(ErrorKind::PluginRunFailed)),
+        "{:?}",
+        run_phase(&mut app)
+    );
+    app.update(|state, cx| state.load_runtimes(cx));
+    app.settle();
+    let left = app.read(|state, _| {
+        state.runtimes().ready().map(|view| {
+            view.runtimes
+                .iter()
+                .any(|runtime| runtime.id.name.as_deref() == Some(LEFT_RUNNING_SESSION))
+        })
+    });
+    assert_eq!(left, Some(false), "the runtime started for it is stopped");
+}
+
+#[gpui::test]
+fn a_deployment_on_another_account_is_not_picked_up(cx: &mut TestAppContext) {
+    let mut scenario = MockScenario::demo();
+    scenario.runtimes.push(MockRuntime {
+        account: 1,
+        name: Some(LEFT_RUNNING_SESSION.into()),
+        accelerator: Accelerator::A100,
+        managed: true,
+        run: Some("llama-cpp".into()),
+    });
+    let mut app = TestApp::with(cx, Options::scenario(scenario));
+    assert_eq!(
+        run_phase(&mut app),
+        None,
+        "it can only be followed on the active account"
     );
 }
 
@@ -1120,6 +1224,7 @@ fn a_session_of_the_same_name_on_the_account_switched_to_is_not_the_target(
         name: Some("a100-7f3a".into()),
         accelerator: Accelerator::T4,
         managed: true,
+        run: None,
     });
     let mut app = TestApp::with(cx, Options::scenario(scenario));
     form_on_a100(&mut app);
