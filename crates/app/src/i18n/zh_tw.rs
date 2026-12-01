@@ -798,6 +798,7 @@ pub(super) const MESSAGES: Messages = &[
         PLUGIN_INSTALL_HINT,
         "來自本機資料夾或 Git 網址。安裝前會先讓你看清楚它要做什麼。",
     ),
+    (PLUGIN_COMMUNITY, "社群外掛程式"),
     (PLUGIN_SOURCE, "資料夾或 Git 網址"),
     (
         PLUGIN_SOURCE_PLACEHOLDER,

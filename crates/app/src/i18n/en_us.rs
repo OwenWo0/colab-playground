@@ -940,6 +940,7 @@ pub(super) const MESSAGES: Messages = &[
         PLUGIN_INSTALL_HINT,
         "From a folder on this computer or a Git URL. You see what it does before anything is installed.",
     ),
+    (PLUGIN_COMMUNITY, "Community plugins"),
     (PLUGIN_SOURCE, "Folder or Git URL"),
     (
         PLUGIN_SOURCE_PLACEHOLDER,

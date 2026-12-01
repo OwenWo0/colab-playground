@@ -1,6 +1,6 @@
 //! Plugins over the headless mock: quick deploy to a ready endpoint, a run failing at a stage,
 //! installing from a fixture folder (with the confirmation), a folder that fails to load,
-//! choosing what the Overview shows, and secrets staying secret.
+//! choosing what the Overview shows, secrets staying secret, and the link to the community list.
 
 use std::path::PathBuf;
 
@@ -16,9 +16,10 @@ use colab_playground::{
         pages::{
             overview::{INSTALL_SELECTOR, QUICK_DEPLOY_SELECTOR, deploy_selector},
             plugins::{
-                ENDPOINT_SELECTOR, INSTALL_CHECK, RUN_DRIVE, RUN_DRIVE_STEP, RUN_START, RUN_STOP,
-                RUN_TARGET_DRIVE, check_failed_selector, failed_selector, hf_result_selector,
-                overview_selector, plugin_selector, remove_failed_selector, run_selector,
+                COMMUNITY_LINK, COMMUNITY_PLUGINS_PAGE, ENDPOINT_SELECTOR, INSTALL_CHECK,
+                RUN_DRIVE, RUN_DRIVE_STEP, RUN_START, RUN_STOP, RUN_TARGET_DRIVE,
+                check_failed_selector, failed_selector, hf_result_selector, overview_selector,
+                plugin_selector, remove_failed_selector, run_selector,
             },
         },
     },
@@ -525,6 +526,14 @@ port = 9000
 [endpoints.label]
 en = "Web page"
 "#;
+
+#[gpui::test]
+fn the_install_card_opens_the_community_list(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    app.click(Route::Plugins.nav_selector());
+    app.click(COMMUNITY_LINK);
+    assert_eq!(app.opened_url().as_deref(), Some(COMMUNITY_PLUGINS_PAGE));
+}
 
 #[gpui::test]
 fn a_plugin_from_a_folder_is_installed_after_confirming(cx: &mut TestAppContext) {

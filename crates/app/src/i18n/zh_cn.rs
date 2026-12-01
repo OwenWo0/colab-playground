@@ -778,6 +778,7 @@ pub(super) const MESSAGES: Messages = &[
         PLUGIN_INSTALL_HINT,
         "来自本机文件夹或 Git 地址。安装前会先让你看清它要做什么。",
     ),
+    (PLUGIN_COMMUNITY, "社区插件"),
     (PLUGIN_SOURCE, "文件夹或 Git 地址"),
     (
         PLUGIN_SOURCE_PLACEHOLDER,

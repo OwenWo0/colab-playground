@@ -940,6 +940,7 @@ pub(super) const MESSAGES: Messages = &[
         PLUGIN_INSTALL_HINT,
         "이 컴퓨터의 폴더나 Git URL에서 설치합니다. 설치하기 전에 플러그인이 하는 일을 확인할 수 있습니다.",
     ),
+    (PLUGIN_COMMUNITY, "커뮤니티 플러그인"),
     (PLUGIN_SOURCE, "폴더 또는 Git URL"),
     (
         PLUGIN_SOURCE_PLACEHOLDER,

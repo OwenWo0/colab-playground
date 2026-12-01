@@ -457,6 +457,7 @@ catalog_keys! {
     PLUGIN_BUILT_IN_REMOVE => "app.b2.plugin_built_in_remove",
     PLUGIN_CHECK => "app.b2.plugin_check",
     PLUGIN_CHECKING => "app.b2.plugin_checking",
+    PLUGIN_COMMUNITY => "app.b2.plugin_community",
     PLUGIN_ENABLED => "app.b2.plugin_enabled",
     PLUGIN_FROM => "app.b2.plugin_from",
     PLUGIN_INPUT_SECRET => "app.b2.plugin_input_secret",

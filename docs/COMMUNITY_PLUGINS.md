@@ -1,3 +1,5 @@
+<!-- The app's Plugins page opens this file on main, in every released version: keep its path. -->
+
 # Community plugins
 
 Plugins written by other people, each in a repository of its own. To install one, paste its

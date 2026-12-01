@@ -1015,6 +1015,7 @@ pub(super) const MESSAGES: Messages = &[
         PLUGIN_INSTALL_HINT,
         "このコンピューター上のフォルダーまたは Git URL からインストールします。何をするプラグインかは、インストールする前に確認できます。",
     ),
+    (PLUGIN_COMMUNITY, "コミュニティプラグイン"),
     (PLUGIN_SOURCE, "フォルダーまたは Git URL"),
     (
         PLUGIN_SOURCE_PLACEHOLDER,
