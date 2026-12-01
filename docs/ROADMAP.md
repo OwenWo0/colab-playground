@@ -60,7 +60,7 @@ allow changes.
 ### Plugins worth writing
 
 - Model training / fine-tuning that pushes checkpoints to a Hugging Face repo.
-- Image-generation UIs, notebooks-as-jobs, dataset preparation.
+- Image-generation UIs, dataset preparation.
 - Other storage targets (S3, GCS) for the keep plan.
 
 ### The Colab API as a backend

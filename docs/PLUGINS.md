@@ -4,7 +4,8 @@ A plugin turns a script into a one-click action on a Colab runtime: the app
 shows a form generated from the manifest, provisions (or reuses) a session,
 uploads the script, starts it detached on the VM, renders its progress, and
 forwards the ports it declares. The bundled `plugins/llama-cpp/` is a complete
-example. Plugins by others are listed in
+example of a server; `plugins/notebook-job/` is one of a job that ends and then
+serves its results. Plugins by others are listed in
 [COMMUNITY_PLUGINS.md](COMMUNITY_PLUGINS.md), which says how to add yours.
 
 **A plugin never runs anything on the user's machine.** The host only reads the

@@ -2681,6 +2681,28 @@ fn worker_quant_fitting_matches_the_rust_vectors() {
 }
 
 #[test]
+fn notebook_job_worker_passes_its_self_test() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let worker = root.join("../../plugins/notebook-job/worker.py");
+    // Links, parameters and the run log; running cells needs a Jupyter kernel, which CI lacks.
+    let args = vec![
+        "-B".to_owned(),
+        worker.to_string_lossy().into_owned(),
+        "--self-test".to_owned(),
+    ];
+    let env = vec![("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())];
+    let out = Host::Local
+        .run_program("python3", &args, &env, &nc(), Some(Duration::from_secs(60)))
+        .unwrap();
+    assert!(
+        out.success() && out.stdout.contains("OK"),
+        "{}\n{}",
+        out.stdout,
+        out.stderr
+    );
+}
+
+#[test]
 fn probe_uses_configured_colab_path_instead_of_path_binary() {
     let f = fixture();
     let expected = f.cfg.toolchain.clone().unwrap();

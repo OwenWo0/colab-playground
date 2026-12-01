@@ -29,7 +29,8 @@ runtime to your computer and runs plugins on the runtime. Written in Rust with G
 [Ely GPUI Components](https://github.com/ELY-Open-Source/Ely-GPUI-Components).
 
 **What it is not:** a notebook editor or a replacement for the CLI; everything goes through
-`colab`. Model deployment is not part of the core: it is a plugin (the bundled llama.cpp one).
+`colab`. Model deployment is not part of the core: it is a plugin (the bundled llama.cpp one), and
+so is running a notebook as a job.
 
 ## Features
 
@@ -51,6 +52,9 @@ runtime to your computer and runs plugins on the runtime. Written in Rust with G
   ask for your Google Drive, which you connect for a run if you choose to. Write your own with
   [docs/PLUGINS.md](docs/PLUGINS.md) and get it listed for others in
   [docs/COMMUNITY_PLUGINS.md](docs/COMMUNITY_PLUGINS.md).
+- **Notebooks as jobs.** The bundled "Run a notebook" plugin runs a Jupyter or Colab notebook from
+  a link, top to bottom, with no browser tab open, and shows what it prints while it runs. Then it
+  serves the executed notebook and the files the notebook saved, for you to open and download.
 - **Command line for scripts and AI agents.** Once you allow it in Settings,
   `colab-playground ctl` reads the accounts, runtimes and usage from the running app as JSON. With
   a second permission it also starts, stops and extends runtimes, runs code on them, forwards their
