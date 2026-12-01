@@ -99,7 +99,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "Also allow changes"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "Those programs can then start runtimes on the active account, extend or set their auto-stop and forward their ports, stop runtimes on any saved account, refresh usage and switch between saved accounts. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
+        "Those programs can then start runtimes on the active account, extend or set their auto-stop, forward their ports and run code on them, stop runtimes on any saved account, refresh usage and switch between saved accounts. Code they run can change anything on its runtime. Runtimes use compute units until they stop. Your defaults and limits still apply, and only this window can change them.",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "Program to run"),
     (
@@ -125,6 +125,14 @@ pub(super) const MESSAGES: Messages = &[
     (
         CTL_CANCELLING_TOAST,
         "Cancelling the start of {name}, as asked from the command line",
+    ),
+    (
+        CTL_RUNNING_CODE_TOAST,
+        "Running code on {name}, as asked from the command line",
+    ),
+    (
+        CTL_STOPPING_CODE_TOAST,
+        "Stopping the code that runs on {name}, as asked from the command line",
     ),
     (
         CTL_EXTENDING_TOAST,
@@ -597,6 +605,10 @@ pub(super) const MESSAGES: Messages = &[
     (ERR_PLUGIN_EXISTS, "This plugin is already installed."),
     (ERR_PLUGIN_NOT_FOUND, "That plugin isn't installed."),
     (ERR_PLUGIN_RUN_FAILED, "The plugin stopped with an error."),
+    (
+        ERR_CODE_FAILED,
+        "The code failed: it exited with a code other than 0, or something on the runtime ended it.",
+    ),
     (ERR_HEALTH_CHECK_FAILED, "The service didn't answer."),
     (ERR_GIT_FAILED, "The Git repository couldn't be downloaded."),
     (ERR_INSTALL_FAILED, "Installing the Colab CLI failed."),

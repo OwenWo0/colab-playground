@@ -51,7 +51,7 @@ pub use environment::{
 pub use feedback::{
     ASK_AGAIN_AFTER, MOST_ASKS, PROJECT_PAGE, READY_BEFORE_ASKING, SPONSOR_PAGE, feedback_page,
 };
-pub use operations::ENDED_OPERATIONS_KEPT;
+pub use operations::{CODE_POLL, ENDED_OPERATIONS_KEPT, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
 pub use ops::{Op, key_of};
 pub use plugins::{HF_TOKEN, InstallPrompt, RemovePrompt, failed_op, is_git_source};
 pub use provision::{LimitReached, NewSession, ProvisionPhase, ProvisionProgress};

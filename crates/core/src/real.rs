@@ -2006,6 +2006,64 @@ impl Backend for RealBackend {
         self.inner.st().plugins.remove_failed(folder)
     }
 
+    fn start_code(
+        &self,
+        target: &RuntimeRef,
+        language: CodeLanguage,
+        code: &str,
+        cancel: &CancelToken,
+    ) -> Result<CodeRun> {
+        let session = target
+            .name
+            .clone()
+            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let (_g, cli, state) = self.inner.cli_for(&target.account, cancel)?;
+        let id = format!("code-{}", &crate::accounts::nonce()[..8]);
+        let env = [(vm::ENV_RUN_ID.to_owned(), id.clone())];
+        let snippet = vm::code_launch_snippet(language, code.as_bytes());
+        let started = cli.exec_json(&state, &session, &env, &snippet, 120, cancel)?;
+        Ok(CodeRun {
+            runtime: target.clone(),
+            session,
+            dir: vm::parse_code_launch(&started)?,
+            id,
+        })
+    }
+
+    fn poll_code(&self, run: &CodeRun, offset: u64, cancel: &CancelToken) -> Result<CodePoll> {
+        let (_g, cli, state) = self.inner.cli_for(&run.runtime.account, cancel)?;
+        let env = [
+            (vm::ENV_RUN_ID.to_owned(), run.id.clone()),
+            (vm::ENV_LOG_OFFSET.to_owned(), offset.to_string()),
+        ];
+        let read = cli.exec_json(
+            &state,
+            &run.session,
+            &env,
+            &vm::code_poll_snippet(),
+            60,
+            cancel,
+        )?;
+        vm::parse_code_poll(&read)
+    }
+
+    fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool> {
+        let (_g, cli, state) = self.inner.cli_for(&run.runtime.account, cancel)?;
+        let env = [(vm::ENV_RUN_ID.to_owned(), run.id.clone())];
+        let stopped = cli.exec_json(
+            &state,
+            &run.session,
+            &env,
+            &vm::code_stop_snippet(),
+            60,
+            cancel,
+        )?;
+        Ok(stopped
+            .get("signalled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
+    }
+
     fn run_plugin(
         &self,
         spec: PluginRunSpec,

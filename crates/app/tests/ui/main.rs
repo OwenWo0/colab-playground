@@ -13,6 +13,7 @@ mod accounts;
 mod control;
 mod counts;
 mod defaults;
+mod exec;
 mod feedback;
 mod fonts;
 mod harness;

@@ -17,10 +17,12 @@ fn main() {
         env_logger::Env::default().default_filter_or("warn,colab_playground=info"),
     )
     .init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // As the operating system gives them: `ctl` answers an argument that is not valid Unicode
+    // as it answers any other wrong command line.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let backend_env = std::env::var(BACKEND_ENV).ok();
     let config_override = std::env::var_os(CONFIG_DIR_ENV);
-    if args.first().map(String::as_str) == Some(CTL_COMMAND) {
+    if args.first().is_some_and(|arg| arg == CTL_COMMAND) {
         platform::attach_console();
         let outcome = control::run_ctl(&args[1..], backend_env.as_deref(), config_override);
         // A reader that closed the pipe early has what it wanted.
@@ -30,6 +32,15 @@ fn main() {
         }
         std::process::exit(outcome.code);
     }
+    let args: Vec<String> = match args.into_iter().map(OsString::into_string).collect() {
+        Ok(args) => args,
+        Err(arg) => {
+            let error = format!("argument {:?} is not valid Unicode", arg.to_string_lossy());
+            log::error!("{error}");
+            eprintln!("colab-playground: {error}\n{}", usage());
+            std::process::exit(2);
+        }
+    };
     if args.first().map(String::as_str) == Some(MCP_COMMAND) {
         platform::attach_console();
         let code = control::run_mcp(&args[1..], backend_env.as_deref(), config_override);

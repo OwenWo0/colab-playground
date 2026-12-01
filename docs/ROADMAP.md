@@ -35,10 +35,11 @@ A stopped runtime is wiped, and the guards stop runtimes on their own. A session
 
 `colab-playground ctl` reads what the running app shows (its status, the accounts, the sessions
 and the usage), and through it starts, stops and extends runtimes, sets an auto-stop on one that
-has none, opens and closes port forwards, refreshes the usage and the runtime list, and switches
-accounts ([USAGE.md](USAGE.md#control-from-the-command-line)). The next steps keep the same
-footing: `ctl` asks the copy of the app that owns the state, nothing works until the user allows
-control from the command line, and nothing changes until they also allow changes.
+has none, opens and closes port forwards, runs code on runtimes, refreshes the usage and the
+runtime list, and switches accounts ([USAGE.md](USAGE.md#control-from-the-command-line)). The
+next steps keep the same footing: `ctl` asks the copy of the app that owns the state, nothing
+works until the user allows control from the command line, and nothing changes until they also
+allow changes.
 
 - **More commands that change things:** run a plugin, on the footing the others have: a preview
   unless `--yes` is given, and an operation id for one that waits on a backend call. A secret
@@ -48,7 +49,13 @@ control from the command line, and nothing changes until they also allow changes
   removing a plugin, and updating the app.
 - **Starting without a window:** the app as an owner in the background, for a computer nobody
   looks at.
-- **Running code on a runtime and transferring files** to and from it.
+- **Transferring files** to and from a runtime, beside running code there (`exec`). `colab
+  upload` and `colab download` put the runtime's proxy token in the text of an HTTP error, so
+  their errors must be cleaned before they reach an answer or a log. Before building it, look at
+  Google's [colab-mcp](https://github.com/googlecolab/colab-mcp), an MCP server that bridges a
+  local agent to a Colab session open in the browser: compare its tool names and how it runs code
+  with `exec` and `run_code`, and say in [USAGE.md](USAGE.md#control-from-an-mcp-client) how the
+  two differ.
 
 ### Plugins worth writing
 

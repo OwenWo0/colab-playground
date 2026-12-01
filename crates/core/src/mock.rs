@@ -82,6 +82,8 @@ pub struct MockFailures {
     pub ssh_busy_attempts: u32,
     /// A plugin run fails at this stage id.
     pub plugin_fail_stage: Option<String>,
+    /// Code run on a runtime prints a traceback and exits with code 1 when it ends.
+    pub code_fails: bool,
     /// Usage fetches fail (snapshots turn stale).
     pub usage_fetch_fails: bool,
     /// The CLI's credential slot holds a signed-in Google account that is not
@@ -145,6 +147,7 @@ impl Default for MockFailures {
             a100_vram_sequence: vec![40_960, 81_920],
             ssh_busy_attempts: 0,
             plugin_fail_stage: None,
+            code_fails: false,
             usage_fetch_fails: false,
             unadopted_slot: false,
             interrupted_add: false,
@@ -461,6 +464,21 @@ struct World {
     plugin_listings: u32,
     update_installs: u32,
     update_relaunches: u32,
+    /// Code started on runtimes, by run id.
+    code_runs: BTreeMap<String, MCodeRun>,
+}
+
+/// How long code run on a mock runtime runs before it ends on its own.
+pub const MOCK_CODE_RUN: Duration = Duration::from_secs(20);
+
+/// Code run on a mock runtime ([`Backend::start_code`]).
+struct MCodeRun {
+    account: AccountId,
+    session: String,
+    started_at: SystemTime,
+    output: String,
+    /// Its exit code once it ended: `None` inside when it was stopped.
+    ended: Option<Option<i32>>,
 }
 
 /// The session of [`MockScenario::left_running`].
@@ -811,6 +829,7 @@ impl MockBackend {
             plugin_listings: 0,
             update_installs: 0,
             update_relaunches: 0,
+            code_runs: BTreeMap::new(),
         };
         let off = MockFailures {
             cli_missing: cfg.failures.cli_missing,
@@ -2058,6 +2077,109 @@ impl Backend for MockBackend {
 
     fn remove_failed_plugin(&self, folder: &str) -> Result<()> {
         self.w().plugins.remove_failed(folder)
+    }
+
+    fn start_code(
+        &self,
+        target: &RuntimeRef,
+        language: CodeLanguage,
+        code: &str,
+        cancel: &CancelToken,
+    ) -> Result<CodeRun> {
+        self.require_active(&target.account)?;
+        let session = target
+            .name
+            .clone()
+            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        if self.w().runtime(&target.account, &session).is_none() {
+            return Err(Error::new(ErrorKind::SessionGone).with("session", &session));
+        }
+        self.step(cancel)?;
+        let id = format!("code-{}", &crate::accounts::nonce()[..8]);
+        let language = match language {
+            CodeLanguage::Python => "Python",
+            CodeLanguage::Bash => "Bash",
+        };
+        let run = MCodeRun {
+            account: target.account.clone(),
+            session: session.clone(),
+            started_at: self.now_(),
+            output: format!(
+                "[mock] {} line(s) of {language} started on {session}\n",
+                code.lines().count()
+            ),
+            ended: None,
+        };
+        self.w().code_runs.insert(id.clone(), run);
+        Ok(CodeRun {
+            runtime: target.clone(),
+            session,
+            dir: crate::vm::code_dir(&id),
+            id,
+        })
+    }
+
+    fn poll_code(&self, run: &CodeRun, offset: u64, cancel: &CancelToken) -> Result<CodePoll> {
+        self.require_active(&run.runtime.account)?;
+        self.step(cancel)?;
+        let now = self.now_();
+        let mut w = self.w();
+        if w.runtime(&run.runtime.account, &run.session).is_none() {
+            return Err(Error::new(ErrorKind::SessionGone).with("session", &run.session));
+        }
+        let fails = w.failures.code_fails;
+        let code = w
+            .code_runs
+            .get_mut(&run.id)
+            .filter(|code| code.account == run.runtime.account && code.session == run.session)
+            .ok_or_else(|| {
+                Error::new(ErrorKind::CodeFailed).detail("its folder on the runtime is gone")
+            })?;
+        if code.ended.is_none() {
+            let ran = now.duration_since(code.started_at).unwrap_or_default();
+            if ran < MOCK_CODE_RUN {
+                code.output
+                    .push_str(&format!("[mock] running for {} s\n", ran.as_secs()));
+            } else if fails {
+                code.output.push_str(
+                    "Traceback (most recent call last):\n  File \"/content/code.py\", line 1, \
+                     in <module>\nRuntimeError: simulated failure\n",
+                );
+                code.ended = Some(Some(1));
+            } else {
+                code.output.push_str("[mock] done\n");
+                code.ended = Some(Some(0));
+            }
+        }
+        let size = code.output.len() as u64;
+        Ok(CodePoll {
+            output: code
+                .output
+                .get(offset.min(size) as usize..)
+                .unwrap_or_default()
+                .to_owned(),
+            offset: size,
+            size,
+            skipped: 0,
+            running: code.ended.is_none(),
+            exit_code: code.ended.flatten(),
+        })
+    }
+
+    fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool> {
+        self.require_active(&run.runtime.account)?;
+        self.step(cancel)?;
+        let mut w = self.w();
+        if w.runtime(&run.runtime.account, &run.session).is_none() {
+            return Err(Error::new(ErrorKind::SessionGone).with("session", &run.session));
+        }
+        Ok(match w.code_runs.get_mut(&run.id) {
+            Some(code) if code.ended.is_none() => {
+                code.ended = Some(None);
+                true
+            }
+            _ => false,
+        })
     }
 
     fn run_plugin(
@@ -3970,5 +4092,83 @@ mod tests {
         h.join().unwrap();
         assert!(r.unwrap_err().is(ErrorKind::Cancelled));
         assert!(m.runtimes(&nc()).unwrap().runtimes.is_empty());
+    }
+
+    #[test]
+    fn code_runs_for_a_while_and_ends_as_the_switch_says() {
+        let (m, clock) = mock(MockScenario::demo());
+        let named = |m: &MockBackend, name: &str| {
+            m.runtimes(&nc())
+                .unwrap()
+                .runtimes
+                .into_iter()
+                .find(|r| r.id.name.as_deref() == Some(name))
+                .unwrap()
+                .id
+        };
+        let target = named(&m, "t4-91c2");
+        let run = m
+            .start_code(&target, CodeLanguage::Bash, "nvidia-smi\nls\n", &nc())
+            .unwrap();
+        assert_eq!(run.dir, crate::vm::code_dir(&run.id));
+        let first = m.poll_code(&run, 0, &nc()).unwrap();
+        assert!(first.running && first.exit_code.is_none());
+        assert!(
+            first
+                .output
+                .starts_with("[mock] 2 line(s) of Bash started on t4-91c2\n")
+        );
+        clock.advance(MOCK_CODE_RUN);
+        let last = m.poll_code(&run, first.offset, &nc()).unwrap();
+        assert!(!last.running);
+        assert_eq!(last.exit_code, Some(0));
+        assert!(last.output.ends_with("[mock] done\n"), "only what is new");
+        assert!(!m.stop_code(&run, &nc()).unwrap(), "nothing left to stop");
+
+        m.set_failures(MockFailures {
+            code_fails: true,
+            ..MockFailures::default()
+        });
+        let run = m
+            .start_code(&target, CodeLanguage::Python, "1/0", &nc())
+            .unwrap();
+        clock.advance(MOCK_CODE_RUN);
+        let failed = m.poll_code(&run, 0, &nc()).unwrap();
+        assert_eq!(failed.exit_code, Some(1));
+        assert!(failed.output.contains("Traceback"));
+
+        let run = m
+            .start_code(&target, CodeLanguage::Python, "import time", &nc())
+            .unwrap();
+        assert!(m.stop_code(&run, &nc()).unwrap());
+        let stopped = m.poll_code(&run, 0, &nc()).unwrap();
+        assert!(!stopped.running && stopped.exit_code.is_none());
+
+        let unnamed = m
+            .runtimes(&nc())
+            .unwrap()
+            .runtimes
+            .into_iter()
+            .find(|r| r.id.name.is_none())
+            .unwrap()
+            .id;
+        assert!(
+            m.start_code(&unnamed, CodeLanguage::Python, "1", &nc())
+                .unwrap_err()
+                .is(ErrorKind::InvalidInput)
+        );
+        let elsewhere = named(&m, "cpu-0b5e");
+        assert!(
+            m.start_code(&elsewhere, CodeLanguage::Python, "1", &nc())
+                .unwrap_err()
+                .is(ErrorKind::AccountNotActive)
+        );
+        m.stop_session(&target, StopOptions::default(), &nc())
+            .unwrap();
+        assert!(
+            m.poll_code(&run, 0, &nc())
+                .unwrap_err()
+                .is(ErrorKind::SessionGone)
+        );
     }
 }

@@ -8,11 +8,14 @@ exit codes, the copy-paste OAuth prompt, HTTP 400 for unentitled
 accelerators, an allocation request Colab never answers, ``ssh --proxy-mode`` (including its auto-create of unknown
 session names and HTTP 429), and ``drivemount`` (see fake_automation). Snippets sent with ``exec`` are compiled (syntax
 errors surface like kernel tracebacks) and the core's known snippets get
-simulated answers. Runtimes are allocated only through the fake
+simulated answers, except the code-run ones, which run for real in a folder
+that stands for the runtime's. Runtimes are allocated only through the fake
 ``Client.assign``, as the real CLI's are. State lives under
 ``$CPG_FAKE_STATE`` (see fake_common).
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -23,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fake_common as fc  # noqa: E402
 
 MARK = "__CPG_RESULT__ "
+VM_BASE = "/root/.colab-playground"
 
 
 def out(line=""):
@@ -191,9 +195,37 @@ def watchdog_reply(wd, now):
             "alive": bool(wd.get("running"))}
 
 
+def run_code_snippet(code, env, ep):
+    """Runs a code-run snippet for real, with the runtime's folders moved under the fake state
+    (one per runtime): the code it starts is a process on this computer. Returns the snippet's
+    result, or None (with a traceback on stderr) when it raised."""
+    vm = os.path.join(fc.STATE, "vm", ep)
+    content = os.path.join(vm, "content")
+    os.makedirs(content, exist_ok=True)
+    code = code.replace(VM_BASE, vm).replace('"/content"', json.dumps(content))
+    saved = dict(os.environ)
+    os.environ.update(env)
+    printed = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(printed):
+            exec(compile(code, "<cell>", "exec"), {"__name__": "__main__"})
+    except Exception as exc:
+        err("Traceback (most recent call last):\n%s: %s" % (type(exc).__name__, exc))
+        return None
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    for line in reversed(printed.getvalue().splitlines()):
+        if line.startswith(MARK):
+            return json.loads(line[len(MARK):])
+    return None
+
+
 def simulate(code, env, s, ep, a):
     """Answers for the core's known snippets."""
     now = time.time()
+    if VM_BASE + "/code/" in code:
+        return run_code_snippet(code, env, ep)
     if '"--query-gpu=name,memory.total"' in code:
         names = {"T4": "Tesla T4", "L4": "NVIDIA L4", "H100": "NVIDIA H100 80GB HBM3", "G4": "NVIDIA RTX PRO 6000"}
         gpu = names.get(a["accelerator"])

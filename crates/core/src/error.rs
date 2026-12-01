@@ -103,6 +103,9 @@ pub enum ErrorKind {
     DriveNotConnected,
     /// A plugin's endpoint did not answer its health probe.
     HealthCheckFailed,
+    /// Code run on a runtime exited with a code other than 0 (param: `exit_code`), or ended
+    /// without one ([`crate::backend::Backend::poll_code`]).
+    CodeFailed,
     /// `git clone` failed. Param: `url`.
     GitFailed,
     /// Installing the CLI failed. Param: `exit_code`.
@@ -166,7 +169,7 @@ impl ErrorKind {
             K::OrphanSuspected => NextStep::ReviewRuntimes,
             K::WslUnavailable => NextStep::InstallWsl,
             K::UnsupportedCliVersion => NextStep::UpdateApp,
-            K::InstallFailed | K::PluginRunFailed => NextStep::ViewLog,
+            K::InstallFailed | K::PluginRunFailed | K::CodeFailed => NextStep::ViewLog,
             K::Http | K::HttpUnavailable | K::GitFailed | K::HealthCheckFailed => {
                 NextStep::CheckNetwork
             }

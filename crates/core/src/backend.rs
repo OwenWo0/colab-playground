@@ -311,6 +311,47 @@ pub struct PluginRunOutcome {
     pub endpoints: Vec<ResolvedEndpoint>,
 }
 
+/// What code run on a runtime is written in ([`Backend::start_code`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeLanguage {
+    /// The runtime's Python: the one notebook cells and `colab exec` use.
+    #[default]
+    Python,
+    Bash,
+}
+
+/// Code that [`Backend::start_code`] started, as the calls that follow it name it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRun {
+    pub runtime: RuntimeRef,
+    /// The session name the CLI reaches the runtime by.
+    pub session: String,
+    /// The name of its folder on the runtime.
+    pub id: String,
+    /// Its folder on the runtime ([`crate::vm::code_dir`]): the code, its whole output
+    /// ([`crate::vm::CODE_OUTPUT`]) and its exit code.
+    pub dir: String,
+}
+
+/// What [`Backend::poll_code`] read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodePoll {
+    /// Output from the offset asked for on: standard output and standard error together, in
+    /// the order they were written.
+    pub output: String,
+    /// The offset to read from next.
+    pub offset: u64,
+    /// The size of the whole output: more than `offset` while there is more to read.
+    pub size: u64,
+    /// Bytes left out before `output`, because the code wrote faster than it was read.
+    pub skipped: u64,
+    pub running: bool,
+    /// Its exit code once it has exited. `None` while it runs, and after it was ended
+    /// without one (by a signal that also ended the shell around it).
+    pub exit_code: Option<i32>,
+}
+
 pub trait Backend: Send + Sync {
     fn kind(&self) -> BackendKind;
     fn defaults(&self) -> Defaults;
@@ -504,6 +545,27 @@ pub trait Backend: Send + Sync {
     /// Drive to `session` showed ([`DriveStep::Consent`]); the run goes on. Refused when no
     /// connection waits on that session.
     fn confirm_drive_access(&self, account: &AccountId, session: &str) -> Result<()>;
+
+    // ---- code on a runtime
+    /// Starts `code` on a named runtime of the active account and returns once it runs. It runs
+    /// as a process of its own, apart from the kernel that `colab exec` runs cells in, so it
+    /// holds up nothing else the app does on the runtime, can be stopped, and ends with an exit
+    /// code. It runs as root, in Colab's folder ([`crate::vm::CODE_WORKDIR`]), and keeps running
+    /// until it ends, [`Backend::stop_code`] stops it or the runtime stops, whatever happens to
+    /// the caller.
+    fn start_code(
+        &self,
+        target: &RuntimeRef,
+        language: CodeLanguage,
+        code: &str,
+        cancel: &CancelToken,
+    ) -> Result<CodeRun>;
+    /// Whether `run` still runs, and its output from byte `offset` on: a short read, so ask again
+    /// while `offset` is short of `size`. A runtime that stopped is `SessionGone`.
+    fn poll_code(&self, run: &CodeRun, offset: u64, cancel: &CancelToken) -> Result<CodePoll>;
+    /// Ends `run` and what it started in its process group: `SIGTERM`, then `SIGKILL` for what is
+    /// left after [`crate::vm::CODE_STOP_GRACE_SECS`]. `Ok(false)`: it was not running.
+    fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool>;
 
     // ---- app secrets (stored in the keyring vault; never returned to the UI)
     /// Stores a secret such as `hf_token`.

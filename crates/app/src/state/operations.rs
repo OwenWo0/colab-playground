@@ -77,6 +77,10 @@ impl Refusal {
     }
 }
 
+mod exec;
+
+pub use exec::{CODE_POLL, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
+
 pub(crate) struct Operations {
     /// The random part of this run's ids.
     run: String,
@@ -148,6 +152,7 @@ struct Operation {
 }
 
 enum Kind {
+    Exec(exec::Exec),
     Start {
         name: String,
         accelerator: Accelerator,
@@ -224,6 +229,7 @@ enum Body<'a> {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Preview<'a> {
+    Exec(exec::ExecPreview<'a>),
     Start(StartPreview<'a>),
     Stop(StopPreview<'a>),
     Extend(ExtendPreview<'a>),
@@ -393,6 +399,7 @@ struct OperationAnswer<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum KindAnswer<'a> {
+    Exec(exec::ExecAnswer<'a>),
     Start {
         runtime: NewRuntime<'a>,
         progress: &'a [ProvisionEvent],
@@ -607,7 +614,7 @@ impl AppState {
     }
 
     /// The active account and its email, or why nothing tied to it can happen now: a start, or
-    /// extending, setting an auto-stop on or forwarding one of its runtimes.
+    /// extending, setting an auto-stop on, forwarding or running code on one of its runtimes.
     fn active_account(&self) -> Result<(AccountId, Option<String>), Refusal> {
         self.changes_refusal()?;
         // What is tied to the active account would run under a switch or sign-in opened before
@@ -691,8 +698,8 @@ impl AppState {
                 Code::AccountNotActive,
                 format!(
                     "{label} is on {}, and the active account is {}. Extending, setting an \
-                     auto-stop and forwarding need the runtime's account to be the active one; \
-                     `switch-account` switches to it",
+                     auto-stop, forwarding and running code need the runtime's account to be the \
+                     active one; `switch-account` switches to it",
                     runtime
                         .account_email
                         .as_deref()
@@ -1538,7 +1545,8 @@ impl AppState {
         self.operation_reply(id)
     }
 
-    /// `cancel`: stops a start that is under way; it gives back any runtime it got.
+    /// `cancel`: stops a start that is under way, which gives back any runtime it got, or code
+    /// that runs.
     pub(super) fn control_cancel(
         &mut self,
         args: CancelArgs,
@@ -1561,6 +1569,7 @@ impl AppState {
         // While its record runs, the provision running is the one it follows: only one runs at
         // a time, and its end ends the record.
         let name = match &operation.kind {
+            Kind::Exec(_) => return self.control_cancel_exec(args, cx),
             Kind::Start { name, .. } => name,
             Kind::Stop { .. } => {
                 return Err(Refusal::new(
@@ -1572,8 +1581,8 @@ impl AppState {
                 return Err(Refusal::new(
                     Code::NotCancellable,
                     format!(
-                        "only a start can be cancelled; a forward that is coming up ends when it \
-                         is closed (close-forward {})",
+                        "a forward cannot be cancelled: one that is coming up ends when it is \
+                         closed (close-forward {})",
                         spec.local_port
                     ),
                 ));
@@ -1585,7 +1594,7 @@ impl AppState {
             | Kind::SwitchAccount { .. } => {
                 return Err(Refusal::new(
                     Code::NotCancellable,
-                    "only a start can be cancelled; this operation ends on its own in a moment",
+                    "this operation cannot be cancelled; it ends on its own in a moment",
                 ));
             }
         };
@@ -1760,6 +1769,7 @@ impl AppState {
 
     fn operation_answer<'a>(&'a self, operation: &'a Operation) -> OperationAnswer<'a> {
         let kind = match &operation.kind {
+            Kind::Exec(exec) => KindAnswer::Exec(exec.answer()),
             Kind::Start {
                 name,
                 accelerator,
@@ -1818,8 +1828,11 @@ impl AppState {
         OperationAnswer {
             id: &operation.id,
             cancelling: running
-                && matches!(operation.kind, Kind::Start { .. })
-                && self.is_cancelling_provision(),
+                && match &operation.kind {
+                    Kind::Start { .. } => self.is_cancelling_provision(),
+                    Kind::Exec(exec) => exec.cancelling(),
+                    _ => false,
+                },
             kind,
             state: operation.state,
             started_at: operation.started_at,

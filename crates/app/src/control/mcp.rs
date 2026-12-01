@@ -16,11 +16,11 @@ use std::{
     time::Duration,
 };
 
-use colab_playground_core::backend::BackendKind as Flavor;
+use colab_playground_core::backend::{BackendKind as Flavor, CodeLanguage};
 use serde_json::{Map, Value, json};
 
 use super::{
-    CancelArgs, CloseForwardArgs, Code, Command, ExtendArgs, ForwardArgs, OperationArgs,
+    CancelArgs, CloseForwardArgs, Code, Command, ExecArgs, ExtendArgs, ForwardArgs, OperationArgs,
     RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs,
     ctl::{self, CtlError, FAILED, MISUSED},
     kind_name, state_dir,
@@ -595,6 +595,8 @@ enum Effect {
     /// With `yes`, can end something: a runtime and what is on it, a forward, a start; a refresh
     /// through its cost-guard round, a switch through the forwards it closes.
     Ends,
+    /// With `yes`, runs code, which can change or delete anything on its runtime.
+    Runs,
 }
 
 /// The kind of value an argument takes, as its schema tells the client.
@@ -605,6 +607,8 @@ enum Kind {
     Port,
     /// Seconds to wait, up to [`MAX_WAIT`].
     Wait,
+    /// What code is written in: `python` or `bash`.
+    Language,
     Yes,
 }
 
@@ -656,9 +660,9 @@ impl Tool {
             Effect::Reads => json!({ "readOnlyHint": true, "openWorldHint": false }),
             // Not idempotent, not even a stop or a close: a runtime or a forward started since
             // can have the name or port that a repeated call names.
-            Effect::Adds | Effect::Ends => json!({
+            Effect::Adds | Effect::Ends | Effect::Runs => json!({
                 "readOnlyHint": false,
-                "destructiveHint": self.effect == Effect::Ends,
+                "destructiveHint": self.effect != Effect::Adds,
                 "idempotentHint": false,
                 "openWorldHint": true,
             }),
@@ -691,6 +695,11 @@ impl Param {
             }),
             Kind::Port => json!({ "type": "integer", "minimum": 1, "maximum": u16::MAX }),
             Kind::Wait => json!({ "type": "number", "minimum": 0, "maximum": MAX_WAIT.as_secs() }),
+            Kind::Language => json!({
+                "type": "string",
+                "enum": ["python", "bash"],
+                "default": "python",
+            }),
             Kind::Yes => json!({ "type": "boolean", "default": false }),
         };
         schema["description"] = self.description.into();
@@ -779,7 +788,7 @@ const ACCOUNT_PARAM: Param = param("account", Kind::Text, false, ACCOUNT);
 const ID_PARAM: Param = param("id", Kind::Text, true, OPERATION_ID);
 
 /// The tools, one for each command `ctl` offers, in the order its usage lists them.
-const TOOLS: [Tool; 14] = [
+const TOOLS: [Tool; 15] = [
     Tool {
         name: "get_status",
         title: "Status",
@@ -1020,8 +1029,9 @@ operation that ends once list_runtimes and get_usage show what it found.",
         name: "switch_account",
         title: "Switch account",
         description: "Makes a saved account the active one, as the app's switch does. It closes \
-the active account's port forwards; that account's runtimes keep running and billing. Without \
-yes: true it switches nothing and answers with a preview of what closes and what keeps running.",
+the active account's port forwards; that account's runtimes keep running and billing, and code \
+that run_code runs there keeps running but is no longer followed. Without yes: true it switches \
+nothing and answers with a preview of what closes and what keeps running.",
         effect: Effect::Ends,
         params: &[
             param(
@@ -1044,8 +1054,9 @@ yes: true it switches nothing and answers with a preview of what closes and what
         name: "get_operation",
         title: "Follow an operation",
         description: "How a change begun by another tool is going: running, succeeded, failed \
-or cancelled, with a start's progress and outcome. With wait, it first waits up to that many \
-seconds for the operation to end; still running after the wait is not a failure.",
+or cancelled, with a start's progress and outcome, or the output and exit code of code that \
+run_code runs. With wait, it first waits up to that many seconds for the operation to end; still \
+running after the wait is not a failure.",
         effect: Effect::Reads,
         params: &[
             ID_PARAM,
@@ -1078,18 +1089,63 @@ seconds for the operation to end; still running after the wait is not a failure.
     },
     Tool {
         name: "cancel_operation",
-        title: "Cancel a start",
+        title: "Cancel a start or stop code",
         description: "Cancels a runtime start that is still under way and gives back anything \
-it got. Only a start can be cancelled. Without yes: true it cancels nothing and answers with a \
-preview. With yes: true it answers at once; follow it with get_operation: the start ends \
-cancelled once nothing it got is left billing, or failed with orphan_suspected if a runtime \
-could not be given back. That runtime may still bill: find it with list_runtimes and stop it \
-with stop_runtime.",
+it got, or stops code that run_code runs. Only a start or code can be cancelled. Without yes: \
+true it cancels nothing and answers with a preview. With yes: true it answers at once; follow it \
+with get_operation: a start ends cancelled once nothing it got is left billing, or failed with \
+orphan_suspected if a runtime could not be given back. That runtime may still bill: find it with \
+list_runtimes and stop it with stop_runtime.",
         effect: Effect::Ends,
         params: &[ID_PARAM, YES_PARAM],
         build: |arguments| {
             Ok(Command::Cancel(CancelArgs {
                 id: arguments.required_text("id")?,
+                yes: arguments.yes()?,
+            })
+            .into())
+        },
+    },
+    Tool {
+        name: "run_code",
+        title: "Run code on a runtime",
+        description: "Runs Python or a Bash script on a runtime of the active account, as a \
+program of its own in /content that keeps running until it ends, is cancelled or the runtime \
+stops. It can change anything on the runtime. Without yes: true it runs nothing and answers with \
+a preview. With yes: true it answers at once with an operation: get_operation shows the output \
+read so far and, once the code ends, its exit code; cancel_operation stops it.",
+        effect: Effect::Runs,
+        params: &[
+            RUNTIME_PARAM,
+            param(
+                "code",
+                Kind::Text,
+                true,
+                "The code to run, at most 256 KiB.",
+            ),
+            param(
+                "language",
+                Kind::Language,
+                false,
+                "What the code is written in. Left out: python.",
+            ),
+            ACCOUNT_PARAM,
+            YES_PARAM,
+        ],
+        build: |arguments| {
+            let runtime = arguments.required_text("runtime")?;
+            let code = arguments.required_text("code")?;
+            let code = ctl::check_code("code", code.into_bytes()).map_err(shown)?;
+            let language = match arguments.text("language")?.as_deref() {
+                None | Some("python") => CodeLanguage::Python,
+                Some("bash") => CodeLanguage::Bash,
+                Some(other) => return Err(format!("language {other:?} is not python or bash")),
+            };
+            Ok(Command::Exec(ExecArgs {
+                runtime,
+                account: arguments.text("account")?,
+                language,
+                code,
                 yes: arguments.yes()?,
             })
             .into())
@@ -1107,7 +1163,10 @@ mod tests {
         time::Duration,
     };
 
-    use colab_playground_core::{backend::BackendKind as Flavor, sessions::Accelerator};
+    use colab_playground_core::{
+        backend::{BackendKind as Flavor, CodeLanguage},
+        sessions::Accelerator,
+    };
     use serde_json::{Map, Value, json};
 
     use super::{
@@ -1117,9 +1176,9 @@ mod tests {
     use crate::{
         backend::{BackendError, Build},
         control::{
-            CancelArgs, CloseForwardArgs, CtlError, ExtendArgs, ForwardArgs, OperationArgs,
-            RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs, ctl,
-            listen,
+            CancelArgs, CloseForwardArgs, CtlError, ExecArgs, ExtendArgs, ForwardArgs,
+            MAX_CODE_BYTES, OperationArgs, RefreshArgs, Response, SetAutoStopArgs, StartArgs,
+            StopArgs, SwitchAccountArgs, ctl, listen,
         },
     };
 
@@ -1216,6 +1275,7 @@ mod tests {
             Command::SwitchAccount(_) => "switch_account",
             Command::Operation(_) => "get_operation",
             Command::Cancel(_) => "cancel_operation",
+            Command::Exec(_) => "run_code",
         })
     }
 
@@ -1389,6 +1449,36 @@ mod tests {
                 })
                 .into(),
             ),
+            (
+                "run_code",
+                json!({ "runtime": "t4-91c2", "code": "print(1)" }),
+                Command::Exec(ExecArgs {
+                    runtime: "t4-91c2".into(),
+                    account: None,
+                    language: CodeLanguage::Python,
+                    code: "print(1)".into(),
+                    yes: false,
+                })
+                .into(),
+            ),
+            (
+                "run_code",
+                json!({
+                    "runtime": "t4-91c2",
+                    "code": "nvidia-smi",
+                    "language": "bash",
+                    "account": "ada@example.com",
+                    "yes": true,
+                }),
+                Command::Exec(ExecArgs {
+                    runtime: "t4-91c2".into(),
+                    account: Some("ada@example.com".into()),
+                    language: CodeLanguage::Bash,
+                    code: "nvidia-smi".into(),
+                    yes: true,
+                })
+                .into(),
+            ),
         ]
     }
 
@@ -1502,6 +1592,26 @@ mod tests {
                 "forward_port",
                 json!({ "runtime": "t4-91c2", "port": true }),
                 "port true is not a number",
+            ),
+            (
+                "run_code",
+                json!({ "code": "print(1)" }),
+                "run_code needs runtime",
+            ),
+            (
+                "run_code",
+                json!({ "runtime": "t4-91c2", "code": " \n" }),
+                "code: no code to run",
+            ),
+            (
+                "run_code",
+                json!({ "runtime": "t4-91c2", "code": "#".repeat(MAX_CODE_BYTES + 1) }),
+                "code: more than the 262144 bytes",
+            ),
+            (
+                "run_code",
+                json!({ "runtime": "t4-91c2", "code": "puts 1", "language": "ruby" }),
+                "language \"ruby\" is not python or bash",
             ),
             (
                 "forward_port",
@@ -1654,11 +1764,13 @@ mod tests {
             ("set_auto_stop", false),
             ("refresh", true),
             ("switch_account", true),
+            ("run_code", true),
         ] {
             assert_eq!(
                 tool(name)["annotations"]["destructiveHint"],
                 destructive,
-                "{name}: a refresh's cost-guard round can stop a runtime, a switch closes forwards"
+                "{name}: a refresh's cost-guard round can stop a runtime, a switch closes \
+                 forwards, code can delete anything on its runtime"
             );
         }
         assert_eq!(

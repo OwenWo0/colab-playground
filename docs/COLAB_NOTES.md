@@ -123,6 +123,11 @@ when changing either.
   `%%bash` through `exec` ended in "RuntimeError: Connection was lost." with
   nothing started. Start work with `subprocess.Popen(..., start_new_session=True)`;
   the `exec` call returns in seconds and the host polls with short `exec` calls.
+- Every `exec` on a runtime goes to the same kernel, which runs one cell at a
+  time: a cell that waits holds up every later `exec` there. A call that reaches
+  its `--timeout` exits 1 ("Timeout waiting for output") but leaves its cell
+  running, since the CLI does not interrupt the kernel. Plugin runs and
+  `ctl exec` both start their work as a process of its own for these reasons.
 
 ## `colab ssh`
 

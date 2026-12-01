@@ -59,6 +59,8 @@ pub enum Op {
     Forward(u64),
     /// Closing a forward (keyed by tunnel id).
     CloseForward(u64),
+    /// Starting, reading or stopping code run on a runtime (keyed by its operation).
+    Code(u64),
     Plugins,
     /// Checking a plugin folder or Git URL before installing.
     InspectPlugin,

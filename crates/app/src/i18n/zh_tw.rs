@@ -92,7 +92,7 @@ pub(super) const MESSAGES: Messages = &[
     (SETTINGS_CONTROL_CHANGES_TITLE, "同時允許變更"),
     (
         SETTINGS_CONTROL_CHANGES_DESCRIPTION,
-        "開啟後，這些程式可以在目前帳號上啟動執行階段、延長或設定其自動停止時間、轉送其連接埠，停止任何已儲存帳號上的執行階段，重新整理用量，並在已儲存的帳號之間切換。執行階段在停止前會一直消耗運算單元。你的預設值和限制仍然適用，且只能在此視窗中變更。",
+        "開啟後，這些程式可以在目前帳號上啟動執行階段、延長或設定其自動停止時間、轉送其連接埠、在其上執行程式碼，停止任何已儲存帳號上的執行階段，重新整理用量，並在已儲存的帳號之間切換。它們執行的程式碼可以變更所在執行階段上的任何內容。執行階段在停止前會一直消耗運算單元。你的預設值和限制仍然適用，且只能在此視窗中變更。",
     ),
     (SETTINGS_CONTROL_PROGRAM_TITLE, "要執行的程式"),
     (
@@ -110,6 +110,14 @@ pub(super) const MESSAGES: Messages = &[
     (CTL_STARTING_TOAST, "正在依命令列的要求啟動 {name}"),
     (CTL_STOPPING_TOAST, "正在依命令列的要求停止 {name}"),
     (CTL_CANCELLING_TOAST, "正在依命令列的要求取消啟動 {name}"),
+    (
+        CTL_RUNNING_CODE_TOAST,
+        "正在依命令列的要求在 {name} 上執行程式碼",
+    ),
+    (
+        CTL_STOPPING_CODE_TOAST,
+        "正在依命令列的要求停止 {name} 上執行的程式碼",
+    ),
     (
         CTL_EXTENDING_TOAST,
         "正在依命令列的要求延長 {name} 的自動停止時間",
@@ -494,6 +502,10 @@ pub(super) const MESSAGES: Messages = &[
     (ERR_PLUGIN_EXISTS, "這個外掛程式已安裝。"),
     (ERR_PLUGIN_NOT_FOUND, "未安裝該外掛程式。"),
     (ERR_PLUGIN_RUN_FAILED, "外掛程式執行出錯並已停止。"),
+    (
+        ERR_CODE_FAILED,
+        "程式碼執行失敗：結束代碼不是 0，或被執行階段上的其他程式結束。",
+    ),
     (ERR_HEALTH_CHECK_FAILED, "服務沒有回應。"),
     (ERR_GIT_FAILED, "無法下載 Git 存放庫。"),
     (ERR_INSTALL_FAILED, "安裝 Colab CLI 失敗。"),

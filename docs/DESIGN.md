@@ -50,10 +50,11 @@ Goals
 - A mock backend drives the whole UI without WSL, the CLI or a Google account.
 - Control from the command line: `colab-playground ctl` lets scripts and AI agents read what the
   running app shows, and start, stop and extend runtimes, set an auto-stop on one that has none,
-  forward their ports, refresh what the app shows and switch accounts through it. It asks the
-  copy of the app that owns the state and never builds a backend of its own, so what it reads and
-  does is what the window shows. It is off until the user turns it on in Settings, and changes
-  need a second permission of their own ([what comes next](ROADMAP.md#headless-control)).
+  forward their ports, run code on them, refresh what the app shows and switch accounts through
+  it. It asks the copy of the app that owns the state and never builds a backend of its own, so
+  what it reads and does is what the window shows. It is off until the user turns it on in
+  Settings, and changes need a second permission of their own
+  ([what comes next](ROADMAP.md#headless-control)).
 
 Non-goals (v1)
 
@@ -119,7 +120,9 @@ Properties the code must keep. A change that breaks one is wrong even if every t
 - **Plugins never execute anything on the user's machine.** A plugin is a manifest plus a script
   that runs on the runtime.
 - **User-controlled values reach scripts as environment variables or arguments**, never
-  interpolated into script text.
+  interpolated into script text. A script itself, a plugin's or code that `exec` runs, goes to
+  the runtime as base64, is written to a file there and runs from it, never as part of the
+  snippet that carries it.
 - **The user's `~/.ssh/config` is never edited.**
 - **Auto-stop is set on the runtime itself whenever it can be**, because a timer in the app dies
   with the app. When a stop only holds while the app is open, the app says so.
@@ -133,7 +136,9 @@ Properties the code must keep. A change that breaks one is wrong even if every t
 - **The control endpoint is reachable only from this computer and only by this user, and never
   returns a secret.** It listens on loopback only. A request without the owner's token, which is
   kept in a file only the user can read, gets nothing. The token is never on a command line or in
-  a log. Answers hold what the window shows, never a token, key or password.
+  a log. Answers hold what the window shows, never a token, key or password. The output of code
+  that `exec` runs comes back as the code wrote it: that code can read anything on its runtime,
+  and what it prints is up to whoever runs it.
 - **The command line changes things only through the window's own paths, and only when
   allowed.** Allowing it to read never allows it to change anything. A command that changes
   something answers with what it would do and changes nothing unless `--yes` is given. No option
@@ -146,7 +151,10 @@ Properties the code must keep. A change that breaks one is wrong even if every t
   (the app busy starting, closing, updating or changing accounts) is refused, not queued. A
   request whose client stopped waiting before the app began on it is left undone. Once an
   operation has begun, a client that goes away cancels nothing: it ends on its own or when it is
-  cancelled by name.
+  cancelled by name. Running code on a runtime is the one change with no counterpart in the
+  window: it runs there as a plugin's script does, never on this computer, and the code can
+  change anything on that runtime, even end what stops the runtime with the app closed; the stops
+  that the app makes itself while it runs still hold.
 - **The number of sessions the app creates is capped**, so a retry loop cannot fan out into many
   billed VMs.
 - **The app replaces itself only when the user asks, and only with a download whose signature

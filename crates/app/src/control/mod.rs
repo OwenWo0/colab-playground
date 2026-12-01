@@ -26,6 +26,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use colab_playground_core::backend::CodeLanguage;
 use colab_playground_core::{
     backend::BackendKind as Flavor, paths::default_local_data_dir, sessions::Accelerator,
 };
@@ -48,8 +49,16 @@ pub const MCP_COMMAND: &str = "mcp";
 /// bump would also keep a newer second launch from bringing an older owner's window forward.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// The longest request line the owner reads; a request is a few short fields.
-pub const MAX_REQUEST_BYTES: u64 = 16 * 1024;
+/// The longest request line the owner reads: a few short fields, or code for `exec`.
+pub const MAX_REQUEST_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The most code `exec` takes, in bytes. It travels in the request, and then to the runtime
+/// through one `colab exec`, which the CLI keeps in its history.
+pub const MAX_CODE_BYTES: usize = 256 * 1024;
+
+// JSON writes a control character as six bytes, so the longest code fits a request with room
+// for the other fields.
+const _: () = assert!(6 * MAX_CODE_BYTES as u64 + 16 * 1024 <= MAX_REQUEST_BYTES);
 
 /// What a client asks, with its arguments under `args` (left out for a command without any).
 /// `Activate` is the second launch asking the owner to show its window; `ctl` offers the others.
@@ -73,6 +82,7 @@ pub enum Command {
     SwitchAccount(SwitchAccountArgs),
     Operation(OperationArgs),
     Cancel(CancelArgs),
+    Exec(ExecArgs),
 }
 
 impl Command {
@@ -101,6 +111,7 @@ impl Command {
             Command::SwitchAccount(_) => "switch-account",
             Command::Operation(_) => "operation",
             Command::Cancel(_) => "cancel",
+            Command::Exec(_) => "exec",
         }
     }
 
@@ -119,6 +130,7 @@ impl Command {
                 | Command::Refresh(_)
                 | Command::SwitchAccount(_)
                 | Command::Cancel(_)
+                | Command::Exec(_)
         )
     }
 }
@@ -245,6 +257,24 @@ pub struct CancelArgs {
     pub yes: bool,
 }
 
+/// Runs code on a runtime of the active account, as a process of its own that keeps running
+/// until it ends or its operation is cancelled.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecArgs {
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
+    pub runtime: String,
+    /// An account's email or id, for a name that more than one account has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub language: CodeLanguage,
+    /// At most [`MAX_CODE_BYTES`].
+    pub code: String,
+    #[serde(default)]
+    pub yes: bool,
+}
+
 /// One request line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -301,7 +331,8 @@ pub enum Code {
     /// More than one listed runtime has that name or endpoint.
     AmbiguousRuntime,
     AlreadyStopping,
-    /// Extending and forwarding need the runtime's account to be the active one.
+    /// Extending, setting an auto-stop, forwarding and running code need the runtime's account
+    /// to be the active one.
     AccountNotActive,
     /// The runtime has no auto-stop to extend: it was opened elsewhere, or its auto-stop is off.
     NoAutoStop,
@@ -309,7 +340,8 @@ pub enum Code {
     AutoStopChanging,
     /// More time is left before the runtime's auto-stop than an extension adds.
     ExtensionNotDue,
-    /// The runtime has no session name to forward it by (such as one opened in the browser).
+    /// The runtime has no session name to forward it or run code on it by (such as one opened
+    /// in the browser).
     UnnamedRuntime,
     /// Another forward of the app listens on that port of this computer.
     PortInUse,
@@ -339,8 +371,10 @@ pub enum Code {
     /// is from before the app restarted).
     UnknownOperation,
     OperationEnded,
-    /// Only a start can be cancelled.
+    /// Only a start, or code that runs, can be cancelled.
     NotCancellable,
+    /// As much code runs as the app follows at once.
+    CodeLimitReached,
 }
 
 /// Where an operation that a command that changes something began stands.
@@ -630,6 +664,68 @@ mod tests {
         assert_ne!(
             lock_file(dir, Flavor::Mock),
             endpoint_file(dir, Flavor::Mock)
+        );
+    }
+
+    #[test]
+    fn code_to_run_travels_in_the_request() {
+        use colab_playground_core::backend::CodeLanguage;
+
+        use super::{ExecArgs, MAX_CODE_BYTES, MAX_REQUEST_BYTES};
+
+        let exec: Command = serde_json::from_str(
+            r#"{"command":"exec","args":{"runtime":"t4-91c2","code":"print(1)\n"}}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            exec,
+            Command::Exec(ExecArgs {
+                runtime: "t4-91c2".into(),
+                account: None,
+                language: CodeLanguage::Python,
+                code: "print(1)\n".into(),
+                yes: false,
+            }),
+            "Python unless it says otherwise, and without yes a preview"
+        );
+        assert!(exec.changes());
+        let bash: Command = serde_json::from_str(
+            r#"{"command":"exec","args":{"runtime":"t4-91c2","language":"bash","code":"ls","yes":true}}"#,
+        )
+        .expect("parses");
+        assert!(
+            matches!(bash, Command::Exec(args) if args.language == CodeLanguage::Bash && args.yes)
+        );
+        for refused in [
+            r#"{"command":"exec","args":{"runtime":"t4-91c2"}}"#,
+            r#"{"command":"exec","args":{"runtime":"t4-91c2","code":"ls","language":"ruby"}}"#,
+            r#"{"command":"exec","args":{"runtime":"t4-91c2","code":"ls","cwd":"/tmp"}}"#,
+            r#"{"command":"exec","args":{"runtime":"t4-91c2","code":"ls","timeout":5}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Command>(refused).is_err(),
+                "{refused} is refused, not read as something else"
+            );
+        }
+
+        // The longest code, written by JSON at its longest, still fits a request.
+        let longest = Request {
+            v: super::PROTOCOL_VERSION,
+            token: Token::from_text(&"f".repeat(64)),
+            backend: Flavor::Real,
+            command: Command::Exec(ExecArgs {
+                runtime: "a".repeat(63),
+                account: Some("someone@example.com".into()),
+                language: CodeLanguage::Bash,
+                code: "\u{1}".repeat(MAX_CODE_BYTES),
+                yes: true,
+            }),
+        };
+        let line = serde_json::to_string(&longest).expect("serialises");
+        assert!(
+            line.len() as u64 <= MAX_REQUEST_BYTES,
+            "{} bytes",
+            line.len()
         );
     }
 }
