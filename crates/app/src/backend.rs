@@ -265,10 +265,11 @@ impl MockFlags {
 #[cfg(feature = "mock")]
 pub fn usage() -> String {
     format!(
-        "usage: colab-playground [--real | --mock [--mock-scenario {}] [--mock-fail NAME[,NAME...]]]\n  --mock-fail names: {}\n{}",
+        "usage: colab-playground [--real | --mock [--mock-scenario {}] [--mock-fail NAME[,NAME...]]]\n  --mock-fail names: {}\n{}\n{}",
         names(SCENARIOS, "|"),
         names(FAILURES, ", "),
-        crate::control::ctl_usage()
+        crate::control::ctl_usage(),
+        crate::control::mcp_usage()
     )
 }
 
@@ -276,8 +277,9 @@ pub fn usage() -> String {
 #[cfg(not(feature = "mock"))]
 pub fn usage() -> String {
     format!(
-        "usage: colab-playground [--real]\n{}",
-        crate::control::ctl_usage()
+        "usage: colab-playground [--real]\n{}\n{}",
+        crate::control::ctl_usage(),
+        crate::control::mcp_usage()
     )
 }
 

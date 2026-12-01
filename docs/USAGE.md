@@ -479,3 +479,62 @@ Changing things:
   last. For an id from before that, from before a restart, or one it never gave, `operation`
   answers `unknown_operation`, which says nothing about how the operation went: `sessions` shows
   what runs.
+
+## Control from an MCP client
+
+`colab-playground mcp` offers the commands of `ctl` as the tools of a
+[Model Context Protocol](https://modelcontextprotocol.io) server, for agents and editors that speak
+MCP. Each tool call is one `ctl` request: it asks the running app, under the same two switches in
+Settings → Command line, and the window shows what it does. Like `ctl`, it never starts the app,
+signs in or runs `colab`.
+
+Add it to the client as a server it starts itself (the stdio transport): the command is the path
+"Program to run" shows in Settings, and the argument is `mcp`. In a client set up with a JSON
+file, that is:
+
+```json
+{
+  "mcpServers": {
+    "colab-playground": {
+      "command": "/path/from/program-to-run/colab-playground",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The backend is chosen as for `ctl`: add `"--mock"` to `args` (and
+`"env": {"COLAB_PLAYGROUND_CONFIG_DIR": "…"}` when the app uses one) to reach a copy that shows
+demo data. `mcp --help` prints the usage.
+
+| Tool | Does what | Arguments |
+| --- | --- | --- |
+| `get_status` | `ctl status` | |
+| `list_accounts` | `ctl accounts` | |
+| `list_runtimes` | `ctl sessions` | |
+| `get_usage` | `ctl usage` | |
+| `start_runtime` | `ctl start` | `hardware`, `name`, `yes` |
+| `stop_runtime` | `ctl stop` | `runtime`, `account`, `yes` |
+| `extend_auto_stop` | `ctl extend` | `runtime`, `account`, `yes` |
+| `forward_port` | `ctl forward` | `runtime`, `port`, `local_port`, `health`, `account`, `yes` |
+| `close_forward` | `ctl close-forward` | `local_port`, `yes` |
+| `set_auto_stop` | `ctl set-auto-stop` | `runtime`, `account`, `yes` |
+| `refresh` | `ctl refresh` | `yes` |
+| `switch_account` | `ctl switch-account` | `account`, `yes` |
+| `get_operation` | `ctl operation` | `id`, `wait` |
+| `cancel_operation` | `ctl cancel` | `id`, `yes` |
+
+- **Answers:** what `ctl` would print, as the call's text and as its structured content. The call
+  is an error (`isError`) when `ok` is `false`, with the codes in the table above; arguments the
+  tool cannot take answer `invalid_arguments` that way too, with the same checks as `ctl`'s.
+- **Changes:** a tool that takes `yes` answers with a preview unless `yes` is `true`, as `ctl`
+  does without `--yes`. The tools say which of them only read, which add something (start,
+  extend, forward, set an auto-stop) and which can end something (stop, close a forward, cancel,
+  refresh with its cost-guard round, switch accounts with the forwards it closes), so a client
+  that asks before a call can tell them apart.
+- **Waiting:** `get_operation` waits at most 30 seconds in one call, because clients commonly
+  give up on a call after a minute. Calling it again waits more; the operation goes on either way.
+- **Cancelling:** calls are answered one at a time, in the order they came. A call that the client
+  cancels before its turn is left undone. One that has reached the app goes on, as a `ctl`
+  request does, and an operation it began ends on its own or with `cancel_operation`.
+- **Protocol versions:** 2024-11-05 to 2025-11-25, and 2026-07-28. The server offers tools only.

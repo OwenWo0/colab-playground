@@ -55,7 +55,8 @@ runtime to your computer and runs plugins on the runtime. Written in Rust with G
   `colab-playground ctl` reads the accounts, runtimes and usage from the running app as JSON. With
   a second permission it also starts, stops and extends runtimes, forwards their ports, refreshes
   the usage and switches accounts there, and the window shows it as it happens
-  ([how](docs/USAGE.md#control-from-the-command-line)).
+  ([how](docs/USAGE.md#control-from-the-command-line)). `colab-playground mcp` offers the same
+  commands to agents that speak MCP ([how](docs/USAGE.md#control-from-an-mcp-client)).
 - **Languages and theme.** 简体中文, 繁體中文, 日本語, 한국어 and English; light, dark or follow the
   system.
 
