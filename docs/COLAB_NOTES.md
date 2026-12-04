@@ -26,11 +26,31 @@ when changing either.
 - `colab new` can also get **no answer at all**. Each `POST /assign` waits 120 s
   (google-auth's default read timeout), then the CLI retries 3 times with a
   10/20/40 s backoff, re-checking the assignment by its notebook hash in
-  between. After about 9.5 minutes it exits 1 with a `ReadTimeout` traceback.
+  between. After about 9.5 minutes it exits 1 with a `ReadTimeout` traceback
+  (later releases print `[colab] Allocation request for … timed out.`).
   Seen on 2026-11-18 for an A100 on an account its owner reports has no
   subscription, whose `ccu-info` listed A100 as eligible; an L4 had worked
   30 s earlier. The `COLAB_CLI_ASSIGN_RETRIES`, `COLAB_CLI_RETRY_BACKOFF` and
-  `COLAB_CLI_REQUEST_TIMEOUT` environment variables tune that loop.
+  `COLAB_CLI_REQUEST_TIMEOUT` environment variables tune that loop;
+  `COLAB_CLI_ASSIGN_RETRIES=0` makes `colab new` send its request once.
+- When Colab has **no free machine** with the accelerator, `POST /tun/m/assign`
+  answers **HTTP 503** about 30 s after the request, with Google's generic
+  error page and no `Retry-After`. The CLI asks again in the same loop, says so
+  only in its log, and then exits 1 with a traceback ending in
+  `ColabRequestError: … /tun/m/assign?…: Service Unavailable` (0.8.0, wrapped
+  inside the URL); later releases print `[colab] Backend returned HTTP 503
+  while allocating …` instead (google-colab-cli #308).
+- It is per accelerator and can last. On 2026-11-16 an A100 got a machine on
+  its fourth request, and an L4 six seconds after an A100 had got four 503s;
+  on 2026-12-05 every GPU request of one account from 05:10 to 06:21 got 503
+  (43 for a G4, 7 for an H100, 4 for an A100). No assignment ever turned up
+  after a 503: neither the CLI's re-check by notebook nor a later listing found
+  one. Neither the CLI nor Colab's API exposes a queue, a position or a time.
+  Users report that the web UI waits a few minutes, then offers another
+  accelerator (colabtools #6281, #6299); Colab's VS Code extension moves to
+  another accelerator by itself. An account that has not yet accepted Colab's
+  terms in a browser gets the same 503 for every accelerator
+  (google-colab-cli #308).
 - In 0.8.0 an unknown `--gpu` value is rejected; older releases silently fell
   back to A100. Validate locally either way.
 
@@ -99,6 +119,9 @@ when changing either.
   the keyring slot is empty, which matters while adding an account.
 - Most subcommands run a daily update check; `version`, `help`, `whoami`,
   `url`, `log` and piped `ssh` do not.
+- Every command appends its HTTP requests and answers (status, headers, body,
+  with tokens redacted) to `~/.config/colab-cli/colab.log`. It is the only
+  place that shows the answers a command retried.
 
 ## `colab exec`
 

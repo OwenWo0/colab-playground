@@ -1477,4 +1477,26 @@ pub(super) const MESSAGES: Messages = &[
         ERR_DRIVE_NOT_CONNECTED,
         "Google 드라이브를 연결하지 못했습니다.",
     ),
+    (
+        ERR_ACCELERATOR_UNAVAILABLE,
+        "지금 Colab에 이 하드웨어의 여유가 없습니다.",
+    ),
+    (
+        PROV_WAITING,
+        "Colab에 남는 {accelerator} 없음 – 기다리는 중({waited} 경과, 최대 {max}, 요청 {count}회)…",
+    ),
+    (
+        PROV_WAITED,
+        "Colab에 남는 {accelerator} 없음 – {waited} 기다림(요청 {count}회)",
+    ),
+    (PROV_WAITING_HEADLINE, "남는 {accelerator} 기다리는 중"),
+    (DEF_MAX_WAIT, "빈 하드웨어를 기다리는 최대 시간"),
+    (
+        DEF_MAX_WAIT_HINT,
+        "선택한 하드웨어에 Colab의 여유가 없으면 '시도 간 대기 시간'마다 다시 요청하며 최대 이 시간만큼 기다립니다. 기다리는 동안에는 과금되지 않습니다. 0이면 기다리지 않습니다.",
+    ),
+    (
+        PROV_MAX_WAIT_HINT,
+        "기다리는 동안에는 과금되지 않습니다. 0이면 기다리지 않습니다.",
+    ),
 ];

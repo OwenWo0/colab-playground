@@ -274,10 +274,11 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   `forward`); an extension also has `extend_by` and `outcome`, a set auto-stop `auto_stop_in` and
   `outcome`, and code what `exec` lists. A refresh has `guard_round`, and a switch `from` (`id`,
   `email`; `null` when no saved account was active). A start also has `progress`, its steps as
-  the window lists them (each with an `event` such as `allocating`, `probed`, `releasing`,
-  `retrying` or `ready`), and once it succeeded `outcome` (`name`, `hardware`, `attempts`,
-  `below_spec`, `watchdog`, `started_at`). `ok` only says that the app answered; how the
-  operation went is its `state`.
+  the window lists them (each with an `event` such as `allocating`, `waiting_for_capacity`,
+  `probed`, `releasing`, `retrying` or `ready`; a wait for a free machine is one
+  `waiting_for_capacity` step, its latest), and once it succeeded `outcome` (`name`,
+  `hardware`, `attempts`, `below_spec`, `watchdog`, `started_at`). `ok` only says that the app
+  answered; how the operation went is its `state`.
 - **Waiting:** `operation <id> --wait <seconds>` asks again until the operation ends or the time
   is up, then answers as `operation <id>` does. A wait that runs out answers with the operation
   still `running`: that is not a failure, and the operation goes on.

@@ -1588,4 +1588,26 @@ pub(super) const MESSAGES: Messages = &[
         ERR_DRIVE_NOT_CONNECTED,
         "Google ドライブを接続できませんでした。",
     ),
+    (
+        ERR_ACCELERATOR_UNAVAILABLE,
+        "Colab には今、このハードウェアの空きがありません。",
+    ),
+    (
+        PROV_WAITING,
+        "Colab に {accelerator} の空きがありません。空くのを待っています（{waited} 経過・最長 {max}、申請 {count} 回）…",
+    ),
+    (
+        PROV_WAITED,
+        "Colab に {accelerator} の空きがなく、{waited} 待ちました（申請 {count} 回）",
+    ),
+    (PROV_WAITING_HEADLINE, "{accelerator} の空きを待っています"),
+    (DEF_MAX_WAIT, "ハードウェアの空きを待つ最長時間"),
+    (
+        DEF_MAX_WAIT_HINT,
+        "選んだハードウェアに Colab の空きがないとき、「試行の間隔」ごとに申請し直し、最長でこの時間だけ待ちます。待っている間は課金されません。0 にすると待ちません。",
+    ),
+    (
+        PROV_MAX_WAIT_HINT,
+        "待っている間は課金されません。0 にすると待ちません。",
+    ),
 ];

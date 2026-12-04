@@ -777,6 +777,13 @@ catalog_keys! {
     RUNTIME_DRIVE => "app.b15.runtime_drive",
     RUNTIME_DRIVE_HINT => "app.b15.runtime_drive_hint",
     ERR_DRIVE_NOT_CONNECTED => "app.b15.err_drive_not_connected",
+    ERR_ACCELERATOR_UNAVAILABLE => "app.b16.err_accelerator_unavailable",
+    PROV_WAITING => "app.b16.prov_waiting",
+    PROV_WAITED => "app.b16.prov_waited",
+    PROV_WAITING_HEADLINE => "app.b16.prov_waiting_headline",
+    DEF_MAX_WAIT => "app.b16.def_max_wait",
+    DEF_MAX_WAIT_HINT => "app.b16.def_max_wait_hint",
+    PROV_MAX_WAIT_HINT => "app.b16.prov_max_wait_hint",
 }
 
 /// A message table: `(key, message)` pairs; `{name}` marks an argument.

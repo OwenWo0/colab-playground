@@ -31,10 +31,29 @@ pub enum ProvisionPhase {
 /// request takes up to about 30 s, and Colab's own "unavailable" reply comes at about 30 s too.
 pub const SLOW_ANSWER: Duration = Duration::from_secs(60);
 
+/// Adds `event` to the steps of a start. A wait for a free machine keeps only its latest
+/// answer: the answer before and the request it repeated give way to it, so a long wait stays
+/// a few steps.
+pub fn push_step(steps: &mut Vec<ProvisionEvent>, event: ProvisionEvent) {
+    if matches!(event, ProvisionEvent::WaitingForCapacity { .. })
+        && matches!(
+            steps.as_slice(),
+            [
+                ..,
+                ProvisionEvent::WaitingForCapacity { .. },
+                ProvisionEvent::Allocating { .. }
+            ]
+        )
+    {
+        steps.truncate(steps.len() - 2);
+    }
+    steps.push(event);
+}
+
 /// What provisioning reported so far, folded into what the progress view shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProvisionProgress {
-    /// Every event, in order.
+    /// Every event in order, a wait for a free machine as its latest answer ([`push_step`]).
     pub events: Vec<ProvisionEvent>,
     /// By the backend's clock.
     pub latest_at: Option<SystemTime>,
@@ -42,12 +61,12 @@ pub struct ProvisionProgress {
 
 impl ProvisionProgress {
     pub fn push(&mut self, event: ProvisionEvent, at: Option<SystemTime>) {
-        self.events.push(event);
+        push_step(&mut self.events, event);
         self.latest_at = at;
     }
 
-    /// The CLI retries silently for about ten minutes before it gives up, so this can grow
-    /// that long while the latest event is still `Allocating`.
+    /// `colab new` waits two minutes for an answer before it gives up, so this can grow that
+    /// long while the latest event is still `Allocating`.
     pub fn unanswered_for(&self, now: SystemTime) -> Option<Duration> {
         if !matches!(self.last(), Some(ProvisionEvent::Allocating { .. })) {
             return None;
@@ -69,6 +88,48 @@ impl ProvisionProgress {
 
     pub fn last(&self) -> Option<&ProvisionEvent> {
         self.events.last()
+    }
+
+    /// The latest answer that no machine is free, while provisioning still waits for one.
+    pub fn waiting(&self) -> Option<&ProvisionEvent> {
+        self.events
+            .iter()
+            .rev()
+            .find(|event| !matches!(event, ProvisionEvent::Allocating { .. }))
+            .filter(|event| matches!(event, ProvisionEvent::WaitingForCapacity { .. }))
+    }
+
+    /// The events in the order the progress list shows them. A wait for a free machine is one
+    /// line, its latest answer, in place of the request it began with and the requests it
+    /// repeated; the request Colab gave a machine to follows it.
+    pub fn shown(&self) -> Vec<&ProvisionEvent> {
+        let mut shown: Vec<&ProvisionEvent> = Vec::new();
+        let mut asking = None;
+        for event in &self.events {
+            let waiting = matches!(
+                shown.last(),
+                Some(ProvisionEvent::WaitingForCapacity { .. })
+            );
+            match event {
+                ProvisionEvent::WaitingForCapacity { .. } => {
+                    shown.pop_if(|last| {
+                        matches!(
+                            last,
+                            ProvisionEvent::WaitingForCapacity { .. }
+                                | ProvisionEvent::Allocating { .. }
+                        )
+                    });
+                    shown.push(event);
+                }
+                ProvisionEvent::Allocating { .. } if waiting => asking = Some(event),
+                ProvisionEvent::Allocated { .. } if waiting => {
+                    shown.extend(asking.take());
+                    shown.push(event);
+                }
+                _ => shown.push(event),
+            }
+        }
+        shown
     }
 }
 
@@ -368,7 +429,7 @@ impl AppState {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use colab_playground_core::provision::ProvisionEvent;
+    use colab_playground_core::{provision::ProvisionEvent, sessions::Accelerator};
 
     use super::{ProvisionProgress, SLOW_ANSWER};
 
@@ -397,6 +458,62 @@ mod tests {
             None,
             "a clock that went back"
         );
+    }
+
+    fn waited(refused: u32) -> ProvisionEvent {
+        ProvisionEvent::WaitingForCapacity {
+            attempt: 1,
+            accelerator: Accelerator::G4,
+            refused,
+            waited: Duration::from_secs(u64::from(refused) * 50),
+            max_wait: Duration::from_secs(1800),
+        }
+    }
+
+    fn names(events: &[&ProvisionEvent]) -> Vec<String> {
+        events
+            .iter()
+            .map(|event| match event {
+                ProvisionEvent::Allocating { .. } => "asking".to_owned(),
+                ProvisionEvent::WaitingForCapacity { refused, .. } => format!("waited {refused}"),
+                ProvisionEvent::Allocated { .. } => "allocated".to_owned(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wait_for_a_free_machine_reads_as_one_line() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut progress = asking(at);
+        for refused in 1..=3 {
+            progress.push(waited(refused), Some(at));
+            assert_eq!(names(&progress.shown()), [format!("waited {refused}")]);
+            assert!(progress.waiting().is_some());
+            progress.push(
+                ProvisionEvent::Allocating {
+                    attempt: 1,
+                    max_attempts: 3,
+                },
+                Some(at),
+            );
+            assert_eq!(names(&progress.shown()), [format!("waited {refused}")]);
+            assert!(
+                progress.waiting().is_some(),
+                "a repeated request still waits"
+            );
+        }
+        assert_eq!(
+            progress.events.len(),
+            3,
+            "the request that began it, the latest answer and the request out now"
+        );
+        progress.push(ProvisionEvent::Allocated { attempt: 1 }, Some(at));
+        assert_eq!(
+            names(&progress.shown()),
+            ["waited 3", "asking", "allocated"]
+        );
+        assert!(progress.waiting().is_none());
     }
 
     #[test]

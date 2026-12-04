@@ -482,11 +482,26 @@ fn provision_retries_to_80_gb_and_enforces_entitlement_and_cap() {
     assert!(err.is(ErrorKind::SessionLimitReached));
 }
 
-/// A request Colab never answers fails once (the CLI already retried), and a
+impl Fixture {
+    /// The `COLAB_CLI_ASSIGN_RETRIES` each `colab new` ran with.
+    fn new_retries(&self) -> Vec<Value> {
+        self.calls()
+            .into_iter()
+            .filter(|c| {
+                c["argv"]
+                    .as_array()
+                    .is_some_and(|a| a.contains(&json!("new")))
+            })
+            .map(|c| c["assign_retries"].clone())
+            .collect()
+    }
+}
+
+/// A request Colab never answers is one attempt (`colab new` sends it once), and a
 /// cancel kills the waiting `colab new` at once and stops the VM the request
 /// got anyway.
 #[test]
-fn a_request_colab_never_answers_fails_once_and_a_cancel_kills_it() {
+fn a_request_colab_never_answers_is_an_attempt_and_a_cancel_kills_it() {
     let f = fixture();
     f.adopt_alice();
     f.knob("no_answer", json!(["A100"]));
@@ -494,16 +509,8 @@ fn a_request_colab_never_answers_fails_once_and_a_cancel_kills_it() {
     let (tx, _rx) = channel();
     let err = f.b.provision(spec("na"), tx, &nc()).unwrap_err();
     assert!(err.is(ErrorKind::AllocationTimeout), "{err}");
-    let news = f
-        .calls()
-        .iter()
-        .filter(|c| {
-            c["argv"]
-                .as_array()
-                .is_some_and(|a| a.contains(&json!("new")))
-        })
-        .count();
-    assert_eq!(news, 1, "not retried");
+    let attempts = Defaults::default().max_attempts as usize;
+    assert_eq!(f.new_retries(), vec![json!("0"); attempts]);
     assert!(f.assignments("alice").is_empty());
 
     f.knob("no_answer_hangs", json!(true));
@@ -552,6 +559,34 @@ fn a_request_colab_never_answers_fails_once_and_a_cancel_kills_it() {
         "the VM the request got anyway was left: {:?}",
         f.assignments("alice")
     );
+}
+
+/// Colab's "no free machine" answer is recognised in what `colab new` prints, and the same
+/// attempt asks again until a machine is free.
+#[test]
+fn a_request_colab_has_no_machine_for_is_asked_again() {
+    let f = fixture();
+    f.adopt_alice();
+    f.knob("unavailable", json!({"G4": 2}));
+    let (tx, rx) = channel();
+    let out =
+        f.b.provision(
+            ProvisionSpec::new("g4", Accelerator::G4, &Defaults::default()),
+            tx,
+            &nc(),
+        )
+        .unwrap();
+    assert_eq!(out.attempts, 1);
+    let refused: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            ProvisionEvent::WaitingForCapacity { refused, .. } => Some(refused),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused, [1, 2]);
+    assert_eq!(f.new_retries(), vec![json!("0"); 3]);
+    assert_eq!(f.assignments("alice").len(), 1);
 }
 
 /// Setting an auto-stop after a cancel puts it back on the runtime: the

@@ -338,7 +338,7 @@ fn cancelling_a_request_colab_never_answers_ends_it_and_leaves_nothing(cx: &mut 
 }
 
 #[gpui::test]
-fn a_request_colab_never_answers_fails_once_without_retrying(cx: &mut TestAppContext) {
+fn a_request_colab_never_answers_is_one_of_the_attempts(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, no_answer_for_a100());
     provision(&mut app, |spec| {
         spec.accelerator = Accelerator::A100;
@@ -355,9 +355,69 @@ fn a_request_colab_never_answers_fails_once_without_retrying(cx: &mut TestAppCon
             .iter()
             .filter(|e| matches!(e, ProvisionEvent::Allocating { .. }))
             .count(),
-        1,
-        "the CLI already retried for about ten minutes: {events:?}"
+        3,
+        "`colab new` sends its request once: {events:?}"
     );
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "{left:?}");
+}
+
+fn no_free_g4(requests: u32) -> Options {
+    Options {
+        failures: MockFailures {
+            unavailable: vec![Accelerator::G4],
+            unavailable_requests: requests,
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    }
+}
+
+#[gpui::test]
+fn a_start_waits_while_colab_has_no_free_machine(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, no_free_g4(2));
+    provision(&mut app, |spec| {
+        spec.accelerator = Accelerator::G4;
+        spec.max_attempts = 1;
+    });
+    assert!(
+        matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))),
+        "{:?}",
+        phase(&mut app)
+    );
+    let events = events(&mut app);
+    let refused: Vec<u32> = events
+        .iter()
+        .filter_map(|e| match e {
+            ProvisionEvent::WaitingForCapacity { refused, .. } => Some(*refused),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [2],
+        "the wait is kept as its latest answer: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ProvisionEvent::AllocationFailed { .. })),
+        "waiting is not a failed attempt: {events:?}"
+    );
+}
+
+#[gpui::test]
+fn a_start_without_a_wait_says_colab_has_no_free_machine(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, no_free_g4(u32::MAX));
+    provision(&mut app, |spec| {
+        spec.accelerator = Accelerator::G4;
+        spec.max_wait = Duration::ZERO;
+    });
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected a failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::AcceleratorUnavailable);
+    assert!(app.shown("error-provision"), "the failure is explained");
     let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
     assert!(left.runtimes.is_empty(), "{left:?}");
 }

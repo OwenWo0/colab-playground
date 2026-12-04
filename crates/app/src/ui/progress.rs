@@ -1,6 +1,7 @@
-//! Provisioning progress in words: attempt n of N, what hardware came back, why it was
-//! rejected, the wait before retrying, the watchdog, ready or failed. Used by the New session
-//! dialog, the Sessions page while the dialog is hidden, and plugin runs that provision.
+//! Provisioning progress in words: attempt n of N, the wait for a free machine, what hardware
+//! came back, why it was rejected, the wait before retrying, the watchdog, ready or failed.
+//! Used by the New session dialog, the Sessions page while the dialog is hidden, and plugin
+//! runs that provision.
 
 use std::time::SystemTime;
 
@@ -24,8 +25,18 @@ use crate::{
 
 pub const PROGRESS_SELECTOR: &str = "provision-progress";
 
-/// The headline: attempt n of N (or "Starting…").
+/// The headline: waiting for a free machine, attempt n of N, or "Starting…".
 pub fn headline(progress: &ProvisionProgress, cx: &App) -> SharedString {
+    if let Some(ProvisionEvent::WaitingForCapacity { accelerator, .. }) = progress.waiting() {
+        return tr_args(
+            cx,
+            keys::PROV_WAITING_HEADLINE,
+            &[(
+                "accelerator",
+                &tr(cx, format::accelerator_key(*accelerator)),
+            )],
+        );
+    }
     match progress.attempt() {
         Some((attempt, of)) => tr_args(
             cx,
@@ -69,6 +80,32 @@ pub fn sentence(event: &ProvisionEvent, done: bool, cx: &App) -> Option<(SharedS
                 &[("why", &errors::explain(error, false, cx).message)],
             ),
             Tone::Warn,
+        ),
+        ProvisionEvent::WaitingForCapacity {
+            accelerator,
+            refused,
+            waited,
+            max_wait,
+            ..
+        } => (
+            tr_args(
+                cx,
+                if done {
+                    keys::PROV_WAITED
+                } else {
+                    keys::PROV_WAITING
+                },
+                &[
+                    (
+                        "accelerator",
+                        &tr(cx, format::accelerator_key(*accelerator)),
+                    ),
+                    ("waited", &format::duration(cx, *waited)),
+                    ("max", &format::duration(cx, *max_wait)),
+                    ("count", &refused.to_string()),
+                ],
+            ),
+            Tone::Busy,
         ),
         ProvisionEvent::Probed { gpu, vram_mib, .. } => (
             tr_args(
@@ -185,8 +222,8 @@ pub fn render(progress: &ProvisionProgress, live: bool, cx: &App) -> AnyElement 
     // A step is finished once something came after it, or once provisioning has ended: it then
     // reads as done ("Asked Colab…") with a check, never "…" with a bullet.
     let shown: Vec<&ProvisionEvent> = progress
-        .events
-        .iter()
+        .shown()
+        .into_iter()
         .filter(|event| sentence(event, true, cx).is_some())
         .collect();
     let count = shown.len();
@@ -247,7 +284,7 @@ pub fn no_answer_note(
 
 pub fn has_lines(progress: &ProvisionProgress, cx: &App) -> bool {
     progress
-        .events
-        .iter()
+        .shown()
+        .into_iter()
         .any(|event| sentence(event, true, cx).is_some())
 }

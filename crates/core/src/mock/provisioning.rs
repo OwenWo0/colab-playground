@@ -8,7 +8,7 @@ use crate::guard::GuardPolicy;
 use crate::provision::{Hardware, ProvisionOps};
 use crate::sessions::{Accelerator, ServerSession, WatchdogInfo};
 
-use super::{ALLOCATION_HANG, MRuntime, MockBackend, mock_gpu, mock_vram};
+use super::{ALLOCATION_HANG, MRuntime, MockBackend, UNAVAILABLE_ANSWER, mock_gpu, mock_vram};
 
 pub(super) struct MockOps<'a> {
     pub(super) m: &'a MockBackend,
@@ -63,6 +63,20 @@ impl ProvisionOps for MockOps<'_> {
             return Err(Error::new(ErrorKind::AllocationTimeout).detail(
                 "ReadTimeout: HTTPSConnectionPool(host='colab.research.google.com', port=443): Read timed out. (read timeout=120)",
             ));
+        }
+        let refused = {
+            let w = self.m.w();
+            w.failures.unavailable.contains(&accelerator) && w.unavailable_left > 0
+        };
+        if refused {
+            self.m.cfg.clock.sleep(UNAVAILABLE_ANSWER, cancel)?;
+            let mut w = self.m.w();
+            if w.unavailable_left != u32::MAX {
+                w.unavailable_left = w.unavailable_left.saturating_sub(1);
+            }
+            return Err(Error::new(ErrorKind::AcceleratorUnavailable)
+                .with("accelerator", accelerator.as_str())
+                .detail("ColabRequestError: Failed to issue request POST https://colab.research.google.com/tun/m/assign: Service Unavailable"));
         }
         self.m.step(cancel)?;
         let now = self.m.now_();

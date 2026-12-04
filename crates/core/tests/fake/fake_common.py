@@ -39,6 +39,7 @@ DEFAULT_KNOBS = {
     "deny": [],                     # accelerators that get HTTP 400
     "no_answer": [],                # accelerators whose `new` never gets an answer
     "no_answer_hangs": False,       # ...and waits on (else: exits with the read timeout)
+    "unavailable": {},              # accelerator -> requests still answered "no free machine" (HTTP 503)
     "a100_sequence": [40960, 81920],  # VRAM of successive A100 allocations
     "login_name": "bob",            # account minted by a successful login
     "good_code": "good-code",       # the only accepted authorisation code

@@ -1272,4 +1272,23 @@ pub(super) const MESSAGES: Messages = &[
         "你的 Google 雲端硬碟已連接到這個執行階段，直到它停止。它上面的任何程式碼都能讀取、修改和刪除你雲端硬碟中的所有內容。",
     ),
     (ERR_DRIVE_NOT_CONNECTED, "無法連接 Google 雲端硬碟。"),
+    (
+        ERR_ACCELERATOR_UNAVAILABLE,
+        "Colab 現在沒有空閒的這種硬體。",
+    ),
+    (
+        PROV_WAITING,
+        "Colab 沒有空閒的 {accelerator}，正在等待：已等 {waited}（最多 {max}），已申請 {count} 次…",
+    ),
+    (
+        PROV_WAITED,
+        "Colab 沒有空閒的 {accelerator}，等了 {waited}，申請了 {count} 次",
+    ),
+    (PROV_WAITING_HEADLINE, "正在等待空閒的 {accelerator}"),
+    (DEF_MAX_WAIT, "等待空閒硬體的最長時間"),
+    (
+        DEF_MAX_WAIT_HINT,
+        "Colab 沒有空閒的所選硬體時，隔一個「兩次嘗試之間的等待時間」再申請，最多等這麼久。等待不計費；設為 0 則不等。",
+    ),
+    (PROV_MAX_WAIT_HINT, "等待不計費；設為 0 則不等。"),
 ];

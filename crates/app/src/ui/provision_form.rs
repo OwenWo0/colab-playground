@@ -1,6 +1,6 @@
 //! The options for a new runtime, shared by the New session dialog and the plugin run form:
-//! hardware, the minimum GPU memory (with the A100 40/80 GB explanation), attempts, what to
-//! do when they run out, and the cost limits. Values start from `Defaults`; edits apply to
+//! hardware, the minimum GPU memory (with the A100 40/80 GB explanation), how long to wait for
+//! a free machine, attempts, what to do when they run out, and the cost limits. Values start from `Defaults`; edits apply to
 //! this one action only. Each control's wrapper carries the selector `prov <field>`.
 
 use std::{rc::Rc, time::SystemTime};
@@ -133,6 +133,7 @@ pub fn render(
         spec.min_vram_mib,
         set(&edit, |spec, v| spec.min_vram_mib = v),
     );
+    let max_wait = controls.max_wait(spec.max_wait, set(&edit, |spec, v| spec.max_wait = v));
     let attempts = controls.attempts(spec.attempts(), set(&edit, |spec, v| spec.max_attempts = v));
     let exhausted = controls.on_exhausted(
         spec.on_exhausted,
@@ -217,6 +218,13 @@ pub fn render(
         ));
     }
     rows.extend([
+        row(
+            "max_wait",
+            tr(cx, keys::DEF_MAX_WAIT),
+            Some(tr(cx, keys::PROV_MAX_WAIT_HINT)),
+            max_wait,
+            cx,
+        ),
         row(
             "attempts",
             tr(cx, keys::DEF_ATTEMPTS),

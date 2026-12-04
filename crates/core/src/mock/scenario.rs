@@ -33,6 +33,11 @@ pub struct MockFailures {
     /// that wait, the request still gets an unnamed VM that provisioning must
     /// clean up.
     pub allocation_hangs: Vec<Accelerator>,
+    /// Accelerators Colab has no free machine with: a request waits [`UNAVAILABLE_ANSWER`]
+    /// and fails with `AcceleratorUnavailable`, until `unavailable_requests` such answers were
+    /// given (`u32::MAX`: always).
+    pub unavailable: Vec<Accelerator>,
+    pub unavailable_requests: u32,
     /// GPU memory of successive A100 allocations (the last value repeats).
     pub a100_vram_sequence: Vec<u32>,
     /// The first N tunnel connections fail with HTTP 429 (`u32::MAX`: always).
@@ -105,6 +110,8 @@ impl Default for MockFailures {
             login: None,
             not_entitled: vec![],
             allocation_hangs: vec![],
+            unavailable: vec![],
+            unavailable_requests: 0,
             a100_vram_sequence: vec![40_960, 81_920],
             ssh_busy_attempts: 0,
             plugin_fail_stage: None,
@@ -130,9 +137,12 @@ impl Default for MockFailures {
 }
 
 /// How long a simulated `colab new` waits for an answer that never comes
-/// ([`MockFailures::allocation_hangs`]): four two-minute tries and the CLI's
-/// backoff between them.
-pub const ALLOCATION_HANG: Duration = Duration::from_secs(4 * 120 + 70);
+/// ([`MockFailures::allocation_hangs`]): the CLI's two-minute read timeout on its one request.
+pub const ALLOCATION_HANG: Duration = Duration::from_secs(120);
+
+/// When Colab answers that no machine is free ([`MockFailures::unavailable`]): about 30 s
+/// after the request, as seen on G4 requests on 2026-12-05.
+pub const UNAVAILABLE_ANSWER: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MockAccount {

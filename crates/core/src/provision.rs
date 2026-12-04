@@ -8,14 +8,20 @@
 //! Safety properties:
 //!
 //! * A cancelled `colab new` is killed: Colab may never answer it, and the
-//!   CLI then waits about ten minutes before giving up. The request may still
+//!   CLI then waits two minutes before giving up. The request may still
 //!   allocate a VM (recorded by name if the CLI got the reply just before the
 //!   kill, or a `[?]` assignment otherwise), so the account is checked right
 //!   away and again after [`KILL_SETTLE`], and whatever appeared is stopped or
 //!   reaped. A cancellation that lands after `new` returned stops its VM.
 //! * After a failed `new`, any VM it allocated anyway is stopped (by name) or
-//!   reaped (by endpoint, for `[?]` assignments that appeared meanwhile). A
+//!   reaped (by endpoint, for `[?]` assignments that appeared during it). A
 //!   `new` that timed out or got no answer gets the same two looks as a kill.
+//!   The account is listed before every request, so a runtime opened elsewhere
+//!   (in the browser, another tool) while provisioning waits is never taken for
+//!   one a request got.
+//! * A request Colab answers with "no free machine" got nothing: there is
+//!   nothing to clean up, and it is not an attempt. The same attempt asks again
+//!   while the wait stays within `max_wait`, so no VM is billed while it waits.
 //! * Every stop is confirmed with `colab sessions`; an unverifiable release is
 //!   reported as [`ErrorKind::OrphanSuspected`] instead of being ignored.
 //! * `NotEntitled` (and auth/installation problems) abort immediately.
@@ -79,9 +85,15 @@ pub struct ProvisionSpec {
     pub min_vram_mib: Option<u32>,
     /// Attempts (pre-filled from `Defaults`, clamped to 1..=8).
     pub max_attempts: u32,
-    /// Wait between attempts (pre-filled from `Defaults`).
+    /// Wait between attempts, and between requests while waiting for a free machine
+    /// (pre-filled from `Defaults`).
     #[serde(with = "serde_dur")]
     pub retry_delay: Duration,
+    /// How long to keep asking while Colab has no free machine with the accelerator
+    /// (pre-filled from `Defaults`; zero fails on the first such answer). No request goes
+    /// out after it; the answer to the last one can come about 30 s later.
+    #[serde(default, with = "serde_dur")]
+    pub max_wait: Duration,
     pub on_exhausted: OnExhausted,
     /// Cost limits; also configures the VM watchdog.
     pub guard: GuardPolicy,
@@ -148,6 +160,19 @@ pub enum ProvisionEvent {
     AllocationFailed {
         attempt: u32,
         error: Error,
+    },
+    /// Colab answered that it has no free machine with `accelerator`, so the request got
+    /// nothing. The same attempt asks again after the retry delay.
+    WaitingForCapacity {
+        attempt: u32,
+        accelerator: Accelerator,
+        /// Requests Colab answered this way so far.
+        refused: u32,
+        /// Since the first of them was sent.
+        #[serde(with = "serde_dur")]
+        waited: Duration,
+        #[serde(with = "serde_dur")]
+        max_wait: Duration,
     },
     Probed {
         attempt: u32,
@@ -247,8 +272,6 @@ fn aborts_immediately(kind: ErrorKind) -> bool {
     matches!(
         kind,
         ErrorKind::NotEntitled
-            // The CLI already retried for about ten minutes.
-            | ErrorKind::AllocationTimeout
             | ErrorKind::AuthRequired
             | ErrorKind::KeyringUnavailable
             | ErrorKind::NotInstalled
@@ -391,7 +414,6 @@ fn run(
     spec.validate()?;
     let max = spec.attempts();
     let name = spec.name.as_str();
-    let nc = CancelToken::new();
     cancel.check()?;
     let existing = ops.sessions(cancel)?;
     if existing.iter().any(|s| s.name.as_deref() == Some(name)) {
@@ -403,7 +425,17 @@ fn run(
     if named + limit.reserved >= limit.max_concurrent.max(1) {
         return Err(Error::new(ErrorKind::SessionLimitReached).with("limit", limit.max_concurrent));
     }
-    let mut before: BTreeSet<String> = existing.into_iter().map(|s| s.endpoint).collect();
+    let endpoints = |list: Vec<ServerSession>| -> BTreeSet<String> {
+        list.into_iter().map(|s| s.endpoint).collect()
+    };
+    let mut before = endpoints(existing);
+    // Whether `before` was listed since the last request.
+    let mut listed = true;
+    // When the first request Colab answered with "no free machine" was sent, and how many
+    // requests it answered so.
+    let mut waiting: Option<(SystemTime, u32)> = None;
+    // That answer to the request before this one, while the attempt asks again.
+    let mut refused_by: Option<Error> = None;
     let wait_to_retry = |attempt: u32| {
         events(ProvisionEvent::Retrying {
             attempt: attempt + 1,
@@ -423,25 +455,77 @@ fn run(
         Ok(())
     };
 
-    for attempt in 1..=max {
+    let mut attempt = 1;
+    loop {
         cancel.check()?;
+        if !listed {
+            let list = ops.sessions(cancel)?;
+            if list.iter().any(|s| s.name.as_deref() == Some(name)) {
+                // Another start took the name meanwhile (this one's own runtime is released
+                // and confirmed gone before it asks again): asking under it would overwrite
+                // that runtime's record and leave it billing without one.
+                return Err(
+                    Error::invalid("name", "a session with this name already exists")
+                        .with("value", name),
+                );
+            }
+            before = endpoints(list);
+        }
+        listed = false;
+        if let (Some(answer), Some((since, _))) = (refused_by.take(), waiting)
+            && clock.now().duration_since(since).unwrap_or_default() >= spec.max_wait
+        {
+            // The listing took the wait past its end.
+            events(ProvisionEvent::AllocationFailed {
+                attempt,
+                error: answer.clone(),
+            });
+            return Err(answer);
+        }
         events(ProvisionEvent::Allocating {
             attempt,
             max_attempts: max,
         });
+        let asked_at = clock.now();
         if let Err(e) = ops.create(name, spec.accelerator, spec.high_mem, cancel) {
             if e.kind == ErrorKind::Cancelled {
                 events(ProvisionEvent::Reconciling { attempt });
                 cleanup_killed_create(ops, name, &before, clock, events)?;
                 return Err(e);
             }
+            if e.kind == ErrorKind::AcceleratorUnavailable {
+                // Colab answered, so the request got nothing: no assignment ever turned up
+                // after such an answer (2026-11-16 to 2026-12-05, neither the CLI's look by
+                // notebook nor a later listing). A runtime that showed up meanwhile was
+                // opened elsewhere.
+                let (since, refused) = waiting.get_or_insert((asked_at, 0));
+                *refused += 1;
+                let waited = clock.now().duration_since(*since).unwrap_or_default();
+                if waited.saturating_add(spec.retry_delay) >= spec.max_wait {
+                    events(ProvisionEvent::AllocationFailed {
+                        attempt,
+                        error: e.clone(),
+                    });
+                    return Err(e);
+                }
+                events(ProvisionEvent::WaitingForCapacity {
+                    attempt,
+                    accelerator: spec.accelerator,
+                    refused: *refused,
+                    waited,
+                    max_wait: spec.max_wait,
+                });
+                clock.sleep(spec.retry_delay, cancel)?;
+                refused_by = Some(e);
+                continue;
+            }
             events(ProvisionEvent::AllocationFailed {
                 attempt,
                 error: e.clone(),
             });
             if matches!(e.kind, ErrorKind::Timeout | ErrorKind::AllocationTimeout) {
-                // Killed at the CLI call's own time limit, or the CLI gave up on its last
-                // request without an answer: either may still get a VM after the first look.
+                // Killed at the CLI call's own time limit, or the CLI gave up on a request
+                // Colab never answered: either may still get a VM after the first look.
                 cleanup_killed_create(ops, name, &before, clock, events)?;
             } else {
                 cleanup_failed_create(ops, name, &before, events)?;
@@ -453,6 +537,7 @@ fn run(
                 return Err(Error::cancelled());
             }
             wait_to_retry(attempt)?;
+            attempt += 1;
             continue;
         }
         events(ProvisionEvent::Allocated { attempt });
@@ -476,6 +561,7 @@ fn run(
                     return Err(e);
                 }
                 wait_to_retry(attempt)?;
+                attempt += 1;
                 continue;
             }
             // Unknown hardware: acceptable only without a VRAM requirement.
@@ -512,12 +598,8 @@ fn run(
                             hardware.vram_mib.map(|v| v.to_string()).unwrap_or_default(),
                         ));
                 }
-                // Assignments listed now belong to us or pre-existed; only new
-                // `[?]` entries after the next failed `new` count as orphans.
-                if let Ok(list) = ops.sessions(&nc) {
-                    before = list.into_iter().map(|s| s.endpoint).collect();
-                }
                 wait_to_retry(attempt)?;
+                attempt += 1;
                 continue;
             }
         }
@@ -555,13 +637,13 @@ fn run(
             started_at,
         });
     }
-    unreachable!("the loop returns on its last attempt")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clock::ManualClock;
+    use crate::defaults::Defaults;
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
@@ -584,6 +666,13 @@ mod tests {
         vram: RefCell<Option<u32>>,
         /// The next N watchdog starts fail.
         watchdog_failures: RefCell<u32>,
+        /// The user cancels as Colab answers that no machine is free.
+        cancel_on_refusal: Option<CancelToken>,
+        /// The Nth `sessions` call (1-based) is the first to list another start's runtime
+        /// under the name being started.
+        taken_on_listing: Option<usize>,
+        /// Every `sessions` call moves this clock on by this much.
+        slow_listing: Option<(ManualClock, Duration)>,
     }
 
     fn sess(name: Option<&str>, ep: &str) -> ServerSession {
@@ -609,6 +698,12 @@ mod tests {
                 .count();
             if self.orphan_on_listing == Some(listings) {
                 self.live.borrow_mut().push(sess(None, "late-orphan"));
+            }
+            if self.taken_on_listing == Some(listings) {
+                self.live.borrow_mut().push(sess(Some("llm"), "theirs"));
+            }
+            if let Some((clock, takes)) = &self.slow_listing {
+                clock.advance(*takes);
             }
             Ok(self.live.borrow().clone())
         }
@@ -638,6 +733,11 @@ mod tests {
                 Err(kind) => {
                     if self.orphan_on_fail {
                         self.live.borrow_mut().push(sess(None, "orphan-1"));
+                    }
+                    if kind == ErrorKind::AcceleratorUnavailable
+                        && let Some(c) = &self.cancel_on_refusal
+                    {
+                        c.cancel();
                     }
                     Err(Error::new(kind))
                 }
@@ -843,25 +943,225 @@ mod tests {
         assert!(matches!(ev.last(), Some(ProvisionEvent::Failed { .. })));
     }
 
+    fn creates(f: &Fake) -> usize {
+        f.log.borrow().iter().filter(|l| *l == "create").count()
+    }
+
     #[test]
-    fn not_entitled_and_unanswered_requests_abort_without_retry() {
-        for kind in [ErrorKind::NotEntitled, ErrorKind::AllocationTimeout] {
-            let f = Fake {
-                creates: RefCell::new(VecDeque::from([Err(kind)])),
-                ..Default::default()
-            };
-            let (r, _, _) = run_fake(
-                &f,
-                &spec(None, 3, OnExhausted::StopAndFail),
-                &CancelToken::new(),
-            );
-            assert!(r.unwrap_err().is(kind));
-            assert_eq!(
-                f.log.borrow().iter().filter(|l| *l == "create").count(),
-                1,
-                "{kind:?}"
-            );
+    fn not_entitled_aborts_without_retry() {
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([Err(ErrorKind::NotEntitled)])),
+            ..Default::default()
+        };
+        let (r, _, _) = run_fake(
+            &f,
+            &spec(None, 3, OnExhausted::StopAndFail),
+            &CancelToken::new(),
+        );
+        assert!(r.unwrap_err().is(ErrorKind::NotEntitled));
+        assert_eq!(creates(&f), 1);
+    }
+
+    #[test]
+    fn an_unanswered_request_is_another_attempt() {
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::AllocationTimeout),
+                Ok(15_360),
+            ])),
+            ..Default::default()
+        };
+        let (r, ev, _) = run_fake(
+            &f,
+            &spec(None, 3, OnExhausted::StopAndFail),
+            &CancelToken::new(),
+        );
+        assert_eq!(r.unwrap().attempts, 2);
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            ProvisionEvent::AllocationFailed { attempt: 1, error } if error.is(ErrorKind::AllocationTimeout)
+        )));
+    }
+
+    fn waiting_spec(max_wait: Duration) -> ProvisionSpec {
+        ProvisionSpec {
+            max_wait,
+            ..spec(None, 1, OnExhausted::StopAndFail)
         }
+    }
+
+    fn unavailable(n: usize) -> VecDeque<std::result::Result<u32, ErrorKind>> {
+        std::iter::repeat_n(Err(ErrorKind::AcceleratorUnavailable), n).collect()
+    }
+
+    #[test]
+    fn no_free_machine_is_waited_for_without_spending_attempts() {
+        let mut answers = unavailable(2);
+        answers.push_back(Ok(15_360));
+        let f = Fake {
+            creates: RefCell::new(answers),
+            ..Default::default()
+        };
+        let (r, ev, clock) = run_fake(
+            &f,
+            &waiting_spec(Duration::from_secs(30 * 60)),
+            &CancelToken::new(),
+        );
+        assert_eq!(r.unwrap().attempts, 1, "the one attempt got a machine");
+        let delay = Defaults::default().retry_delay;
+        let waits: Vec<(u32, Duration)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                ProvisionEvent::WaitingForCapacity {
+                    attempt: 1,
+                    accelerator: Accelerator::A100,
+                    refused,
+                    waited,
+                    ..
+                } => Some((*refused, *waited)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(waits, [(1, Duration::ZERO), (2, delay)]);
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, ProvisionEvent::AllocationFailed { .. }))
+        );
+        assert_eq!(clock.now(), ManualClock::fixed().now() + delay * 2);
+        let log = f.log.borrow();
+        assert!(
+            !log.iter()
+                .any(|l| l.starts_with("reap") || l.starts_with("stop"))
+        );
+        assert_eq!(
+            log.iter().filter(|l| *l == "sessions").count(),
+            3,
+            "the account is listed before each request"
+        );
+    }
+
+    #[test]
+    fn waiting_ends_before_it_would_pass_max_wait() {
+        let delay = Defaults::default().retry_delay;
+        // Requests go out at 0, 1 and 2 delays; the next would go out as the wait ends.
+        let f = Fake {
+            creates: RefCell::new(unavailable(10)),
+            ..Default::default()
+        };
+        let (r, ev, _) = run_fake(&f, &waiting_spec(delay * 3), &CancelToken::new());
+        assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
+        assert_eq!(creates(&f), 3);
+        assert!(matches!(
+            ev.as_slice(),
+            [
+                ..,
+                ProvisionEvent::AllocationFailed { attempt: 1, .. },
+                ProvisionEvent::Failed { .. }
+            ]
+        ));
+
+        // Without a wait the first such answer ends it.
+        let f = Fake {
+            creates: RefCell::new(unavailable(10)),
+            ..Default::default()
+        };
+        let (r, _, _) = run_fake(&f, &waiting_spec(Duration::ZERO), &CancelToken::new());
+        assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
+        assert_eq!(creates(&f), 1);
+    }
+
+    #[test]
+    fn a_runtime_opened_elsewhere_while_waiting_is_left_alone() {
+        // The listing before the second request is the first to show a runtime opened in the
+        // browser meanwhile; that request then goes unanswered.
+        let mut answers = unavailable(1);
+        answers.push_back(Err(ErrorKind::AllocationTimeout));
+        let f = Fake {
+            creates: RefCell::new(answers),
+            orphan_on_listing: Some(2),
+            ..Default::default()
+        };
+        let (r, _, _) = run_fake(
+            &f,
+            &waiting_spec(Duration::from_secs(30 * 60)),
+            &CancelToken::new(),
+        );
+        assert!(r.unwrap_err().is(ErrorKind::AllocationTimeout));
+        assert!(!f.log.borrow().iter().any(|l| l.starts_with("reap")));
+        assert!(f.live.borrow().iter().any(|s| s.endpoint == "late-orphan"));
+    }
+
+    #[test]
+    fn a_name_another_start_took_while_waiting_ends_the_start() {
+        // The listing before the second request is the first to show it.
+        let f = Fake {
+            creates: RefCell::new(unavailable(3)),
+            taken_on_listing: Some(2),
+            ..Default::default()
+        };
+        let (r, _, _) = run_fake(
+            &f,
+            &waiting_spec(Duration::from_secs(30 * 60)),
+            &CancelToken::new(),
+        );
+        assert!(r.unwrap_err().is(ErrorKind::InvalidInput));
+        assert_eq!(creates(&f), 1, "nothing was asked for under the taken name");
+        assert!(
+            !f.log
+                .borrow()
+                .iter()
+                .any(|l| l.starts_with("stop") || l.starts_with("reap"))
+        );
+        assert!(f.live.borrow().iter().any(|s| s.endpoint == "theirs"));
+    }
+
+    #[test]
+    fn no_request_goes_out_once_the_wait_is_over() {
+        // Listings take longer than the wait has left after the retry delay.
+        let delay = Defaults::default().retry_delay;
+        let clock = ManualClock::fixed();
+        let f = Fake {
+            creates: RefCell::new(unavailable(3)),
+            slow_listing: Some((clock.clone(), delay + delay / 4)),
+            ..Default::default()
+        };
+        let events = RefCell::new(Vec::new());
+        let r = provision(
+            &f,
+            &waiting_spec(delay * 2),
+            SessionLimit::default(),
+            &clock,
+            &CancelToken::new(),
+            &|e| events.borrow_mut().push(e),
+        );
+        assert!(r.unwrap_err().is(ErrorKind::AcceleratorUnavailable));
+        assert_eq!(creates(&f), 1);
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [
+                ..,
+                ProvisionEvent::AllocationFailed { attempt: 1, .. },
+                ProvisionEvent::Failed { .. }
+            ]
+        ));
+    }
+
+    #[test]
+    fn cancelling_while_waiting_leaves_nothing() {
+        let cancel = CancelToken::new();
+        let f = Fake {
+            creates: RefCell::new(unavailable(1)),
+            cancel_on_refusal: Some(cancel.clone()),
+            ..Default::default()
+        };
+        let (r, ev, _) = run_fake(&f, &waiting_spec(Duration::from_secs(30 * 60)), &cancel);
+        assert!(r.unwrap_err().is(ErrorKind::Cancelled));
+        assert!(f.live.borrow().is_empty());
+        assert_eq!(creates(&f), 1);
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, ProvisionEvent::Failed { .. }))
+        );
     }
 
     #[test]

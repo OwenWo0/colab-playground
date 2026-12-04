@@ -189,6 +189,10 @@ const FAILURES: &[(&str, Inject)] = &[
     ("no-answer", |f| {
         f.allocation_hangs = vec![Accelerator::A100]
     }),
+    ("no-capacity", |f| {
+        f.unavailable = vec![Accelerator::A100, Accelerator::G4];
+        f.unavailable_requests = 3;
+    }),
     ("ssh-busy", |f| f.ssh_busy_attempts = 1),
     ("plugin-fails", |f| {
         f.plugin_fail_stage = Some("download".into())
@@ -326,7 +330,7 @@ pub fn flavor_from_args<S: AsRef<str>>(
 #[derive(Clone, Debug, PartialEq)]
 pub enum Launch {
     #[cfg(feature = "mock")]
-    Mock(MockFlags),
+    Mock(Box<MockFlags>),
     Real,
 }
 
@@ -342,7 +346,7 @@ impl Launch {
     pub fn into_source(self) -> BackendSource {
         match self {
             #[cfg(feature = "mock")]
-            Launch::Mock(flags) => BackendSource::interactive_mock(flags),
+            Launch::Mock(flags) => BackendSource::interactive_mock(*flags),
             Launch::Real => BackendSource::Real,
         }
     }
@@ -356,7 +360,7 @@ pub fn launch_from_args<S: AsRef<str>>(
     match flavor_from_args(args, env, Build::CURRENT)? {
         Flavor::Real => Ok(Launch::Real),
         #[cfg(feature = "mock")]
-        Flavor::Mock => Ok(Launch::Mock(MockFlags::parse(args)?)),
+        Flavor::Mock => Ok(Launch::Mock(Box::new(MockFlags::parse(args)?))),
         #[cfg(not(feature = "mock"))]
         Flavor::Mock => unreachable!("flavor_from_args refuses demo data in a build without it"),
     }

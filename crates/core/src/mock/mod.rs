@@ -45,7 +45,7 @@ use provisioning::MockOps;
 
 pub use scenario::{
     ALLOCATION_HANG, MockAccount, MockConfig, MockFailures, MockLoginFailure, MockRuntime,
-    MockScenario,
+    MockScenario, UNAVAILABLE_ANSWER,
 };
 
 // A release download runs only the real backend. The workflow marks a download and leaves out
@@ -146,6 +146,8 @@ struct World {
     tunnels: BTreeMap<TunnelId, TunnelInfo>,
     next_tunnel: u64,
     ssh_busy_left: u32,
+    /// "No free machine" answers still to give ([`MockFailures::unavailable`]).
+    unavailable_left: u32,
     plugins: PluginStore,
     secrets: BTreeMap<String, String>,
     a100_attempt: usize,
@@ -216,6 +218,7 @@ impl World {
             self.cli_installed = !new.cli_missing;
         }
         self.ssh_busy_left = new.ssh_busy_attempts;
+        self.unavailable_left = new.unavailable_requests;
         if new.a100_vram_sequence != old.a100_vram_sequence {
             self.a100_attempt = 0;
         }
@@ -513,6 +516,7 @@ impl MockBackend {
             tunnels: BTreeMap::new(),
             next_tunnel: 0,
             ssh_busy_left: cfg.failures.ssh_busy_attempts,
+            unavailable_left: cfg.failures.unavailable_requests,
             plugins: PluginStore::load(None, None).expect("bundled plugins are valid"),
             secrets: BTreeMap::new(),
             a100_attempt: 0,

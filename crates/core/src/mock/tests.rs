@@ -469,6 +469,50 @@ fn provision_retries_to_80_gb_and_respects_the_session_cap() {
 }
 
 #[test]
+fn provisioning_waits_while_no_machine_is_free() {
+    let (m, clock) = mock(MockScenario::single());
+    m.set_failures(MockFailures {
+        unavailable: vec![Accelerator::G4],
+        unavailable_requests: 2,
+        ..Default::default()
+    });
+    let spec = ProvisionSpec {
+        accelerator: Accelerator::G4,
+        ..m.defaults().provision_spec(m.new_session_name(Some("g4")))
+    };
+    let start = clock.now();
+    let (tx, rx) = mpsc::channel();
+    let out = m.provision(spec.clone(), tx, &nc()).unwrap();
+    assert_eq!(out.attempts, 1);
+    let refused: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            ProvisionEvent::WaitingForCapacity { refused, .. } => Some(refused),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refused, [1, 2]);
+    assert!(clock.now() >= start + UNAVAILABLE_ANSWER * 2 + spec.retry_delay * 2);
+
+    // Without a wait the first answer ends it, and nothing is left running.
+    m.set_failures(MockFailures {
+        unavailable: vec![Accelerator::G4],
+        unavailable_requests: u32::MAX,
+        ..Default::default()
+    });
+    let spec = ProvisionSpec {
+        max_wait: Duration::ZERO,
+        name: m.new_session_name(Some("g4")),
+        ..spec
+    };
+    let (tx, _rx) = mpsc::channel();
+    let err = m.provision(spec, tx, &nc()).unwrap_err();
+    assert!(err.is(ErrorKind::AcceleratorUnavailable));
+    assert_eq!(err.param("accelerator"), Some("G4"));
+    assert_eq!(m.runtimes(&nc()).unwrap().runtimes.len(), 1);
+}
+
+#[test]
 fn guard_warns_then_stops_as_usage_burns() {
     let (m, clock) = mock(MockScenario::single());
     let mut d = m.defaults();

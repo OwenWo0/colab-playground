@@ -1249,4 +1249,23 @@ pub(super) const MESSAGES: Messages = &[
         "你的 Google 云端硬盘已连接到这个运行时，直到它停止。它上面的任何代码都能读取、修改和删除你云端硬盘中的所有内容。",
     ),
     (ERR_DRIVE_NOT_CONNECTED, "无法连接 Google 云端硬盘。"),
+    (
+        ERR_ACCELERATOR_UNAVAILABLE,
+        "Colab 现在没有空闲的这种硬件。",
+    ),
+    (
+        PROV_WAITING,
+        "Colab 没有空闲的 {accelerator}，正在等待：已等 {waited}（最多 {max}），已申请 {count} 次…",
+    ),
+    (
+        PROV_WAITED,
+        "Colab 没有空闲的 {accelerator}，等了 {waited}，申请了 {count} 次",
+    ),
+    (PROV_WAITING_HEADLINE, "正在等待空闲的 {accelerator}"),
+    (DEF_MAX_WAIT, "等待空闲硬件的最长时间"),
+    (
+        DEF_MAX_WAIT_HINT,
+        "Colab 没有空闲的所选硬件时，隔一个“两次尝试之间的等待时间”再申请，最多等这么久。等待不计费；设为 0 则不等。",
+    ),
+    (PROV_MAX_WAIT_HINT, "等待不计费；设为 0 则不等。"),
 ];

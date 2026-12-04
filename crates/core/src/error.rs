@@ -24,8 +24,10 @@ pub enum ErrorKind {
     /// Colab refused the allocation (HTTP 412): too many sessions or a
     /// temporary capacity limit. Retrying later may help.
     CapacityRefused,
-    /// Colab never answered the request for a runtime: `colab new` gave up
-    /// after its own retries (each waits about two minutes for a reply).
+    /// Colab has no free machine with the accelerator (HTTP 503 about 30 s after
+    /// the request). Param: `accelerator`.
+    AcceleratorUnavailable,
+    /// Colab never answered the request for a runtime (about two minutes).
     AllocationTimeout,
     /// A runtime already has its single allowed `colab ssh` connection (HTTP 429).
     SshBusy,
@@ -147,9 +149,10 @@ impl ErrorKind {
             K::LoginInvalidCode | K::LoginCancelled | K::AddInProgress | K::DriveNotConnected => {
                 NextStep::TryAgain
             }
-            K::NotEntitled | K::ProvisionExhausted | K::AllocationTimeout => {
-                NextStep::ChooseOtherAccelerator
-            }
+            K::NotEntitled
+            | K::ProvisionExhausted
+            | K::AllocationTimeout
+            | K::AcceleratorUnavailable => NextStep::ChooseOtherAccelerator,
             K::CapacityRefused
             | K::ConnectionLost
             | K::ExecTimeout
@@ -444,6 +447,10 @@ mod tests {
         }
         assert_eq!(ErrorKind::ExtensionNotDue.as_str(), "extension_not_due");
         assert_eq!(ErrorKind::HasAutoStop.as_str(), "has_auto_stop");
+        assert_eq!(
+            ErrorKind::AcceleratorUnavailable.as_str(),
+            "accelerator_unavailable"
+        );
         assert_eq!(ErrorKind::from_str_lossy("nope"), ErrorKind::Other);
         assert_eq!(
             ErrorKind::ActiveAccountNotAdopted.as_str(),

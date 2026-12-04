@@ -1471,4 +1471,26 @@ pub(super) const MESSAGES: Messages = &[
         ERR_DRIVE_NOT_CONNECTED,
         "Google Drive couldn't be connected.",
     ),
+    (
+        ERR_ACCELERATOR_UNAVAILABLE,
+        "Colab has none of this hardware free right now.",
+    ),
+    (
+        PROV_WAITING,
+        "Colab has no free {accelerator}; waiting for one ({waited} so far, up to {max}; requests: {count})…",
+    ),
+    (
+        PROV_WAITED,
+        "Colab had no free {accelerator}; waited {waited} (requests: {count})",
+    ),
+    (PROV_WAITING_HEADLINE, "Waiting for a free {accelerator}"),
+    (DEF_MAX_WAIT, "Wait for free hardware"),
+    (
+        DEF_MAX_WAIT_HINT,
+        "When Colab has none of the chosen hardware free, ask again after each \"Wait between attempts\", for up to this long. Waiting costs nothing; 0 means don't wait.",
+    ),
+    (
+        PROV_MAX_WAIT_HINT,
+        "Waiting costs nothing; 0 means don't wait.",
+    ),
 ];
