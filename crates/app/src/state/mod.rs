@@ -54,7 +54,7 @@ pub use feedback::{
 };
 pub use ops::{Op, key_of};
 pub use plugins::{HF_TOKEN, InstallPrompt, RemovePrompt, failed_op, is_git_source};
-pub use provision::{LimitReached, NewSession, ProvisionPhase, ProvisionProgress};
+pub use provision::{LimitReached, NewSession, ProvisionPhase, ProvisionProgress, Start};
 pub use quit::{Billing, QuitPrompt};
 pub use runs::{
     DriveProgress, HF_RESULTS, HfLookup, PluginRun, PluginView, RUN_LOG_LINES_KEPT, RunForm,
@@ -163,7 +163,13 @@ pub struct AppState {
     _poller: Option<Task<()>>,
     overlay: Option<Overlay>,
     sessions: sessions::SessionsState,
+    /// The New session form.
     new_session: Option<NewSession>,
+    /// Starts under way, and starts that ended in a way the user has not seen.
+    starts: Vec<Start>,
+    /// The start the New session dialog shows instead of the form.
+    shown_start: Option<u64>,
+    next_start: u64,
     plugins: plugins::PluginsState,
     plugin_view: PluginView,
     run_form: Option<RunForm>,
@@ -315,6 +321,9 @@ impl AppState {
                 overlay: None,
                 sessions: sessions::SessionsState::default(),
                 new_session: None,
+                starts: Vec::new(),
+                shown_start: None,
+                next_start: 0,
                 plugins: plugins::PluginsState::default(),
                 plugin_view: PluginView::default(),
                 run_form: None,
@@ -447,7 +456,7 @@ impl AppState {
     /// Why switching or adding an account must wait (a provision or plugin run is tied to
     /// the active account), if it must.
     pub fn account_change_block(&self) -> Option<&'static str> {
-        (self.ops.is_running(Op::Provision) || self.ops.is_running(Op::PluginRun))
+        (self.is_provisioning() || self.ops.is_running(Op::PluginRun))
             .then_some(keys::ACCOUNT_CHANGE_BLOCKED)
     }
 

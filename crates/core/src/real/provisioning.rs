@@ -1,6 +1,7 @@
 //! The steps of the provisioning loop ([`ProvisionOps`]) through the Colab CLI and the helper.
 
 use crate::accounts::AccountId;
+use crate::allocations::AllocationGate;
 use crate::cli::{Cli, StopOutcome};
 use crate::clock::CancelToken;
 use crate::error::{Error, ErrorKind, Result};
@@ -87,5 +88,8 @@ impl ProvisionOps for RealOps<'_> {
             );
         }
         Ok(Some(reply.info))
+    }
+    fn gate(&self) -> &AllocationGate {
+        &self.inner.allocations
     }
 }

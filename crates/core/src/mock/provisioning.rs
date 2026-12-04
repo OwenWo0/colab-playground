@@ -1,6 +1,7 @@
 //! The steps of the provisioning loop ([`ProvisionOps`]) on the simulated world.
 
 use crate::accounts::AccountId;
+use crate::allocations::AllocationGate;
 use crate::cli::StopOutcome;
 use crate::clock::CancelToken;
 use crate::error::{Error, ErrorKind, Result};
@@ -170,5 +171,9 @@ impl ProvisionOps for MockOps<'_> {
             cancelled: false,
             armed: true,
         }))
+    }
+
+    fn gate(&self) -> &AllocationGate {
+        &self.m.allocations
     }
 }

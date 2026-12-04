@@ -109,7 +109,7 @@ impl Defaults {
     pub fn session_limit(&self) -> SessionLimit {
         SessionLimit {
             max_concurrent: self.max_concurrent_sessions,
-            reserved: 0,
+            starting: Vec::new(),
         }
     }
 

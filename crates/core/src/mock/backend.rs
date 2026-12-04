@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::accounts::{Account, AccountId, AccountsView};
+use crate::allocations::starting_limit;
 use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
@@ -350,10 +351,9 @@ impl Backend for MockBackend {
         let account = self.active()?;
         let limit = {
             let mut w = self.w();
-            let mut l = w.defaults.session_limit();
-            l.reserved = w.reserved;
-            w.reserved += 1;
-            l
+            let limit = starting_limit(&w.starting, w.defaults.session_limit(), &spec.name)?;
+            w.starting.push(spec.name.clone());
+            limit
         };
         let ops = MockOps {
             m: self,
@@ -364,7 +364,7 @@ impl Backend for MockBackend {
             let _ = events.send(e);
         });
         let mut w = self.w();
-        w.reserved = w.reserved.saturating_sub(1);
+        w.starting.retain(|name| name != &spec.name);
         let outcome = r?;
         let endpoint = w
             .runtime(&account, &outcome.name)

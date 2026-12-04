@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use crate::accounts::{Account, AccountId, AccountStore, AccountsView, Helper, RemoteAssignment};
+use crate::allocations::AllocationGate;
 use crate::backend::*;
 use crate::cli::{Cli, StopOutcome};
 use crate::clock::{CancelToken, Clock};
@@ -93,7 +94,9 @@ struct State {
     defaults: Defaults,
     active: Option<AccountId>,
     active_known: bool,
-    reserved: u32,
+    /// Names of the starts under way, which hold a place under the session limit and a name the
+    /// CLI records only once it has the runtime.
+    starting: Vec<String>,
     toolchain: Option<Toolchain>,
     host_dir: Option<HostPath>,
 }
@@ -101,6 +104,7 @@ struct State {
 struct Inner {
     cfg: RealConfig,
     slot: Arc<SlotLock>,
+    allocations: AllocationGate,
     state: Mutex<State>,
     tunnels: TunnelManager,
     login_active: AtomicBool,
@@ -151,7 +155,7 @@ impl RealBackend {
             defaults: cfg.defaults.clone(),
             active: None,
             active_known: false,
-            reserved: 0,
+            starting: Vec::new(),
             toolchain: cfg.toolchain.clone(),
             host_dir: cfg.host_dir.clone(),
         };
@@ -160,6 +164,7 @@ impl RealBackend {
                 keepalive: HostKeepalive::new(cfg.host.clone()),
                 cfg,
                 slot: Arc::new(SlotLock::default()),
+                allocations: AllocationGate::default(),
                 state: Mutex::new(state),
                 tunnels: TunnelManager::new(),
                 login_active: AtomicBool::new(false),

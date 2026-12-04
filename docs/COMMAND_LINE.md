@@ -68,7 +68,6 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
 | `not_ready` | What the command needs is still loading (the accounts, the runtime list), or could not be loaded; the message says which. |
 | `no_active_account` | No account is active: none is signed in, the CLI is not set up, or it is signed in to an account the app has not saved. `switch-account` makes a saved account the active one. |
 | `account_changing` | An account is being added, switched or removed in the window; for `start`, `extend`, `set-auto-stop`, `forward`, `exec` and `switch-account`, also while the switch or sign-in dialog is open there, and for `switch-account` the removal dialog too. |
-| `already_starting` | A runtime is being started already, from the window or the command line. |
 | `form_open` | The New session dialog is open in the window with what was entered there (the form, or a start that failed or was cancelled); it is left alone until it is started or closed there. For `switch-account`, also while the forward dialog or the confirmation to cancel an auto-stop is open: each acts on the active account. |
 | `session_limit_reached` | The active account has as many runtimes as this app starts per account (Settings → Defaults); the message names them. |
 | `no_such_runtime`, `ambiguous_runtime` | `stop`, `extend`, `set-auto-stop`, `forward` or `exec` named no listed runtime, or more than one. |
@@ -149,22 +148,26 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   with the code the change would be refused with. With `--yes` they go through the window's own
   steps: the window shows the progress and a notice that the command line asked, quitting counts
   the runtime like any other, and the same limits apply.
-- **Refused, not queued.** A change that cannot happen now (another start under way, an account
-  being switched, the limit reached, the app closing, that runtime's auto-stop or forward being
-  changed already, an extension that is not due yet, a refresh under way, as much code running as
-  the app follows) is refused with its code, and nothing waits to happen later.
+- **Refused, not queued.** A change that cannot happen now (an account being switched, the limit
+  reached, the app closing, that runtime's auto-stop or forward being changed already, an
+  extension that is not due yet, a refresh under way, as much code running as the app follows) is
+  refused with its code, and nothing waits to happen later.
 - **`start`** starts a runtime on the active account. `--hardware` is `CPU`, `T4`, `L4`, `G4`,
   `A100`, `H100`, `V5E1` or `V6E1` (any case), `--name` a session name; everything else comes from
   Settings → Defaults, as the New session dialog fills it in. No option changes a limit (the
   runtime limit, spending cap, balance floor, idle stop or session limit): those stay with you in
-  the window. Without `--name` a name is made up, and a start after a preview uses the name it
-  showed. The preview holds `account` (`id`, `email`), `name`, `accelerator`, `high_mem`,
+  the window. A start can begin while others are under way, from the window or the command line,
+  each with its own operation, but not under the name of one of them. Without `--name` a name is
+  made up. A start after a preview for the same hardware uses the name that preview showed,
+  unless another runtime or start took it meanwhile: a preview holds no name, so give `--name`
+  when the name matters. The preview holds `account` (`id`, `email`), `name`, `accelerator`,
+  `high_mem`,
   `min_vram_mib`, `attempts`, `estimated_rate_cu_per_hour` (an estimate, `≈` in the window) with
   `rate_source` (`measured`, by the app on this hardware at `rate_measured_at`, or `published` by
   other users), `policy` (when it stops on its own:
   `max_runtime`, `max_spend_cu`, `min_balance_cu`, `idle_timeout`) and `session_limit` (`limit`;
-  `counted`, the runtimes that count; `allows`; both `null` while the runtimes are not listed, and
-  the start is checked again as it begins).
+  `counted`, the runtimes that count and the starts under way; `allows`; both `null` while the
+  runtimes are not listed, and the start is checked again as it begins).
 - **`stop <runtime>`** stops a runtime on any saved account and ends its billing. `<runtime>` is a
   session name, a name in the Colab CLI or an endpoint (`id.name`, the `label` of one started with
   the Colab CLI, or `id.endpoint` in `sessions`); a runtime opened in the browser has no name, so

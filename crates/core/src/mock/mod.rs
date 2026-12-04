@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use crate::accounts::{Account, AccountId, AccountsView};
+use crate::allocations::AllocationGate;
 use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
@@ -152,7 +153,8 @@ struct World {
     secrets: BTreeMap<String, String>,
     a100_attempt: usize,
     defaults: Defaults,
-    reserved: u32,
+    /// Names of the starts under way.
+    starting: Vec<String>,
     next_id: u32,
     failures: MockFailures,
     /// The slot holds this not-yet-saved credential (email).
@@ -288,6 +290,7 @@ impl World {
             .filter_map(|r| r.name.clone())
             .collect();
         taken.extend(self.ledger.names());
+        taken.extend(self.starting.iter().cloned());
         taken
     }
 
@@ -479,6 +482,7 @@ impl World {
 pub struct MockBackend {
     cfg: Arc<MockConfig>,
     world: Arc<Mutex<World>>,
+    allocations: Arc<AllocationGate>,
     /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: Arc<drive::Consents>,
 }
@@ -521,7 +525,7 @@ impl MockBackend {
             secrets: BTreeMap::new(),
             a100_attempt: 0,
             defaults: cfg.defaults.clone(),
-            reserved: 0,
+            starting: Vec::new(),
             next_id: 0,
             failures: cfg.failures.clone(),
             unadopted_email: None,
@@ -603,6 +607,7 @@ impl MockBackend {
         MockBackend {
             cfg: Arc::new(cfg),
             world: Arc::new(Mutex::new(world)),
+            allocations: Arc::default(),
             drive_consents: Arc::default(),
         }
     }

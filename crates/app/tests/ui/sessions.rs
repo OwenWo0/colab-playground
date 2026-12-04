@@ -7,13 +7,16 @@ use std::time::{Duration, SystemTime};
 use colab_playground::{
     i18n::{self, Language},
     route::Route,
-    state::{EndReason, Overlay, ProvisionPhase, ProvisionProgress},
+    state::{AppState, EndReason, Overlay, ProvisionPhase, ProvisionProgress},
     ui::{
         overlays::{
             FORWARD_BODY, FORWARD_SUBMIT, NEW_SESSION_FORM, NEW_SESSION_LIMIT, NEW_SESSION_START,
             RESERVED_NOTE, STOP_CONFIRM,
         },
-        pages::sessions::{NEW_SESSION_SELECTOR, forward_selector, stop_selector},
+        pages::sessions::{
+            NEW_SESSION_SELECTOR, PROVISIONING_SELECTOR, forward_selector, start_cancel_selector,
+            start_dismiss_selector, start_selector, start_show_selector, stop_selector,
+        },
         progress, provision_form,
     },
 };
@@ -288,6 +291,133 @@ fn cancelling_while_a_runtime_exists_leaves_nothing_billing(cx: &mut TestAppCont
     let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
     assert!(left.runtimes.is_empty(), "nothing billed is left: {left:?}");
     assert!(runtime_names(&mut app).is_empty());
+}
+
+/// Changes the state without drawing: in a headless test a frame can run the backend calls in
+/// flight to their end.
+fn without_drawing<R>(
+    app: &mut TestApp<'_>,
+    update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
+) -> R {
+    let state = app.state.clone();
+    app.cx.update(|_, cx| state.update(cx, update))
+}
+
+fn starting(state: &AppState) -> Vec<(String, ProvisionPhase)> {
+    state
+        .starts()
+        .iter()
+        .map(|start| (start.session.spec.name.clone(), start.session.phase.clone()))
+        .collect()
+}
+
+#[gpui::test]
+fn a_second_runtime_starts_while_the_first_is_still_starting(cx: &mut TestAppContext) {
+    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    on_sessions(&mut app);
+    without_drawing(&mut app, |state, cx| {
+        state.open_new_session(cx);
+        state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx);
+        state.start_provision("first".into(), cx);
+        state.close_overlay(cx);
+        state.open_new_session(cx);
+        assert_eq!(
+            state.new_session().map(|session| session.phase.clone()),
+            Some(ProvisionPhase::Editing),
+            "New session opens a fresh form, not the progress of the start under way"
+        );
+        assert!(state.session_limit_reached().is_none(), "Start is offered");
+        state.edit_new_session(|spec| spec.accelerator = Accelerator::T4, cx);
+        // Not under the name of the start under way: the CLI would keep one record of the two.
+        state.start_provision("first".into(), cx);
+        let refused = state.new_session().map(|session| session.phase.clone());
+        assert!(
+            matches!(&refused, Some(ProvisionPhase::Failed(error)) if error.kind == ErrorKind::InvalidInput),
+            "{refused:?}"
+        );
+        assert_eq!(state.starts().len(), 1, "no second start under that name");
+        state.edit_again(cx);
+        state.start_provision("second".into(), cx);
+        state.close_overlay(cx);
+        assert_eq!(
+            starting(state),
+            [
+                ("first".to_owned(), ProvisionPhase::Running),
+                ("second".to_owned(), ProvisionPhase::Running)
+            ]
+        );
+        // Each has its own Cancel: cancelling one leaves the other going.
+        let first = state.starts()[0].id;
+        state.cancel_start(first, cx);
+        assert!(state.is_cancelling_start(first));
+        assert!(!state.is_cancelling_start(state.starts()[1].id));
+    });
+    app.draw_now();
+    for name in ["first", "second"] {
+        assert!(app.shown(&start_selector(name)), "{name} has its own card");
+        assert!(app.shown(&start_cancel_selector(name)));
+    }
+
+    app.settle();
+    assert_eq!(runtime_names(&mut app), ["second"]);
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert_eq!(
+        left.runtimes.len(),
+        1,
+        "nothing billed is left of the first: {left:?}"
+    );
+    assert!(
+        app.read(|state, _| state.starts().is_empty()),
+        "a cancelled start and one that got its runtime leave no card"
+    );
+    assert!(!app.shown(PROVISIONING_SELECTOR));
+}
+
+#[gpui::test]
+fn a_start_that_fails_while_hidden_says_why_until_it_is_seen(cx: &mut TestAppContext) {
+    let options = Options {
+        failures: MockFailures {
+            not_entitled: vec![Accelerator::H100],
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    };
+    let mut app = TestApp::with(cx, options);
+    on_sessions(&mut app);
+    let start_hidden = |app: &mut TestApp<'_>, name: &str| {
+        let name = name.to_owned();
+        app.update(|state, cx| {
+            state.open_new_session(cx);
+            state.edit_new_session(
+                |spec| {
+                    spec.accelerator = Accelerator::H100;
+                    spec.min_vram_mib = None;
+                },
+                cx,
+            );
+            state.start_provision(name, cx);
+            state.close_overlay(cx);
+        });
+        app.settle();
+    };
+    start_hidden(&mut app, "big");
+    assert!(app.shown(&start_selector("big")), "the card stays");
+    app.click(&start_show_selector("big"));
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected the failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::NotEntitled);
+    assert!(app.shown("error-provision"), "the dialog explains it");
+    app.click("overlay-cancel");
+    assert!(
+        app.read(|state, _| state.starts().is_empty()),
+        "seen, so gone"
+    );
+
+    start_hidden(&mut app, "bigger");
+    app.click(&start_dismiss_selector("bigger"));
+    assert!(app.read(|state, _| state.starts().is_empty()));
+    assert!(!app.shown(PROVISIONING_SELECTOR));
 }
 
 fn no_answer_for_a100() -> Options {

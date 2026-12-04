@@ -65,7 +65,7 @@ pub enum QuitState {
 impl AppState {
     pub fn billing(&self) -> Billing {
         let mut billing = Billing {
-            provisioning: self.ops.is_running(Op::Provision),
+            provisioning: self.is_provisioning(),
             running_plugin: self.ops.is_running(Op::PluginRun),
             ..Billing::default()
         };
@@ -214,7 +214,7 @@ impl AppState {
             return;
         }
         self.stop_all_pending = true;
-        self.ops.cancel(Op::Provision);
+        self.cancel_starts();
         self.ops.cancel(Op::PluginRun);
         if let Some(Overlay::Quit(prompt)) = &mut self.overlay {
             prompt.failures.clear();
@@ -233,7 +233,7 @@ impl AppState {
         }
         if self.stop_all_pending
             && !self.ops.is_running(Op::StopAll)
-            && !self.ops.is_running(Op::Provision)
+            && !self.is_provisioning()
             && !self.ops.is_running(Op::PluginRun)
         {
             self.stop_everything(cx);

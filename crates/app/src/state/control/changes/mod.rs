@@ -53,7 +53,7 @@ use crate::{
     i18n::{keys, tr_args},
     state::{
         AccountDialog, AppState, FORWARD_START_PORT, Load, Op, Overlay, ProvisionPhase,
-        SignInStatus, UpdatePhase, key_of, local_url, provision::push_step, runtime_label,
+        SignInStatus, Start, UpdatePhase, key_of, local_url, provision::push_step, runtime_label,
     },
 };
 
@@ -536,6 +536,16 @@ impl AppState {
         }
         spec.validate()
             .map_err(|error| Refusal::new(Code::InvalidRequest, error.to_string()))?;
+        // Refused here, so a preview says what the start would do; core refuses it too.
+        if self.is_being_started(&spec.name) {
+            return Err(Refusal::new(
+                Code::InvalidRequest,
+                format!(
+                    "{} is being started already; wait for it, cancel it, or give another --name",
+                    spec.name
+                ),
+            ));
+        }
         if !args.yes {
             let preview = self.start_preview(&account, email.as_deref(), &spec);
             return Ok(self.reply(Body::Preview(Preview::Start(preview))));
@@ -568,16 +578,6 @@ impl AppState {
     /// The active account and its email, or why a start cannot begin now.
     fn start_refusal(&self) -> Result<(AccountId, Option<String>), Refusal> {
         let active = self.active_account()?;
-        if self.is_provisioning() {
-            let name = self
-                .new_session
-                .as_ref()
-                .map_or("a runtime", |session| session.spec.name.as_str());
-            return Err(Refusal::new(
-                Code::AlreadyStarting,
-                format!("{name} is being started already; wait for it, or cancel it, first"),
-            ));
-        }
         if self.new_session_holds_a_form() {
             return Err(Refusal::new(
                 Code::FormOpen,
@@ -602,13 +602,22 @@ impl AppState {
 
     /// Whether the New session dialog is open with what someone entered: the form, or after a
     /// start that failed or was cancelled, the values to try again with and why it ended. One
-    /// that shows a runtime it started holds nothing more to act on.
+    /// that shows a start under way, or the runtime one started, holds nothing more to act on.
     fn new_session_holds_a_form(&self) -> bool {
         matches!(self.overlay, Some(Overlay::NewSession))
-            && self
-                .new_session
-                .as_ref()
-                .is_some_and(|session| !matches!(session.phase, ProvisionPhase::Ready(_)))
+            && self.new_session().is_some_and(|session| {
+                matches!(
+                    session.phase,
+                    ProvisionPhase::Editing | ProvisionPhase::Failed(_) | ProvisionPhase::Cancelled
+                )
+            })
+    }
+
+    /// The start that operation `id` follows, while it runs or until it is seen.
+    fn start_of(&self, id: &str) -> Option<&Start> {
+        self.starts()
+            .iter()
+            .find(|start| start.operation.as_deref() == Some(id))
     }
 
     /// The active account and its email, or why nothing tied to it can happen now: a start, or
@@ -747,7 +756,7 @@ impl AppState {
     /// A name for a start without one, with the hardware's prefix. A preview remembers it, so
     /// the start that follows gets the name the preview showed.
     fn suggested_name(&mut self, accelerator: Accelerator) -> String {
-        let taken: Vec<String> = self
+        let mut taken: Vec<String> = self
             .sessions
             .runtimes
             .ready()
@@ -758,6 +767,12 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default();
+        // A start under way has its runtime listed under its name only once it has one.
+        taken.extend(
+            self.starts()
+                .iter()
+                .map(|start| start.session.spec.name.clone()),
+        );
         if let Some(name) = self.operations.suggested.get(&accelerator)
             && !taken.contains(name)
         {
@@ -784,14 +799,8 @@ impl AppState {
             ),
         };
         let limit = self.defaults().max_concurrent_sessions.max(1);
-        // Counted as the dialog counts: named runtimes on the active account.
-        let counted: Option<Vec<String>> = self.sessions.runtimes.ready().map(|view| {
-            view.runtimes
-                .iter()
-                .filter(|runtime| runtime.on_active_account)
-                .filter_map(|runtime| runtime.id.name.clone())
-                .collect()
-        });
+        // Counted as the dialog counts.
+        let counted = self.counted_toward_limit();
         StartPreview {
             account: AccountAnswer { id: account, email },
             name: &spec.name,
@@ -1564,8 +1573,6 @@ impl AppState {
                 ),
             ));
         }
-        // While its record runs, the provision running is the one it follows: only one runs at
-        // a time, and its end ends the record.
         let name = match &operation.kind {
             Kind::Exec(_) => return self.control_cancel_exec(args, cx),
             Kind::Start { name, .. } => name,
@@ -1602,7 +1609,10 @@ impl AppState {
         }
         let name = name.clone();
         log::info!("control: cancelling operation {}", args.id);
-        self.ops.cancel(Op::Provision);
+        // While its record runs, its start does: the start's end ends the record.
+        if let Some(start) = self.start_of(&args.id).map(|start| start.id) {
+            self.ops.cancel(Op::Provision(start));
+        }
         self.toast_from_command_line(keys::CTL_CANCELLING_TOAST, &[("name", &name)], cx);
         cx.notify();
         self.operation_reply(&args.id)
@@ -1839,7 +1849,9 @@ impl AppState {
             id: &operation.id,
             cancelling: running
                 && match &operation.kind {
-                    Kind::Start { .. } => self.is_cancelling_provision(),
+                    Kind::Start { .. } => self
+                        .start_of(&operation.id)
+                        .is_some_and(|start| self.is_cancelling_start(start.id)),
                     Kind::Exec(exec) => exec.cancelling(),
                     _ => false,
                 },

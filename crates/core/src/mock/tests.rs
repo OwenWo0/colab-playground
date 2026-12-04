@@ -668,6 +668,47 @@ fn a_plugin_run_reports_its_provisioning_while_it_happens() {
 }
 
 #[test]
+fn a_name_that_is_being_started_is_not_started_twice() {
+    let (cfg, clock) = MockConfig::headless(MockScenario::single());
+    let held = Duration::from_secs(77);
+    let (waiting, at_the_wait) = mpsc::channel();
+    let (go, let_go) = mpsc::channel();
+    let m = MockBackend::new(MockConfig {
+        clock: Arc::new(HeldRetry {
+            inner: clock,
+            held,
+            waiting: Mutex::new(waiting),
+            go: Mutex::new(let_go),
+        }),
+        ..cfg
+    });
+    let defaults = Defaults::default();
+    let slow = ProvisionSpec {
+        min_vram_mib: Some(70_000),
+        retry_delay: held,
+        ..ProvisionSpec::new("train", Accelerator::A100, &defaults)
+    };
+    let (events, _) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| m.provision(slow, events, &nc()));
+        at_the_wait
+            .recv_timeout(TOLD_WITHIN)
+            .expect("the first GPU is too small, so the start waits to ask again");
+        let (events, _) = mpsc::channel();
+        let again = ProvisionSpec::new("train", Accelerator::T4, &defaults);
+        let second = m.provision(again, events, &nc());
+        go.send(()).unwrap();
+        let error = second.expect_err("refused while the first one runs");
+        assert!(error.is(ErrorKind::InvalidInput), "{error:?}");
+        assert_eq!(first.join().unwrap().unwrap().name, "train");
+    });
+    assert!(
+        m.w().starting.is_empty(),
+        "no start is left marked as under way"
+    );
+}
+
+#[test]
 fn a_run_of_another_plugin_reports_none_of_the_llama_cpp_outputs() {
     let (m, _) = mock(MockScenario::single());
     let dir = tempfile::tempdir().unwrap();

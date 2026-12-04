@@ -688,6 +688,7 @@ pub(super) const MESSAGES: Messages = &[
     (SESSIONS_COUNT_ONE, "런타임 1개"),
     (SESSIONS_COUNT_MANY, "런타임 {count}개"),
     (SESSIONS_STARTING, "{name} 시작 중"),
+    (SESSIONS_START_FAILED, "{name} 시작 실패"),
     (RUNTIME_HARDWARE, "하드웨어"),
     (RUNTIME_UPTIME, "실행 시간"),
     (RUNTIME_RATE, "소비 속도"),
@@ -821,7 +822,6 @@ pub(super) const MESSAGES: Messages = &[
         "취소하면 이 작업으로 만든 런타임을 모두 중지하므로 과금되는 런타임이 남지 않습니다.",
     ),
     (NEW_READY, "{name} 런타임이 준비되었습니다."),
-    (NEW_FAILED, "런타임을 시작하지 못했습니다"),
     (
         NEW_CANCELLED,
         "취소했습니다. 실행 중으로 남은 것은 없습니다.",

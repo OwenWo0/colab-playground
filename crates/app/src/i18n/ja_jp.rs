@@ -772,6 +772,7 @@ pub(super) const MESSAGES: Messages = &[
     (SESSIONS_COUNT_ONE, "ランタイム 1 件"),
     (SESSIONS_COUNT_MANY, "ランタイム {count} 件"),
     (SESSIONS_STARTING, "{name} を開始しています"),
+    (SESSIONS_START_FAILED, "{name} を開始できませんでした"),
     (RUNTIME_HARDWARE, "ハードウェア"),
     (RUNTIME_UPTIME, "実行時間"),
     (RUNTIME_RATE, "消費ペース"),
@@ -896,7 +897,6 @@ pub(super) const MESSAGES: Messages = &[
         "キャンセルすると、ここで作成したランタイムはすべて停止されるため、課金が残ることはありません。",
     ),
     (NEW_READY, "{name} の準備ができました。"),
-    (NEW_FAILED, "ランタイムを開始できませんでした"),
     (
         NEW_CANCELLED,
         "キャンセルしました。実行中のものは残っていません。",

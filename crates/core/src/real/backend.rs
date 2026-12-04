@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::accounts::{Account, AccountId, AccountsView, RemoteAssignment};
+use crate::allocations::starting_limit;
 use crate::backend::*;
 use crate::cli::Cli;
 use crate::clock::CancelToken;
@@ -434,7 +435,8 @@ impl Backend for RealBackend {
 
     fn new_session_name(&self, prefix: Option<&str>) -> String {
         let st = self.inner.st();
-        let taken = st.ledger.names();
+        let mut taken = st.ledger.names();
+        taken.extend(st.starting.iter().cloned());
         let p = prefix
             .map(str::to_owned)
             .unwrap_or_else(|| accelerator_prefix(st.defaults.accelerator));
@@ -451,19 +453,17 @@ impl Backend for RealBackend {
         let layout = self.inner.layout(cancel)?;
         let limit = {
             let mut st = self.inner.st();
-            let mut l = st.defaults.session_limit();
-            l.reserved = st.reserved;
-            st.reserved += 1;
-            l
+            let limit = starting_limit(&st.starting, st.defaults.session_limit(), &spec.name)?;
+            st.starting.push(spec.name.clone());
+            limit
         };
-        struct Release<'a>(&'a Inner);
+        struct Release<'a>(&'a Inner, &'a str);
         impl Drop for Release<'_> {
             fn drop(&mut self) {
-                let mut st = self.0.st();
-                st.reserved = st.reserved.saturating_sub(1);
+                self.0.st().starting.retain(|name| name != self.1);
             }
         }
-        let _release = Release(&self.inner);
+        let _release = Release(&self.inner, &spec.name);
         let ops = self
             .inner
             .ops(&cli, &account, &state, layout.host_scratch());
@@ -706,7 +706,8 @@ impl Backend for RealBackend {
             .into_iter()
             .find(|p| p.manifest.id == plugin)
             .ok_or_else(|| Error::new(ErrorKind::PluginNotFound).with("plugin", plugin))?;
-        let taken = st.ledger.names();
+        let mut taken = st.ledger.names();
+        taken.extend(st.starting.iter().cloned());
         Ok(run_template(&info, &st.defaults, &taken))
     }
 
