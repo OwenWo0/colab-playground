@@ -102,11 +102,16 @@ impl Accelerator {
         matches!(self, Accelerator::TpuV5e1 | Accelerator::TpuV6e1)
     }
 
-    /// False for accelerators with a single machine shape (`--high-mem` is ignored).
+    /// False for accelerators with a single machine shape: Colab ignores `--high-mem` for L4 and
+    /// the TPUs, and fails a G4 or H100 request that has it.
     pub fn supports_high_mem(self) -> bool {
         !matches!(
             self,
-            Accelerator::L4 | Accelerator::TpuV5e1 | Accelerator::TpuV6e1
+            Accelerator::L4
+                | Accelerator::G4
+                | Accelerator::H100
+                | Accelerator::TpuV5e1
+                | Accelerator::TpuV6e1
         )
     }
 }
@@ -601,6 +606,10 @@ mod tests {
         assert_eq!(Accelerator::TpuV6e1.new_flags(), vec!["--tpu", "v6e1"]);
         assert!(Accelerator::None.new_flags().is_empty());
         assert!(!Accelerator::L4.supports_high_mem());
+        assert!(!Accelerator::G4.supports_high_mem());
+        assert!(!Accelerator::H100.supports_high_mem());
+        assert!(Accelerator::A100.supports_high_mem());
+        assert!(Accelerator::T4.supports_high_mem());
         assert_eq!(
             serde_json::to_string(&Accelerator::TpuV5e1).unwrap(),
             "\"V5E1\""

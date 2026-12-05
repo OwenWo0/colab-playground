@@ -65,8 +65,7 @@ impl Usage {
 /// From the table measured at
 /// <https://mcp-tool-shop-org.github.io/rnd/handbook/colab-golden-path/>; the
 /// TPUs from <https://note.com/okakutech/n/nfb368939d8d4>, the high-RAM T4 and
-/// the H100 from <https://www.gkbrk.com/google-colab>. The G4 and the H100
-/// were published for one machine shape, which stands for both.
+/// the H100 from <https://www.gkbrk.com/google-colab>.
 pub fn published_rate(accelerator: Accelerator, high_mem: bool) -> f64 {
     let high_mem = high_mem && accelerator.supports_high_mem();
     match (accelerator, high_mem) {

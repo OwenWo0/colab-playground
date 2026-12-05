@@ -107,7 +107,8 @@ impl ProvisionOps for MockOps<'_> {
             endpoint,
             name: Some(name.to_owned()),
             accelerator,
-            high_mem,
+            // The real backend asks for high memory only where Colab has that shape.
+            high_mem: high_mem && accelerator.supports_high_mem(),
             vram_mib: vram,
             region,
             watchdog_alive: false,

@@ -19,6 +19,9 @@ when changing either.
 - Colab picks the concrete machine. An **A100 is randomly 40 GB or 80 GB** and
   cannot be requested; `--high-mem` only changes system RAM. Hence the
   provisioning loop: allocate, probe `nvidia-smi`, keep or stop and retry.
+- L4, G4, H100 and the TPUs come in one machine shape. Colab ignores
+  `--high-mem` for L4 and the TPUs, but a G4 or H100 request that has it
+  fails (seen 2026-12-05).
 - `colab new` rejects accelerators the account is not entitled to with
   **HTTP 400** ("Backend rejected accelerator"): retrying cannot help. **HTTP
   412** ("Allocation refused") means too many sessions or a temporary capacity
