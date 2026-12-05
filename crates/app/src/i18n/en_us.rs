@@ -1493,4 +1493,17 @@ pub(super) const MESSAGES: Messages = &[
         PROV_MAX_WAIT_HINT,
         "Waiting costs nothing; 0 means don't wait.",
     ),
+    (PROV_RATE_CARD, "{card}: {rate}"),
+    (PROV_RATE_UNKNOWN, "not known yet"),
+    (PROV_RATE_CARD_MEASURED, "{card}: measured {age}."),
+    (
+        PROV_RATE_CARD_PUBLISHED,
+        "{card}: a figure other users published.",
+    ),
+    (PROV_RATE_CARD_UNKNOWN, "{card}: no published figure."),
+    (
+        PROV_RATE_UNTIL_MEASURED,
+        "The app shows its own measurement once it has one.",
+    ),
+    (FMT_SENTENCES, "{first} {second}"),
 ];

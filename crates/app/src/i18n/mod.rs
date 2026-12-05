@@ -784,6 +784,13 @@ catalog_keys! {
     DEF_MAX_WAIT => "app.b16.def_max_wait",
     DEF_MAX_WAIT_HINT => "app.b16.def_max_wait_hint",
     PROV_MAX_WAIT_HINT => "app.b16.prov_max_wait_hint",
+    PROV_RATE_CARD => "app.b17.prov_rate_card",
+    PROV_RATE_UNKNOWN => "app.b17.prov_rate_unknown",
+    PROV_RATE_CARD_MEASURED => "app.b17.prov_rate_card_measured",
+    PROV_RATE_CARD_PUBLISHED => "app.b17.prov_rate_card_published",
+    PROV_RATE_CARD_UNKNOWN => "app.b17.prov_rate_card_unknown",
+    PROV_RATE_UNTIL_MEASURED => "app.b17.prov_rate_until_measured",
+    FMT_SENTENCES => "app.b17.fmt_sentences",
 }
 
 /// A message table: `(key, message)` pairs; `{name}` marks an argument.

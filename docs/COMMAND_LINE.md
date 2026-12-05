@@ -162,9 +162,13 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   unless another runtime or start took it meanwhile: a preview holds no name, so give `--name`
   when the name matters. The preview holds `account` (`id`, `email`), `name`, `accelerator`,
   `high_mem`,
-  `min_vram_mib`, `attempts`, `estimated_rate_cu_per_hour` (an estimate, `≈` in the window) with
-  `rate_source` (`measured`, by the app on this hardware at `rate_measured_at`, or `published` by
-  other users), `policy` (when it stops on its own:
+  `min_vram_mib`, `attempts`, `estimated_rates` (estimates, `≈` in the window: one for each GPU
+  memory size the runtime can end up with, as Colab picks an A100's 40 or 80 GB, and one for
+  hardware that comes in a single size; each with `vram_gib`, `null` for a single size,
+  `cu_per_hour` and `source`, `measured` by the app on this hardware at `measured_at` or
+  `published` by other users, both `null` while neither is known), `estimated_rate_cu_per_hour`
+  (the highest of them that is known, `null` when none is) with its `rate_source` and
+  `rate_measured_at`, `policy` (when it stops on its own:
   `max_runtime`, `max_spend_cu`, `min_balance_cu`, `idle_timeout`) and `session_limit` (`limit`;
   `counted`, the runtimes that count and the starts under way; `allows`; both `null` while the
   runtimes are not listed, and the start is checked again as it begins).

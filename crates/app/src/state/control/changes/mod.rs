@@ -38,7 +38,7 @@ use colab_playground_core::{
     provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec},
     sessions::Accelerator,
     tunnel::{TunnelId, TunnelInfo, TunnelSpec, TunnelState},
-    usage::published_rate,
+    usage::RateFigure,
 };
 use ely_gpui_component::{feedback::Toast, primitives::Severity};
 use gpui::Context;
@@ -254,23 +254,52 @@ struct StartPreview<'a> {
     high_mem: bool,
     min_vram_mib: Option<u32>,
     attempts: u32,
-    /// An estimate (`≈` in the window).
-    estimated_rate_cu_per_hour: f64,
-    rate_source: RateSource,
+    /// The highest of `estimated_rates` that is known, `null` when none is.
+    estimated_rate_cu_per_hour: Option<f64>,
+    rate_source: Option<RateSource>,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     rate_measured_at: Option<SystemTime>,
+    /// What it is expected to burn on each card it can get (`≈` in the window).
+    estimated_rates: Vec<RateAnswer>,
     /// When it stops on its own.
     policy: &'a GuardPolicy,
     session_limit: LimitAnswer,
 }
 
+/// What a runtime is expected to burn on one card it can get.
 #[derive(Serialize)]
+struct RateAnswer {
+    /// The card's memory where the hardware comes in several sizes.
+    vram_gib: Option<u32>,
+    /// `null` while the app has not measured it and nobody published it.
+    cu_per_hour: Option<f64>,
+    source: Option<RateSource>,
+    #[serde(serialize_with = "serde_secs::option::serialize")]
+    measured_at: Option<SystemTime>,
+}
+
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum RateSource {
     /// What a runtime on this hardware burned when the app last measured one.
     Measured,
     /// What other users published for this hardware.
     Published,
+}
+
+/// A figure as the preview gives it: the rate, where it comes from and when it was measured.
+fn figure_answer(
+    figure: Option<RateFigure>,
+) -> (Option<f64>, Option<RateSource>, Option<SystemTime>) {
+    match figure {
+        Some(RateFigure::Measured(reading)) => (
+            Some(reading.cu_per_hour),
+            Some(RateSource::Measured),
+            Some(reading.at),
+        ),
+        Some(RateFigure::Published(rate)) => (Some(rate), Some(RateSource::Published), None),
+        None => (None, None, None),
+    }
 }
 
 #[derive(Serialize)]
@@ -789,15 +818,25 @@ impl AppState {
         email: Option<&'a str>,
         spec: &'a ProvisionSpec,
     ) -> StartPreview<'a> {
-        // The figure the form shows, marked there as an estimate.
-        let (rate, source, measured_at) = match self.measured_rate(spec) {
-            Some((reading, _)) => (reading.cu_per_hour, RateSource::Measured, Some(reading.at)),
-            None => (
-                published_rate(spec.accelerator, spec.high_mem),
-                RateSource::Published,
-                None,
-            ),
-        };
+        // The figures the form shows, marked there as estimates.
+        let (rates, _) = self.expected_rates(spec);
+        let highest = rates
+            .iter()
+            .filter_map(|rate| rate.figure)
+            .max_by(|a, b| a.cu_per_hour().total_cmp(&b.cu_per_hour()));
+        let (rate, source, measured_at) = figure_answer(highest);
+        let estimated_rates = rates
+            .iter()
+            .map(|rate| {
+                let (cu_per_hour, source, measured_at) = figure_answer(rate.figure);
+                RateAnswer {
+                    vram_gib: rate.vram_gib,
+                    cu_per_hour,
+                    source,
+                    measured_at,
+                }
+            })
+            .collect();
         let limit = self.defaults().max_concurrent_sessions.max(1);
         // Counted as the dialog counts.
         let counted = self.counted_toward_limit();
@@ -811,6 +850,7 @@ impl AppState {
             estimated_rate_cu_per_hour: rate,
             rate_source: source,
             rate_measured_at: measured_at,
+            estimated_rates,
             policy: &spec.guard,
             session_limit: LimitAnswer {
                 limit,

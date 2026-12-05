@@ -1268,4 +1268,11 @@ pub(super) const MESSAGES: Messages = &[
         "Colab 没有空闲的所选硬件时，隔一个“两次尝试之间的等待时间”再申请，最多等这么久。等待不计费；设为 0 则不等。",
     ),
     (PROV_MAX_WAIT_HINT, "等待不计费；设为 0 则不等。"),
+    (PROV_RATE_CARD, "{card}：{rate}"),
+    (PROV_RATE_UNKNOWN, "尚无数值"),
+    (PROV_RATE_CARD_MEASURED, "{card}：{age}测得。"),
+    (PROV_RATE_CARD_PUBLISHED, "{card}：其他用户公布的数值。"),
+    (PROV_RATE_CARD_UNKNOWN, "{card}：没有公布的数值。"),
+    (PROV_RATE_UNTIL_MEASURED, "本应用测得后会改用测得值。"),
+    (FMT_SENTENCES, "{first}{second}"),
 ];

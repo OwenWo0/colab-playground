@@ -1508,7 +1508,7 @@ fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
             .update(|_, cx| format::approx(cx, &format::cu_rate(cx, rate)));
         assert!(app.shown(&rate_selector(&text)), "{text}");
     };
-    let published = published_rate(Accelerator::T4, false);
+    let published = published_rate(Accelerator::T4, false, None).unwrap();
     assert_ne!(published, mock_rate(Accelerator::T4));
 
     // Nothing ran yet: the figure is the one other users published.
@@ -1524,8 +1524,74 @@ fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
     open_new_session(&mut app);
     pick(&mut app, Accelerator::T4, false);
     shows(&mut app, mock_rate(Accelerator::T4));
-    pick(&mut app, Accelerator::A100, true);
-    shows(&mut app, published_rate(Accelerator::A100, true));
+    pick(&mut app, Accelerator::L4, false);
+    shows(
+        &mut app,
+        published_rate(Accelerator::L4, false, None).unwrap(),
+    );
+}
+
+#[gpui::test]
+fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
+    use colab_playground::{
+        format,
+        i18n::{keys, tr, tr_args},
+        ui::provision_form::rate_selector,
+    };
+    use colab_playground_core::{mock::mock_rate, usage::published_rate};
+    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let pick = |app: &mut TestApp<'_>, high_mem, min_vram_mib| {
+        app.update(|state, cx| {
+            state.edit_new_session(
+                |spec| {
+                    spec.accelerator = Accelerator::A100;
+                    spec.high_mem = high_mem;
+                    spec.min_vram_mib = min_vram_mib;
+                },
+                cx,
+            )
+        });
+    };
+    // Whether the row has the line of the card of `gib` GB at `rate` (`None`: not known).
+    let card = |app: &mut TestApp<'_>, gib: u32, rate: Option<f64>| {
+        let line = app.cx.update(|_, cx| {
+            let rate = match rate {
+                Some(rate) => format::approx(cx, &format::cu_rate(cx, rate)),
+                None => tr(cx, keys::PROV_RATE_UNKNOWN),
+            };
+            let size = format::vram(cx, gib * 1024);
+            tr_args(
+                cx,
+                keys::PROV_RATE_CARD,
+                &[("card", &size), ("rate", &rate)],
+            )
+        });
+        app.shown(&rate_selector(&line))
+    };
+    let published = |high_mem, gib| published_rate(Accelerator::A100, high_mem, Some(gib));
+
+    // Colab picks the card, and other users published one card for each machine shape.
+    open_new_session(&mut app);
+    pick(&mut app, false, None);
+    assert!(card(&mut app, 40, published(false, 40)));
+    assert!(card(&mut app, 80, None));
+    pick(&mut app, true, None);
+    assert!(card(&mut app, 40, None));
+    assert!(card(&mut app, 80, published(true, 80)));
+    // A minimum that only the 80 GB card meets leaves that card.
+    pick(&mut app, false, Some(70_000));
+    assert!(card(&mut app, 80, None));
+    assert!(!card(&mut app, 40, published(false, 40)));
+
+    // The mock's first A100 has 40 GB: what it burns alone stands for that card only.
+    pick(&mut app, false, None);
+    app.click(NEW_SESSION_START);
+    assert!(matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))));
+    app.update(|state, cx| state.close_overlay(cx));
+    open_new_session(&mut app);
+    pick(&mut app, false, None);
+    assert!(card(&mut app, 40, Some(mock_rate(Accelerator::A100))));
+    assert!(card(&mut app, 80, None));
 }
 
 #[gpui::test]

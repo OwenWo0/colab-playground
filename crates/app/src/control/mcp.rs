@@ -930,7 +930,8 @@ leaves out.",
         description: "Starts a Colab runtime on the active account. It bills compute units until \
 it stops. The app's Defaults fill in everything not given here, including the auto-stop, \
 spending cap and other limits, which no argument changes. Without yes: true it starts nothing \
-and answers with a preview: the hardware, the estimated rate and when it would stop on its own. \
+and answers with a preview: the hardware, the estimated rate of each card it can get and when it \
+would stop on its own. \
 With yes: true it answers at once with an operation; follow it with get_operation.",
         effect: Effect::Adds,
         params: &[

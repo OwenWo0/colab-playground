@@ -1499,4 +1499,14 @@ pub(super) const MESSAGES: Messages = &[
         PROV_MAX_WAIT_HINT,
         "기다리는 동안에는 과금되지 않습니다. 0이면 기다리지 않습니다.",
     ),
+    (PROV_RATE_CARD, "{card}: {rate}"),
+    (PROV_RATE_UNKNOWN, "아직 알 수 없음"),
+    (PROV_RATE_CARD_MEASURED, "{card}: {age} 측정."),
+    (PROV_RATE_CARD_PUBLISHED, "{card}: 다른 사용자가 공개한 값."),
+    (PROV_RATE_CARD_UNKNOWN, "{card}: 공개된 값 없음."),
+    (
+        PROV_RATE_UNTIL_MEASURED,
+        "앱이 측정하면 측정값으로 바뀝니다.",
+    ),
+    (FMT_SENTENCES, "{first} {second}"),
 ];

@@ -1610,4 +1610,17 @@ pub(super) const MESSAGES: Messages = &[
         PROV_MAX_WAIT_HINT,
         "待っている間は課金されません。0 にすると待ちません。",
     ),
+    (PROV_RATE_CARD, "{card}：{rate}"),
+    (PROV_RATE_UNKNOWN, "まだ不明"),
+    (PROV_RATE_CARD_MEASURED, "{card}：{age}に測定。"),
+    (
+        PROV_RATE_CARD_PUBLISHED,
+        "{card}：ほかのユーザーが公開した値。",
+    ),
+    (PROV_RATE_CARD_UNKNOWN, "{card}：公開された値はありません。"),
+    (
+        PROV_RATE_UNTIL_MEASURED,
+        "アプリが測定すると、その値に切り替わります。",
+    ),
+    (FMT_SENTENCES, "{first}{second}"),
 ];

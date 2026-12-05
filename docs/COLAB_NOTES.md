@@ -11,6 +11,13 @@ when changing either.
 - A runtime bills for as long as it **exists**, whether or not anything runs on
   it. Closing a tunnel or the app does not stop billing; only stopping the
   session (or the VM-side watchdog releasing it) does.
+- The rate follows the machine Colab assigns, not only what was asked for: an
+  A100's 40 GB card bills less than its 80 GB card, and the high-RAM shape
+  bills differently from the standard one (reported 2026-12-05). Colab
+  reports only the account's total rate.
+- Colab publishes no rate table and changes rates without notice: the A100
+  and G4 rose sharply around the start of December 2026
+  (github.com/googlecolab/colabtools/issues/6379).
 - Rough timings for a 29 GB model on an A100: allocation ~1 min, download
   ~2 min, load + warm-up ~2 min.
 

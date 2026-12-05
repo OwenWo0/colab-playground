@@ -176,8 +176,8 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
   a run connecting Google Drive asks for, so the run asks again).
 - Both accept `--flag value` or `--flag=value` and apply only when the mock is selected (add
   `--mock` to a release build of your own). A simulated A100 has 40 GB first and 80 GB on the next
-  attempt: set a minimum GPU memory of 70 GB to watch the retry. Git plugin installs are not
-  simulated.
+  attempt, and the 80 GB one burns more: set a minimum GPU memory of 70 GB to watch the retry. Git
+  plugin installs are not simulated.
 
 Demo mode still reads and writes the normal settings file; set `COLAB_PLAYGROUND_CONFIG_DIR` to
 another folder to keep experiments apart. A demo copy and a real one running side by side on that

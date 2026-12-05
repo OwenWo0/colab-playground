@@ -39,7 +39,9 @@ use crate::cli::StopOutcome;
 use crate::clock::{CancelToken, Clock, serde_dur};
 use crate::error::{Error, ErrorKind, Result};
 use crate::guard::GuardPolicy;
-use crate::sessions::{Accelerator, ServerSession, WatchdogInfo, validate_session_name};
+use crate::sessions::{
+    Accelerator, MIB_PER_GIB, ServerSession, WatchdogInfo, validate_session_name,
+};
 
 /// Hard cap on attempts (a safety limit, not a user default).
 pub const MAX_ATTEMPTS_CAP: u32 = 8;
@@ -134,6 +136,23 @@ impl ProvisionSpec {
 
     fn min_vram(&self) -> Option<u32> {
         self.min_vram_mib.filter(|m| *m > 0)
+    }
+
+    /// The GPU memory sizes (GiB) a runtime started with this spec can end up with: those that
+    /// meet the minimum, or all of them when the last attempt keeps a smaller one, or when none
+    /// meets it (each attempt runs on what it got until it is given back).
+    pub fn possible_vram_gib(&self) -> Vec<u32> {
+        let sizes = self.accelerator.vram_choices_gib();
+        let meet: Vec<u32> = sizes
+            .iter()
+            .copied()
+            .filter(|gib| self.min_vram().is_none_or(|min| gib * MIB_PER_GIB >= min))
+            .collect();
+        if meet.is_empty() || self.on_exhausted == OnExhausted::KeepLast {
+            sizes.to_vec()
+        } else {
+            meet
+        }
     }
 }
 

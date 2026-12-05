@@ -614,6 +614,11 @@ fn a_preview_says_what_would_happen_and_changes_nothing(cx: &mut TestAppContext)
             .is_some_and(|rate| rate > 0.0)
     );
     assert_eq!(preview["rate_source"], "published");
+    assert_eq!(preview["estimated_rates"][0]["vram_gib"], Value::Null);
+    assert_eq!(
+        preview["estimated_rates"][0]["cu_per_hour"],
+        preview["estimated_rate_cu_per_hour"]
+    );
     assert_eq!(preview["policy"]["max_runtime"], 7200, "{preview}");
     assert_eq!(preview["attempts"], 3);
     assert_eq!(preview["session_limit"]["limit"], 2);
@@ -628,6 +633,18 @@ fn a_preview_says_what_would_happen_and_changes_nothing(cx: &mut TestAppContext)
         data(ask(&mut app, start(Some(Accelerator::None), None, false)))["preview"]["min_vram_mib"],
         Value::Null
     );
+    // Colab picks an A100's card: a figure for each, and the single one is the highest known.
+    let a100 = data(ask(&mut app, start(Some(Accelerator::A100), None, false)));
+    let a100 = &a100["preview"];
+    assert_eq!(
+        a100["estimated_rates"],
+        serde_json::json!([
+            { "vram_gib": 40, "cu_per_hour": 9.59, "source": "published", "measured_at": null },
+            { "vram_gib": 80, "cu_per_hour": null, "source": null, "measured_at": null },
+        ]),
+        "{a100}"
+    );
+    assert_eq!(a100["estimated_rate_cu_per_hour"], 9.59);
     assert!(!app.read(|state, _| state.is_provisioning()));
     assert!(app.read(|state, _| state.new_session().is_none() && state.overlay().is_none()));
     app.settle();

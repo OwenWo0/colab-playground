@@ -56,7 +56,11 @@ const _: () = assert!(
     "a release download is built without demo data: pass --no-default-features"
 );
 
-/// Simulated hourly rate of an accelerator (CU/h).
+/// Simulated hourly rate of an 80 GB A100 (CU/h): Colab bills it above a 40 GB one.
+pub const MOCK_A100_80_GB_RATE: f64 = 14.13;
+
+/// Simulated hourly rate of an accelerator (CU/h); an 80 GB A100 burns
+/// [`MOCK_A100_80_GB_RATE`].
 pub fn mock_rate(a: Accelerator) -> f64 {
     match a {
         Accelerator::None => 0.08,
@@ -123,6 +127,17 @@ struct MRuntime {
 }
 
 impl MRuntime {
+    fn rate(&self) -> f64 {
+        let card = self
+            .vram_mib
+            .and_then(|v| self.accelerator.vram_choice_gib(v));
+        if self.accelerator == Accelerator::A100 && card == Some(80) {
+            MOCK_A100_80_GB_RATE
+        } else {
+            mock_rate(self.accelerator)
+        }
+    }
+
     fn is(&self, account: &AccountId, name: &str) -> bool {
         &self.account == account && self.name.as_deref() == Some(name)
     }
@@ -339,7 +354,7 @@ impl World {
                     .runtimes
                     .iter()
                     .filter(|r| r.account == a.id)
-                    .map(|r| mock_rate(r.accelerator))
+                    .map(MRuntime::rate)
                     .sum();
                 a.balance = (a.balance - rate * hours).max(0.0);
             }
@@ -352,7 +367,7 @@ impl World {
         let rts: Vec<&MRuntime> = self.runtimes.iter().filter(|r| &r.account == id).collect();
         Some(Usage {
             balance_cu: a.balance,
-            rate_cu_per_hour: rts.iter().map(|r| mock_rate(r.accelerator)).sum(),
+            rate_cu_per_hour: rts.iter().map(|r| r.rate()).sum(),
             assignments: rts.len() as u32,
         })
     }
