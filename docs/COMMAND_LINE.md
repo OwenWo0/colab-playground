@@ -226,9 +226,11 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   (`unnamed_runtime`). The code runs as a program of its own on the runtime, not in the notebook's
   kernel, so it can run for hours: as root, in `/content`, with its standard output and standard
   error together in one file on the runtime. It keeps running until it ends, is cancelled or its
-  runtime stops, also when `ctl` is stopped or the app quits. Code that runs can change anything on
-  its runtime, even end what stops the runtime on time with the app closed; the stops that the app
-  makes itself while it runs still hold. It can read anything there too, and its output comes back
+  runtime stops, also when `ctl` is stopped or the app quits; but once the app no longer follows
+  it, Colab may end a runtime that nothing is connected to, with the code
+  ([COLAB_NOTES.md](COLAB_NOTES.md#when-colab-ends-a-runtime)). Code that runs can change anything
+  on its runtime, even end what stops the runtime on time with the app closed; the stops that the
+  app makes itself while it runs still hold. It can read anything there too, and its output comes back
   as it wrote it, with nothing masked: a token it prints is in the answer. The idle stop does not
   count code that runs as activity, only a busy GPU: a runtime whose code leaves the GPU unused for
   longer than the idle stop is stopped with the code. The code, and the output the app reads, also
@@ -267,7 +269,9 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   running and billing until their auto-stop, or, where there is none, until they are stopped. An
   auto-stop whose `auto_stop_on_runtime_at` is `null` holds only while the app runs, whichever
   account is active. Code that `exec` runs there keeps running too, but the app stops following
-  it: its operation ends `failed` with `account_not_active`. Signing in and removing an account
+  it: its operation ends `failed` with `account_not_active`. Colab may end any of those runtimes
+  that nothing is connected to, with the work on it
+  ([COLAB_NOTES.md](COLAB_NOTES.md#when-colab-ends-a-runtime)). Signing in and removing an account
   stay in the window.
 - **Operations.** Every change answers `--yes` at once with `{"operation": {…}}`, as
   `ctl operation <id>` shows it: each waits on Colab or on a forward's connection, which takes

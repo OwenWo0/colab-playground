@@ -184,11 +184,14 @@ servers should) keep running after `ready`. `failed` ends the run with your
 `message`. If the process exits without writing `ready` or `failed`, the run
 is reported as failed.
 
-A run outlives the app: closing the app during a run, or after it, leaves the
-script running. When the app starts again it follows the latest such run on
-the active account the same way, reading `status.json` and `run.log` from the
-start, and offers the endpoints again once the run is `ready`. Keep both files
-in the run directory for as long as the script runs.
+Closing the app during a run, or after it, leaves the script running. Colab
+may end a runtime it sees no use of, though, with the script
+([COLAB_NOTES.md](COLAB_NOTES.md#when-colab-ends-a-runtime)), and the app uses
+the runtime only while it follows a run, until `ready` or `failed`, and while a
+port forward to it is open. When the app starts again it follows the latest
+such run on the active account the same way, reading `status.json` and
+`run.log` from the start, and offers the endpoints again once the run is
+`ready`. Keep both files in the run directory for as long as the script runs.
 
 ## Heartbeat and idle shutdown
 

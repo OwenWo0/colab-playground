@@ -10,7 +10,7 @@ when changing either.
 
 - A runtime bills for as long as it **exists**, whether or not anything runs on
   it. Closing a tunnel or the app does not stop billing; only stopping the
-  session (or the VM-side watchdog releasing it) does.
+  session (or the VM-side watchdog releasing it, or Colab ending it) does.
 - The rate follows the machine Colab assigns, not only what was asked for: an
   A100's 40 GB card bills less than its 80 GB card, and the high-RAM shape
   bills differently from the standard one (reported 2026-12-05). Colab
@@ -20,6 +20,24 @@ when changing either.
   (github.com/googlecolab/colabtools/issues/6379).
 - Rough timings for a 29 GB model on an A100: allocation ~1 min, download
   ~2 min, load + warm-up ~2 min.
+
+## When Colab ends a runtime
+
+- Colab ends a runtime it sees no use of, with everything on it. The CLI sends
+  no keep-alive: by 2026-09-25 Colab's backend no longer heeded the client's
+  ping (`GET /tun/m/<endpoint>/keep-alive/`); it keeps a runtime alive "based
+  on kernel activities and active connections" (google-colab-cli #144, which
+  removed the ping so that others would not copy it). Before that change, CLI
+  sessions whose ping failed were ended within minutes (google-colab-cli #14).
+- A `colab ssh` connection counts. Asked about a job left under ssh and tmux,
+  a Colab contributor answered that Colab mostly looks for live connections to
+  the VM, and that once the SSH connection closes the VM "will likely be shut
+  down soon after" (google-colab-cli #160, 2026-10-01).
+- How long Colab waits is not published. Its FAQ says runtimes "time out if you
+  are idle" and that the limits are not published; for Pro+ it says idle
+  timeouts "only apply if code execution terminates". Whether a process started
+  outside a cell (`start_new_session=True`) counts as code execution is not
+  known, nor whether activity from inside the VM counts.
 
 ## Hardware
 

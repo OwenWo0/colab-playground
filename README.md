@@ -52,8 +52,9 @@ so is running a notebook as a job.
 - **Plugins.** A manifest plus one script that runs only on the Colab runtime, never on your
   computer. Bundled: "Deploy a GGUF model" serves a Hugging Face GGUF model with llama.cpp
   (OpenAI-compatible API plus web chat) and picks the best quantisation that fits the GPU it gets.
-  A deployment left running when the app closes is picked up again when it starts. A plugin can
-  ask for your Google Drive, which you connect for a run if you choose to. Write your own with
+  A deployment left running when the app closes is picked up again when it starts, unless Colab
+  ended its runtime meanwhile (it may end one that nothing is connected to). A plugin can ask for
+  your Google Drive, which you connect for a run if you choose to. Write your own with
   [docs/PLUGINS.md](docs/PLUGINS.md) and get it listed for others in
   [docs/COMMUNITY_PLUGINS.md](docs/COMMUNITY_PLUGINS.md).
 - **Notebooks as jobs.** The bundled "Run a notebook" plugin runs a Jupyter or Colab notebook from

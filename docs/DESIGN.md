@@ -33,7 +33,8 @@ Concretely:
 - State is honest: stale data is marked stale, estimates are marked `≈`, and mock mode carries a
   visible "Demo data" badge.
 - Switching account switches what the app shows and acts on; before switching it lists what is
-  affected (open tunnels close; sessions on the old account keep running under their watchdog).
+  affected (open tunnels close; sessions on the old account keep running under their watchdog,
+  unless Colab ends one that nothing is connected to).
 
 ## Goals and non-goals (v1)
 

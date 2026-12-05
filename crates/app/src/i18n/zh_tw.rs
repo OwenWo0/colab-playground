@@ -799,7 +799,7 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         QUIT_LEAVE_EXPLAINED,
-        "如果保留它們，應用程式關閉後仍會繼續消耗運算單元。設定了自動停止的執行階段會由其上的監控程式停止，不需要本應用程式。",
+        "如果保留它們，應用程式關閉後仍會繼續消耗運算單元。設定了自動停止的執行階段會由其上的監控程式停止，不需要本應用程式。沒有任何連線的執行階段也可能被 Colab 回收，上面執行的內容會隨之結束。",
     ),
     (QUIT_STOPPING, "正在停止所有執行階段…"),
     (QUIT_STOP_FAILED, "無法停止 {name}：{why}"),
@@ -1298,4 +1298,8 @@ pub(super) const MESSAGES: Messages = &[
     (PROV_RATE_CARD_UNKNOWN, "{card}：沒有公布的數值。"),
     (PROV_RATE_UNTIL_MEASURED, "本應用程式測得後會改用測得值。"),
     (FMT_SENTENCES, "{first}{second}"),
+    (
+        SWITCH_COLAB_MAY_END,
+        "其中沒有任何連線的執行階段可能會被 Colab 回收，上面執行的內容會隨之結束。",
+    ),
 ];

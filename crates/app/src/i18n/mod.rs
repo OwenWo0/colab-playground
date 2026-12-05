@@ -791,6 +791,7 @@ catalog_keys! {
     PROV_RATE_CARD_UNKNOWN => "app.b17.prov_rate_card_unknown",
     PROV_RATE_UNTIL_MEASURED => "app.b17.prov_rate_until_measured",
     FMT_SENTENCES => "app.b17.fmt_sentences",
+    SWITCH_COLAB_MAY_END => "app.b18.switch_colab_may_end",
 }
 
 /// A message table: `(key, message)` pairs; `{name}` marks an argument.

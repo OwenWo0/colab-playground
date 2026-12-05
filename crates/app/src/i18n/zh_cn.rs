@@ -779,7 +779,7 @@ pub(super) const MESSAGES: Messages = &[
     (QUIT_UNKNOWN, "部分账号无法检查，可能还有其他运行时在运行。"),
     (
         QUIT_LEAVE_EXPLAINED,
-        "如果保留它们，应用关闭后仍会继续消耗计算单元。设置了自动停止的运行时会由其上的看门程序停止，不需要本应用。",
+        "如果保留它们，应用关闭后仍会继续消耗计算单元。设置了自动停止的运行时会由其上的看门程序停止，不需要本应用。没有任何连接的运行时也可能被 Colab 回收，上面运行的内容会随之结束。",
     ),
     (QUIT_STOPPING, "正在停止所有运行时…"),
     (QUIT_STOP_FAILED, "无法停止 {name}：{why}"),
@@ -1275,4 +1275,8 @@ pub(super) const MESSAGES: Messages = &[
     (PROV_RATE_CARD_UNKNOWN, "{card}：没有公布的数值。"),
     (PROV_RATE_UNTIL_MEASURED, "本应用测得后会改用测得值。"),
     (FMT_SENTENCES, "{first}{second}"),
+    (
+        SWITCH_COLAB_MAY_END,
+        "其中没有任何连接的运行时可能会被 Colab 回收，上面运行的内容会随之结束。",
+    ),
 ];

@@ -938,7 +938,7 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (
         QUIT_LEAVE_EXPLAINED,
-        "If you leave them running, they keep using compute units after the app closes. A runtime with auto-stop is stopped by its watchdog on the runtime itself, without the app.",
+        "If you leave them running, they keep using compute units after the app closes. A runtime with auto-stop is stopped by its watchdog on the runtime itself, without the app. Colab may also end a runtime that nothing is connected to, and whatever runs there ends with it.",
     ),
     (QUIT_STOPPING, "Stopping every runtime…"),
     (QUIT_STOP_FAILED, "Couldn't stop {name}: {why}"),
@@ -1506,4 +1506,8 @@ pub(super) const MESSAGES: Messages = &[
         "The app shows its own measurement once it has one.",
     ),
     (FMT_SENTENCES, "{first} {second}"),
+    (
+        SWITCH_COLAB_MAY_END,
+        "Colab may end any of them that nothing is connected to, and whatever runs there ends with it.",
+    ),
 ];
