@@ -1,4 +1,5 @@
-//! Forward a port dialog.
+//! Forward a port: remote and local port (digits only, so a port never reads "8,000") and an
+//! optional health path. Port 8080 on the runtime is refused with the reason.
 
 use std::rc::Rc;
 

@@ -1,4 +1,6 @@
-//! Asking for a star or feedback.
+//! Asking for a star or feedback (when it comes: `state::feedback`). The two choices sit in
+//! the body, side by side, which leaves their labels room in every language; the row of
+//! actions keeps only the way out.
 
 use ely_gpui_component::{
     primitives::IconName,

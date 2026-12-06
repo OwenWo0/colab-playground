@@ -96,7 +96,10 @@ pub struct DriveProgress {
     pub confirming: bool,
 }
 
-/// Lines of a run's log kept in memory (the whole log is a file on the runtime).
+/// Lines of a run's log the app keeps, the newest ones. The log view builds every line it has
+/// on each frame, and a frame of the run page costs about 0.8 ms plus 4.6 ms per 1,000 lines
+/// (release build, Apple M4 Pro), so this many leave about half of a 60 Hz frame. The whole log
+/// is a file on the runtime.
 pub const RUN_LOG_LINES_KEPT: usize = 2_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -355,6 +358,9 @@ impl AppState {
     }
 
     /// Returns whether the run started so the caller clears secret fields only then.
+    /// Starts the run with the text fields' contents (`texts`: input id → text, secrets
+    /// included). Returns whether it started: the caller clears the secret fields only then,
+    /// so a form that stays open with an error keeps what was typed.
     pub fn start_run(
         &mut self,
         texts: Vec<(String, String)>,
@@ -513,6 +519,8 @@ impl AppState {
         );
     }
 
+    /// `reattached`: the run was started before the app was last closed. Its readiness is not
+    /// counted, as the app cannot tell whether the copy that started it counted it already.
     fn stream_plugin_run(
         &mut self,
         run: PluginRun,

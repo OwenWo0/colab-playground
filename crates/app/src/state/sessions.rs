@@ -32,6 +32,8 @@ pub struct SessionsState {
     /// A listing was asked for while one ran: what that one finds may be older than the change
     /// behind the request, so one more follows it.
     pub(crate) relist: bool,
+    /// How many listings have begun, so that a refresh can tell one begun after its usage came
+    /// back from one begun before.
     pub(crate) listings: u64,
     pub(crate) now: Option<SystemTime>,
     pub(crate) ended: Vec<Ended>,
