@@ -3190,6 +3190,34 @@ fn stopping_code_ends_what_it_started_too() {
 }
 
 #[test]
+fn plugin_run_polls_immediately_then_backs_off_to_run_poll_interval() {
+    use colab_playground_core::clock::Clock;
+
+    let mut f = fixture();
+    let clock = Arc::new(ManualClock::fixed());
+    f.cfg.clock = clock.clone();
+    f.cfg.run_poll_interval = Duration::from_secs(10);
+    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.adopt_alice();
+
+    // 5-stage run (6 polls): waits 0 + 250ms + 500ms + 1s + 2s + 4s = 7.75s (vs 53s fixed).
+    let t0 = clock.now();
+    let out = llama_run(&f, None);
+    assert_eq!(
+        clock.now().duration_since(t0).unwrap(),
+        Duration::from_millis(7_750)
+    );
+
+    // Reattaching to a finished run polls immediately with no initial sleep.
+    let runtime = restart_and_find(&mut f, &out.session);
+    let t1 = clock.now();
+    let (tx, _rx) = channel();
+    let again = f.b.reattach_run(&runtime.id, tx, &nc()).unwrap();
+    assert_eq!(again.status.state, RunState::Ready);
+    assert_eq!(clock.now().duration_since(t1).unwrap(), Duration::ZERO);
+}
+
+#[test]
 fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_order() {
     let f = fixture();
     let tc = f.cfg.toolchain.as_ref().unwrap();

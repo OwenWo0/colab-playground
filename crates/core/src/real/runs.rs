@@ -16,6 +16,45 @@ use crate::vm::{self, RunState, RunStatus};
 
 use super::RealBackend;
 
+/// First wait after the initial immediate poll; doubles on each subsequent poll up to
+/// `RealConfig::run_poll_interval` so quick runs and reattaches finish without sitting
+/// through a fixed delay, while long runs still settle at the steady-state poll interval
+/// (each poll is a `colab exec` cell on the runtime's single kernel and appends to the CLI's
+/// local history and log).
+const INITIAL_POLL_WAIT: Duration = Duration::from_millis(250);
+
+struct PollBackoff {
+    next: Duration,
+    max: Duration,
+}
+
+impl PollBackoff {
+    fn new(max: Duration) -> Self {
+        Self {
+            next: Duration::ZERO,
+            max,
+        }
+    }
+
+    fn next_wait(&mut self, catching_up: bool, transient_retry: bool) -> Duration {
+        if transient_retry {
+            // Keep the full steady-state retry window on transient poll errors so a brief
+            // connection outage during startup does not exhaust retries in a few seconds.
+            return self.max;
+        }
+        if catching_up {
+            return Duration::ZERO;
+        }
+        let wait = self.next.min(self.max);
+        self.next = if self.next.is_zero() {
+            INITIAL_POLL_WAIT.min(self.max)
+        } else {
+            self.next.saturating_mul(2).min(self.max)
+        };
+        wait
+    }
+}
+
 impl RealBackend {
     /// Best effort: removes `secrets` from the CLI's history file for
     /// `session` (the CLI appends every executed cell there, including the
@@ -283,17 +322,10 @@ impl RealBackend {
         let mut offset = 0u64;
         let mut last: Option<RunStatus> = None;
         let mut transient = 0u32;
-        let mut first = true;
+        let mut backoff = PollBackoff::new(self.inner.cfg.run_poll_interval);
         let mut catching_up = 0u32;
         loop {
-            let wait = if catching_up > 0 {
-                Duration::ZERO
-            } else if first {
-                Duration::from_secs(3).min(self.inner.cfg.run_poll_interval)
-            } else {
-                self.inner.cfg.run_poll_interval
-            };
-            first = false;
+            let wait = backoff.next_wait(catching_up > 0, transient > 0);
             if self.inner.cfg.clock.sleep(wait, cancel).is_err() {
                 kill();
                 return Err(Error::cancelled());
@@ -378,4 +410,53 @@ pub(super) fn ends_run(error: &Error) -> bool {
         error.kind,
         ErrorKind::Cancelled | ErrorKind::PluginRunFailed
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poll_backoff_starts_immediate_and_caps_at_interval() {
+        let mut backoff = PollBackoff::new(Duration::from_secs(10));
+        let waits: Vec<Duration> = (0..9).map(|_| backoff.next_wait(false, false)).collect();
+        assert_eq!(
+            waits,
+            vec![
+                Duration::ZERO,
+                Duration::from_millis(250),
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(8),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            ]
+        );
+    }
+
+    #[test]
+    fn poll_backoff_respects_small_and_zero_intervals() {
+        let mut small = PollBackoff::new(Duration::from_millis(100));
+        assert_eq!(small.next_wait(false, false), Duration::ZERO);
+        assert_eq!(small.next_wait(false, false), Duration::from_millis(100));
+        assert_eq!(small.next_wait(false, false), Duration::from_millis(100));
+
+        let mut zero = PollBackoff::new(Duration::ZERO);
+        assert_eq!(zero.next_wait(false, false), Duration::ZERO);
+        assert_eq!(zero.next_wait(false, false), Duration::ZERO);
+    }
+
+    #[test]
+    fn poll_backoff_uses_full_interval_for_transient_retries_and_zero_for_catchup() {
+        let mut backoff = PollBackoff::new(Duration::from_secs(10));
+        assert_eq!(backoff.next_wait(false, false), Duration::ZERO);
+        // Transient retries wait the full poll interval without advancing the backoff step.
+        assert_eq!(backoff.next_wait(false, true), Duration::from_secs(10));
+        assert_eq!(backoff.next_wait(false, true), Duration::from_secs(10));
+        // Log catch-up polls do not wait and do not advance the backoff step.
+        assert_eq!(backoff.next_wait(true, false), Duration::ZERO);
+        assert_eq!(backoff.next_wait(false, false), Duration::from_millis(250));
+    }
 }
