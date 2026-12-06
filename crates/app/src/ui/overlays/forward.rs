@@ -1,5 +1,4 @@
-//! Forward a port: remote and local port (digits only, so a port never reads "8,000") and an
-//! optional health path. Port 8080 on the runtime is refused with the reason.
+//! Forward a port dialog.
 
 use std::rc::Rc;
 
@@ -8,9 +7,7 @@ use ely_gpui_component::{
     buttons::Button,
     feedback::InlineMessage,
     forms::{Input, TextInput},
-    overlays::Dialog,
     primitives::{IconName, Severity},
-    theme::ActiveTheme,
     typography::{Caption, Paragraph},
 };
 use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, div};
@@ -21,13 +18,12 @@ use crate::{
     state::{AppState, ForwardForm},
     ui::{
         Inputs, error_view,
-        parts::{Layer, field},
+        parts::{Layer, col, dialog_action, field, menu_box},
         tagged,
     },
 };
 
 pub const FORWARD_SUBMIT: &str = "forward-submit";
-/// Selector of the note shown for the reserved port.
 pub const RESERVED_NOTE: &str = "forward-reserved";
 pub const FORWARD_BODY: &str = "forward-body";
 
@@ -51,7 +47,6 @@ pub(super) fn render(
     inputs: &Inputs,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let opening = state.is_opening_forward(&form.spec(None));
     let ports = div()
         .flex()
@@ -61,9 +56,7 @@ pub(super) fn render(
             tr(cx, keys::FORWARD_REMOTE),
             tagged(
                 "forward-remote",
-                div()
-                    .w(theme.menu_width())
-                    .child(Input::new(&inputs.forward_remote)),
+                menu_box(Input::new(&inputs.forward_remote), cx),
             ),
             cx,
         ))
@@ -71,15 +64,11 @@ pub(super) fn render(
             tr(cx, keys::FORWARD_LOCAL),
             tagged(
                 "forward-local",
-                div()
-                    .w(theme.menu_width())
-                    .child(Input::new(&inputs.forward_local)),
+                menu_box(Input::new(&inputs.forward_local), cx),
             ),
             cx,
         ));
-    let mut body = div()
-        .flex()
-        .flex_col()
+    let mut body = col()
         .gap_3()
         .child(Paragraph::new(tr_args(
             cx,
@@ -106,10 +95,8 @@ pub(super) fn render(
             ));
         }
         Some(error) => {
-            let retry: error_view::Retry = {
-                let (handle, inputs) = (handle.clone(), inputs.clone());
-                Rc::new(move |_, cx| submit(&handle, &inputs, cx))
-            };
+            let (h, inp) = (handle.clone(), inputs.clone());
+            let retry: error_view::Retry = Rc::new(move |_, cx| submit(&h, &inp, cx));
             body = body.child(error_view::alert(
                 "forward",
                 None,
@@ -123,37 +110,25 @@ pub(super) fn render(
     }
     body = body.child(ports).child(field(
         tr(cx, keys::FORWARD_HEALTH),
-        div()
-            .flex()
-            .flex_col()
+        col()
             .gap_1()
             .child(tagged("forward-health", Input::new(&inputs.health)))
             .child(Caption::new(tr(cx, keys::FORWARD_HEALTH_HINT))),
         cx,
     ));
-    let dialog = Dialog::new(
-        "forward",
-        tr(cx, keys::FORWARD_TITLE),
-        Layer::Overlay.close(handle),
-    )
-    .child(scrolled(FORWARD_BODY, None, body));
-    let (cancel, label) = (tr(cx, keys::ACTION_CANCEL), tr(cx, keys::FORWARD_ACTION));
     let (go, fields) = (handle.clone(), inputs.clone());
-    dialog
-        .action({
-            let handle = handle.clone();
-            move |_| Layer::Overlay.cancel_button(cancel, handle)
-        })
-        .action(move |_| {
-            tagged(
-                FORWARD_SUBMIT,
-                Button::new(FORWARD_SUBMIT, label)
-                    .primary()
-                    .icon(IconName::Link)
-                    .loading(opening)
-                    .disabled(opening)
-                    .on_click(move |_, _, cx| submit(&go, &fields, cx)),
-            )
-        })
+    Layer::Overlay
+        .dialog("forward", tr(cx, keys::FORWARD_TITLE), handle)
+        .child(scrolled(FORWARD_BODY, None, body))
+        .action(Layer::Overlay.cancel_action(tr(cx, keys::ACTION_CANCEL), handle))
+        .action(dialog_action(
+            FORWARD_SUBMIT,
+            Button::new(FORWARD_SUBMIT, tr(cx, keys::FORWARD_ACTION))
+                .primary()
+                .icon(IconName::Link)
+                .loading(opening)
+                .disabled(opening)
+                .on_click(move |_, _, cx| submit(&go, &fields, cx)),
+        ))
         .into_any_element()
 }

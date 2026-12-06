@@ -1,7 +1,4 @@
-//! The account dialogs: add (sign in with a pasted code), switch (with what it affects) and
-//! remove. Drawn by the root view so they open from any page or the sidebar switcher. Every
-//! button carries a selector (`dialog-cancel`, `add-continue`, `add-submit`,
-//! `add-start-again`, `add-open-again`, `switch-confirm`, `remove-confirm`).
+//! Account dialogs: add, switch and remove.
 
 use std::time::SystemTime;
 
@@ -26,14 +23,13 @@ use crate::{
     state::{AccountDialog, AddPhase, AppState, Load, Op},
     ui::{
         Inputs, error_view,
-        parts::{Layer, busy_line, field},
+        parts::{Layer, action_btn, busy_line, col, dialog_action, field, row},
         tagged,
     },
 };
 
 pub const SWITCH_NOTHING_SELECTOR: &str = "switch-nothing";
 pub const SWITCH_UNMANAGED_UNKNOWN_SELECTOR: &str = "switch-unmanaged-unknown";
-/// Selector of the line saying that Colab may end a runtime the switch leaves running.
 pub const SWITCH_COLAB_MAY_END_SELECTOR: &str = "switch-colab-may-end";
 
 pub fn switch_session_selector(name: &str) -> String {
@@ -46,8 +42,7 @@ pub fn render(
     inputs: &Inputs,
     cx: &App,
 ) -> Option<AnyElement> {
-    let dialog = state.dialog()?;
-    Some(match dialog {
+    Some(match state.dialog()? {
         AccountDialog::Add(phase) => add(phase, handle, inputs, cx),
         AccountDialog::Switch {
             email,
@@ -69,51 +64,34 @@ fn add(phase: &AddPhase, handle: &Entity<AppState>, inputs: &Inputs, cx: &App) -
         phase,
         AddPhase::Starting | AddPhase::Code { .. } | AddPhase::Submitting { .. }
     );
-    let dialog = Dialog::new(
-        "add-account",
-        tr(cx, keys::ADD_TITLE),
-        Layer::Dialog.close(handle),
-    )
-    .when(started, Dialog::held);
-    let cancel_label = tr(cx, keys::ACTION_CANCEL);
-    let continue_label = tr(cx, keys::ADD_CONTINUE);
-    let submit_label = tr(cx, keys::ADD_SUBMIT);
-    let again_label = tr(cx, keys::ADD_START_AGAIN);
+    let dialog = Layer::Dialog
+        .dialog("add-account", tr(cx, keys::ADD_TITLE), handle)
+        .when(started, Dialog::held);
+    let cancel = Layer::Dialog.cancel_action(tr(cx, keys::ACTION_CANCEL), handle);
     let dialog = match phase {
-        AddPhase::Intro => {
-            let start = handle.clone();
-            dialog
-                .child(Paragraph::new(tr(cx, keys::ADD_INTRO)))
-                .child(InlineMessage::new(Severity::Info, tr(cx, keys::ADD_IMPACT)))
-                .action({
-                    let handle = handle.clone();
-                    move |_| Layer::Dialog.cancel_button(cancel_label, handle)
-                })
-                .action(move |_| {
-                    tagged(
-                        "add-continue",
-                        Button::new("add-continue", continue_label)
-                            .primary()
-                            .icon(IconName::ExternalLink)
-                            .on_click(move |_, _, cx| {
-                                start.update(cx, |state, cx| state.begin_sign_in(cx))
-                            }),
-                    )
-                })
-        }
+        AddPhase::Intro => dialog
+            .child(Paragraph::new(tr(cx, keys::ADD_INTRO)))
+            .child(InlineMessage::new(Severity::Info, tr(cx, keys::ADD_IMPACT)))
+            .action(cancel)
+            .action(dialog_action(
+                "add-continue",
+                action_btn(
+                    "add-continue",
+                    tr(cx, keys::ADD_CONTINUE),
+                    handle,
+                    AppState::begin_sign_in,
+                )
+                .primary()
+                .icon(IconName::ExternalLink),
+            )),
         AddPhase::Starting => dialog
             .child(busy_line("add-starting", tr(cx, keys::ADD_STARTING)))
-            .action({
-                let handle = handle.clone();
-                move |_| Layer::Dialog.cancel_button(cancel_label, handle)
-            }),
+            .action(cancel),
         AddPhase::Code { url } | AddPhase::Submitting { url } => {
             let submitting = matches!(phase, AddPhase::Submitting { .. });
             let theme = cx.theme();
             let open = url.clone();
-            let link = div()
-                .flex()
-                .items_center()
+            let link = row()
                 .gap_1()
                 .child(
                     div()
@@ -131,44 +109,35 @@ fn add(phase: &AddPhase, handle: &Entity<AppState>, inputs: &Inputs, cx: &App) -
                         .variant(ButtonVariant::Ghost)
                         .on_click(move |_, _, cx| cx.open_url(&open)),
                 ));
-            let field = field(
-                tr(cx, keys::ADD_CODE_LABEL),
-                tagged("add-code-field", Input::new(&inputs.code)),
-                cx,
-            );
             let (submit, code) = (handle.clone(), inputs.code.clone());
-            let mut dialog = dialog
+            dialog
                 .child(Paragraph::new(tr(cx, keys::ADD_OPENED)))
                 .child(link)
-                .child(field);
-            if submitting {
-                dialog = dialog.child(busy_line("add-submitting", tr(cx, keys::ADD_SUBMITTING)));
-            }
-            dialog
-                .action({
-                    let handle = handle.clone();
-                    move |_| Layer::Dialog.cancel_button(cancel_label, handle)
-                })
-                .action(move |_| {
-                    tagged(
-                        "add-submit",
-                        Button::new("add-submit", submit_label)
-                            .primary()
-                            .disabled(submitting)
-                            .on_click(move |_, _, cx| {
-                                let text = code.read(cx).text().trim().to_owned();
-                                if text.is_empty() {
-                                    return;
-                                }
-                                code.update(cx, |input, cx| input.set_text("", cx));
-                                submit.update(cx, |state, cx| state.submit_code(text, cx));
-                            }),
-                    )
-                })
+                .child(field(
+                    tr(cx, keys::ADD_CODE_LABEL),
+                    tagged("add-code-field", Input::new(&inputs.code)),
+                    cx,
+                ))
+                .children(
+                    submitting.then(|| busy_line("add-submitting", tr(cx, keys::ADD_SUBMITTING))),
+                )
+                .action(cancel)
+                .action(dialog_action(
+                    "add-submit",
+                    Button::new("add-submit", tr(cx, keys::ADD_SUBMIT))
+                        .primary()
+                        .disabled(submitting)
+                        .on_click(move |_, _, cx| {
+                            let text = code.read(cx).text().trim().to_owned();
+                            if text.is_empty() {
+                                return;
+                            }
+                            code.update(cx, |input, cx| input.set_text("", cx));
+                            submit.update(cx, |state, cx| state.submit_code(text, cx));
+                        }),
+                ))
         }
         AddPhase::Failed { error } => {
-            let again = handle.clone();
-            let close_label = tr(cx, keys::ACTION_CLOSE);
             let retry = error_view::retry(handle, AppState::begin_sign_in);
             dialog
                 .child(error_view::alert(
@@ -180,20 +149,17 @@ fn add(phase: &AddPhase, handle: &Entity<AppState>, inputs: &Inputs, cx: &App) -
                     cx,
                 ))
                 .child(Caption::new(tr(cx, keys::ADD_ROLLED_BACK)))
-                .action({
-                    let handle = handle.clone();
-                    move |_| Layer::Dialog.cancel_button(close_label, handle)
-                })
-                .action(move |_| {
-                    tagged(
+                .action(Layer::Dialog.cancel_action(tr(cx, keys::ACTION_CLOSE), handle))
+                .action(dialog_action(
+                    "add-start-again",
+                    action_btn(
                         "add-start-again",
-                        Button::new("add-start-again", again_label)
-                            .primary()
-                            .on_click(move |_, _, cx| {
-                                again.update(cx, |state, cx| state.begin_sign_in(cx))
-                            }),
+                        tr(cx, keys::ADD_START_AGAIN),
+                        handle,
+                        AppState::begin_sign_in,
                     )
-                })
+                    .primary(),
+                ))
         }
     };
     dialog.into_any_element()
@@ -209,53 +175,38 @@ fn switch(
 ) -> AnyElement {
     let email = format::email(cx, email);
     let switching = state.is_busy(Op::Switch);
-    let mut dialog = Dialog::new(
-        "switch-account",
-        tr_args(cx, keys::SWITCH_TITLE, &[("email", &email)]),
-        Layer::Dialog.close(handle),
-    );
     let ready = matches!(impact, Load::Ready(_));
-    dialog = match impact {
+    let body = match impact {
         Load::Idle | Load::Loading => {
-            dialog.child(busy_line("switch-loading", tr(cx, keys::SWITCH_LOADING)))
+            busy_line("switch-loading", tr(cx, keys::SWITCH_LOADING)).into_any_element()
         }
-        Load::Failed(error) => dialog.child(error_view::alert(
-            "switch-impact",
-            None,
-            error,
-            None,
-            handle,
-            cx,
-        )),
-        Load::Ready((impact, now)) => dialog.child(impact_list(impact, *now, state, cx)),
+        Load::Failed(error) => error_view::alert("switch-impact", None, error, None, handle, cx),
+        Load::Ready((impact, now)) => impact_list(impact, *now, state, cx),
     };
-    if let Some(error) = error {
-        dialog = dialog.child(error_view::alert("switch", None, error, None, handle, cx));
-    }
-    let confirm = handle.clone();
-    let cancel_label = tr(cx, keys::ACTION_CANCEL);
-    let confirm_label = tr(cx, keys::SWITCH_CONFIRM);
-    dialog
-        .action({
-            let handle = handle.clone();
-            move |_| Layer::Dialog.cancel_button(cancel_label, handle)
-        })
-        .action(move |_| {
-            tagged(
+    Layer::Dialog
+        .dialog(
+            "switch-account",
+            tr_args(cx, keys::SWITCH_TITLE, &[("email", &email)]),
+            handle,
+        )
+        .child(body)
+        .children(error.map(|e| error_view::alert("switch", None, e, None, handle, cx)))
+        .action(Layer::Dialog.cancel_action(tr(cx, keys::ACTION_CANCEL), handle))
+        .action(dialog_action(
+            "switch-confirm",
+            action_btn(
                 "switch-confirm",
-                Button::new("switch-confirm", confirm_label)
-                    .primary()
-                    .loading(switching)
-                    .disabled(!ready || switching)
-                    .on_click(move |_, _, cx| {
-                        confirm.update(cx, |state, cx| state.confirm_switch(cx))
-                    }),
+                tr(cx, keys::SWITCH_CONFIRM),
+                handle,
+                AppState::confirm_switch,
             )
-        })
+            .primary()
+            .loading(switching)
+            .disabled(!ready || switching),
+        ))
         .into_any_element()
 }
 
-/// What switching affects: tunnels that close and runtimes that keep billing.
 fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &App) -> AnyElement {
     let theme = cx.theme();
     // "Nothing is running" needs a list that came back empty: runtimes that could not be
@@ -279,7 +230,7 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
             .text_size(theme.text_size(TextSize::Sm))
             .child(format!("• {text}"))
     };
-    let mut list = div().flex().flex_col().gap_2();
+    let mut list = col().gap_2();
     if !impact.tunnels_closing.is_empty() {
         list = list
             .child(Paragraph::new(tr(cx, keys::SWITCH_TUNNELS)))
@@ -303,9 +254,9 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
                 let deadline = session
                     .watchdog
                     .as_ref()
-                    .and_then(|watchdog| watchdog.deadline)
-                    .and_then(|deadline| deadline.duration_since(now).ok());
-                let row = item(match deadline {
+                    .and_then(|w| w.deadline)
+                    .and_then(|d| d.duration_since(now).ok());
+                let text = match deadline {
                     Some(left) => tr_args(
                         cx,
                         keys::SWITCH_SESSION_DEADLINE,
@@ -320,8 +271,8 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
                         keys::SWITCH_SESSION,
                         &[("name", &session.name), ("hardware", &hardware)],
                     ),
-                });
-                tagged(switch_session_selector(&session.name), row)
+                };
+                tagged(switch_session_selector(&session.name), item(text))
             }));
     }
     // Nothing of the app's stays connected to a runtime the switch leaves running (its forwards
@@ -339,34 +290,34 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
             Paragraph::new(tr(cx, keys::SWITCH_COLAB_MAY_END)),
         )
     });
-    let Some(unmanaged) = &impact.unmanaged_left_running else {
-        return tagged(
-            "switch-impact",
-            list.children(colab_may_end).child(tagged(
+    match &impact.unmanaged_left_running {
+        None => {
+            list = list.children(colab_may_end).child(tagged(
                 SWITCH_UNMANAGED_UNKNOWN_SELECTOR,
                 InlineMessage::new(Severity::Warning, tr(cx, keys::SWITCH_UNMANAGED_UNKNOWN)),
-            )),
-        )
-        .into_any_element();
-    };
-    if !unmanaged.is_empty() {
-        // Runtimes opened in the browser or elsewhere keep billing with no automatic stop.
-        list = list
-            .child(Paragraph::new(tr(cx, keys::SWITCH_UNMANAGED)))
-            .children(unmanaged.iter().map(|runtime| {
-                let label = state
-                    .runtime(runtime)
-                    .map(crate::state::runtime_label)
-                    .or_else(|| runtime.name.clone())
-                    .unwrap_or_else(|| runtime.endpoint.clone());
-                item(tr_args(
-                    cx,
-                    keys::SWITCH_UNMANAGED_ITEM,
-                    &[("name", &label)],
-                ))
-            }));
+            ))
+        }
+        Some(unmanaged) => {
+            if !unmanaged.is_empty() {
+                list = list
+                    .child(Paragraph::new(tr(cx, keys::SWITCH_UNMANAGED)))
+                    .children(unmanaged.iter().map(|runtime| {
+                        let label = state
+                            .runtime(runtime)
+                            .map(crate::state::runtime_label)
+                            .or_else(|| runtime.name.clone())
+                            .unwrap_or_else(|| runtime.endpoint.clone());
+                        item(tr_args(
+                            cx,
+                            keys::SWITCH_UNMANAGED_ITEM,
+                            &[("name", &label)],
+                        ))
+                    }));
+            }
+            list = list.children(colab_may_end);
+        }
     }
-    tagged("switch-impact", list.children(colab_may_end)).into_any_element()
+    tagged("switch-impact", list).into_any_element()
 }
 
 fn remove(
@@ -378,34 +329,26 @@ fn remove(
 ) -> AnyElement {
     let email = format::email(cx, email);
     let removing = state.is_busy(Op::Remove);
-    let mut dialog = Dialog::new(
-        "remove-account",
-        tr_args(cx, keys::REMOVE_TITLE, &[("email", &email)]),
-        Layer::Dialog.close(handle),
-    )
-    .child(Paragraph::new(tr(cx, keys::REMOVE_BODY)));
-    if let Some(error) = error {
-        dialog = dialog.child(error_view::alert("remove", None, error, None, handle, cx));
-    }
-    let confirm = handle.clone();
-    let cancel_label = tr(cx, keys::ACTION_CANCEL);
-    let confirm_label = tr(cx, keys::REMOVE_CONFIRM);
-    dialog
-        .action({
-            let handle = handle.clone();
-            move |_| Layer::Dialog.cancel_button(cancel_label, handle)
-        })
-        .action(move |_| {
-            tagged(
+    Layer::Dialog
+        .dialog(
+            "remove-account",
+            tr_args(cx, keys::REMOVE_TITLE, &[("email", &email)]),
+            handle,
+        )
+        .child(Paragraph::new(tr(cx, keys::REMOVE_BODY)))
+        .children(error.map(|e| error_view::alert("remove", None, e, None, handle, cx)))
+        .action(Layer::Dialog.cancel_action(tr(cx, keys::ACTION_CANCEL), handle))
+        .action(dialog_action(
+            "remove-confirm",
+            action_btn(
                 "remove-confirm",
-                Button::new("remove-confirm", confirm_label)
-                    .variant(ButtonVariant::Danger)
-                    .loading(removing)
-                    .disabled(removing)
-                    .on_click(move |_, _, cx| {
-                        confirm.update(cx, |state, cx| state.confirm_remove(cx))
-                    }),
+                tr(cx, keys::REMOVE_CONFIRM),
+                handle,
+                AppState::confirm_remove,
             )
-        })
+            .variant(ButtonVariant::Danger)
+            .loading(removing)
+            .disabled(removing),
+        ))
         .into_any_element()
 }

@@ -193,42 +193,49 @@ impl AppState {
 
     /// Saves the token typed into the masked field. The caller clears the field.
     pub fn save_hf_token(&mut self, value: String, cx: &mut Context<Self>) {
-        if value.trim().is_empty() {
+        let value = value.trim().to_owned();
+        if value.is_empty() {
             return;
         }
-        self.run_backend(
-            Op::Secret,
+        self.update_hf_token(
+            true,
+            keys::HF_TOKEN_SAVED,
+            move |backend, cancel| backend.set_secret(HF_TOKEN, &value, cancel),
             cx,
-            move |backend, cancel| backend.set_secret(HF_TOKEN, value.trim(), cancel),
-            |state, result, cx| {
-                match result {
-                    Ok(()) => {
-                        state.plugins.hf_token = Load::Ready(true);
-                        state.toast_done(crate::i18n::tr(cx, keys::HF_TOKEN_SAVED), cx);
-                    }
-                    Err(error) => state.toast_error(&error, cx),
-                }
-                cx.notify();
-            },
         );
     }
 
     pub fn delete_hf_token(&mut self, cx: &mut Context<Self>) {
-        self.run_backend(
-            Op::Secret,
-            cx,
+        self.update_hf_token(
+            false,
+            keys::HF_TOKEN_DELETED,
             |backend, cancel| backend.delete_secret(HF_TOKEN, cancel),
-            |state, result, cx| {
-                match result {
-                    Ok(()) => {
-                        state.plugins.hf_token = Load::Ready(false);
-                        state.toast_done(crate::i18n::tr(cx, keys::HF_TOKEN_DELETED), cx);
-                    }
-                    Err(error) => state.toast_error(&error, cx),
-                }
-                cx.notify();
-            },
+            cx,
         );
+    }
+
+    fn update_hf_token(
+        &mut self,
+        stored: bool,
+        done_key: &'static str,
+        work: impl FnOnce(
+            &dyn colab_playground_core::backend::Backend,
+            &colab_playground_core::CancelToken,
+        ) -> colab_playground_core::Result<()>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_backend(Op::Secret, cx, work, move |state, result, cx| {
+            match result {
+                Ok(()) => {
+                    state.plugins.hf_token = Load::Ready(stored);
+                    state.toast_done(crate::i18n::tr(cx, done_key), cx);
+                }
+                Err(error) => state.toast_error(&error, cx),
+            }
+            cx.notify();
+        });
     }
 
     pub fn inspect_plugin(&mut self, source: String, cx: &mut Context<Self>) {

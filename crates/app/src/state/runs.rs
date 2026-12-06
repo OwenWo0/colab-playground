@@ -8,7 +8,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use colab_playground_core::{
-    Error, ErrorKind,
+    CancelToken, Error, ErrorKind, Result,
     accounts::AccountId,
     backend::{Backend, PluginRunEvent, PluginRunOutcome, PluginRunSpec, RunTarget, Runtime},
     drive::DriveStep,
@@ -39,8 +39,6 @@ pub enum PluginView {
     Run,
 }
 
-/// Hugging Face lookups for an `hf-model` input. Each lookup carries a generation; a result
-/// for an older one is dropped, so results always match the latest query.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HfLookup {
     pub(crate) generation: u64,
@@ -49,33 +47,21 @@ pub struct HfLookup {
     pub files: Load<GgufListing>,
 }
 
-/// Why the session picked as the run form's target was unpicked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetLost {
-    /// It is no longer running.
     Ended(String),
-    /// The active account changed: it may well be running, and billing, on the other one.
     OtherAccount(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunForm {
     pub plugin: String,
-    /// Non-text values (number, bool, select) by input id.
     pub values: std::collections::BTreeMap<String, InputValue>,
-    /// The fresh session's options (kept while an existing session is chosen).
     pub provision: ProvisionSpec,
-    /// An existing session to run on instead.
     pub existing: Option<String>,
-    /// The account of the session picked above, when it was picked from the list.
     pub(crate) existing_account: Option<AccountId>,
-    /// The session picked above that can no longer be run on: the run would now start a new
-    /// one, and the form says so until a target is picked again.
     pub target_lost: Option<TargetLost>,
-    /// Stop a session provisioned for this run when the run fails.
     pub stop_on_failure: bool,
-    /// Connect the user's Google Drive for this run (a plugin that asks for it; off until the
-    /// user turns it on).
     pub drive: bool,
     pub hf: HfLookup,
     pub error: Option<Error>,
@@ -83,7 +69,6 @@ pub struct RunForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunPhase {
-    /// Provisioning or running.
     Running,
     Ready(Box<PluginRunOutcome>),
     Failed(Error),
@@ -93,17 +78,13 @@ pub enum RunPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginRun {
     pub plugin: String,
-    /// It provisions its own session.
     pub provisions: bool,
-    /// Provisioning progress (fresh sessions only).
     pub provision: ProvisionProgress,
-    /// Session it runs on, once known.
     pub session: Option<String>,
     pub account: Option<AccountId>,
     pub status: Option<RunStatus>,
     pub log: RunLog,
     pub phase: RunPhase,
-    /// Connecting the user's Google Drive, for a run that asked for it.
     pub drive: Option<DriveProgress>,
 }
 
@@ -111,19 +92,13 @@ pub struct PluginRun {
 pub struct DriveProgress {
     /// Never [`DriveStep::Missed`], which only sets `missed`.
     pub step: DriveStep,
-    /// Colab did not get the consent the last time, so it is asked for again.
     pub missed: bool,
-    /// The user said they allowed access, and the run has not answered yet.
     pub confirming: bool,
 }
 
-/// Lines of a run's log the app keeps, the newest ones. The log view builds every line it has
-/// on each frame, and a frame of the run page costs about 0.8 ms plus 4.6 ms per 1,000 lines
-/// (release build, Apple M4 Pro), so this many leave about half of a 60 Hz frame. The whole log
-/// is a file on the runtime.
+/// Lines of a run's log kept in memory (the whole log is a file on the runtime).
 pub const RUN_LOG_LINES_KEPT: usize = 2_000;
 
-/// The newest lines of a run's log (secrets already redacted by core).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunLog(VecDeque<String>);
 
@@ -142,7 +117,6 @@ impl RunLog {
         self.0.is_empty()
     }
 
-    /// Oldest first.
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
@@ -157,7 +131,6 @@ impl AppState {
         self.run_form.as_ref()
     }
 
-    /// The current (or last) run.
     pub fn plugin_run(&self) -> Option<&PluginRun> {
         self.plugin_run.as_ref()
     }
@@ -176,12 +149,11 @@ impl AppState {
 
     pub fn open_run_form(&mut self, plugin: String, cx: &mut Context<Self>) {
         self.navigate(Route::Plugins, cx);
-        let work_plugin = plugin.clone();
         self.run_backend(
             Op::RunTemplate,
             cx,
-            move |backend, _| backend.plugin_run_template(&work_plugin),
-            move |state, result, cx| {
+            move |backend, _| backend.plugin_run_template(&plugin),
+            |state, result, cx| {
                 match result {
                     Ok(template) => state.fill_run_form(template, cx),
                     Err(error) => state.toast_error(&error, cx),
@@ -234,7 +206,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Edits the form's non-text values, target or provisioning options.
     pub fn edit_run_form(&mut self, edit: impl FnOnce(&mut RunForm), cx: &mut Context<Self>) {
         if let Some(form) = &mut self.run_form {
             edit(form);
@@ -246,14 +217,14 @@ impl AppState {
         }
     }
 
-    /// Picks the form's target: an existing session by name, or a new one.
     pub fn pick_run_target(&mut self, existing: Option<String>, cx: &mut Context<Self>) {
         let account = existing.as_ref().and_then(|name| {
-            let view = self.runtimes().ready()?;
-            let picked = view.runtimes.iter().find(|runtime| {
-                runtime.on_active_account && runtime.id.name.as_ref() == Some(name)
-            })?;
-            Some(picked.id.account.clone())
+            self.runtimes()
+                .ready()?
+                .runtimes
+                .iter()
+                .find(|r| r.on_active_account && r.id.name.as_ref() == Some(name))
+                .map(|r| r.id.account.clone())
         });
         self.edit_run_form(
             |form| {
@@ -265,22 +236,14 @@ impl AppState {
         );
     }
 
-    /// After a listing: a session picked as the form's target that is gone (stopped, or its
-    /// account is no longer the active one) is unpicked, and the form says that the run would
-    /// now start a new session instead of failing on a name that no longer exists.
+    /// Unpicks a target session that is gone or on a different account after a listing.
     pub(crate) fn drop_gone_run_target(&mut self) {
-        let Some(name) = self
-            .run_form
-            .as_ref()
-            .and_then(|form| form.existing.clone())
-        else {
+        let Some(name) = self.run_form.as_ref().and_then(|f| f.existing.clone()) else {
             return;
         };
         let Some(view) = self.runtimes().ready() else {
             return;
         };
-        // Only the active account's sessions can be picked, so only its listing counts: without
-        // it (or without knowing which account that is) nothing says the session is gone.
         let Some(active) = self
             .accounts()
             .ready()
@@ -289,11 +252,11 @@ impl AppState {
         else {
             return;
         };
-        let named = |runtime: &&Runtime| runtime.id.name.as_deref() == Some(name.as_str());
+        let named = |r: &&Runtime| r.id.name.as_deref() == Some(name.as_str());
         let picked_on = self
             .run_form
             .as_ref()
-            .and_then(|form| form.existing_account.as_ref());
+            .and_then(|f| f.existing_account.as_ref());
         // A name is unique within an account only: after a switch, a session of that name on
         // the active account is not the one that was picked.
         let switched = picked_on.is_some_and(|account| account != active);
@@ -302,15 +265,13 @@ impl AppState {
                 .runtimes
                 .iter()
                 .filter(named)
-                .any(|runtime| runtime.on_active_account && runtime.managed)
+                .any(|r| r.on_active_account && r.managed)
         {
             return;
         }
-        // Gone from the active account. After a switch that is not the end of the session: it
-        // may still be billing on the account it was picked on.
         let elsewhere = match picked_on {
             Some(_) => switched,
-            None => view.runtimes.iter().any(|runtime| named(&runtime)),
+            None => view.runtimes.iter().any(|r| named(&r)),
         };
         let lost = if elsewhere {
             TargetLost::OtherAccount(name)
@@ -331,7 +292,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Searches Hugging Face; only the latest query's results are kept.
     pub fn search_hf(&mut self, query: String, cx: &mut Context<Self>) {
         let Some(form) = &mut self.run_form else {
             return;
@@ -362,7 +322,6 @@ impl AppState {
         self.load_hf_files(repo, cx);
     }
 
-    /// Lists `repo`'s GGUF files (for the quantisation preview).
     pub fn load_hf_files(&mut self, repo: String, cx: &mut Context<Self>) {
         let repo = repo.trim().to_owned();
         let Some(form) = &mut self.run_form else {
@@ -395,9 +354,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// Starts the run with the text fields' contents (`texts`: input id → text, secrets
-    /// included). Returns whether it started: the caller clears the secret fields only then,
-    /// so a form that stays open with an error keeps what was typed.
+    /// Returns whether the run started so the caller clears secret fields only then.
     pub fn start_run(
         &mut self,
         texts: Vec<(String, String)>,
@@ -443,9 +400,8 @@ impl AppState {
             inputs.insert(id, value);
         }
         if let Some(missing) = missing_required(&info, &inputs) {
-            let error = Error::new(ErrorKind::InvalidInput).with("field", missing);
             if let Some(form) = &mut self.run_form {
-                form.error = Some(error);
+                form.error = Some(Error::new(ErrorKind::InvalidInput).with("field", missing));
             }
             cx.notify();
             return false;
@@ -468,39 +424,29 @@ impl AppState {
             stop_on_failure: form.stop_on_failure,
             drive: form.drive && AppState::wants_drive(&info),
         };
-        self.plugin_run = Some(PluginRun {
-            plugin: form.plugin.clone(),
-            provisions,
-            provision: ProvisionProgress::default(),
-            session: None,
-            account: None,
-            status: None,
-            log: RunLog::default(),
-            phase: RunPhase::Running,
-            drive: None,
-        });
+        let plugin = form.plugin.clone();
         self.plugin_view = PluginView::Run;
-        self.run_backend_streaming(
-            Op::PluginRun,
-            cx,
+        self.stream_plugin_run(
+            PluginRun {
+                plugin,
+                provisions,
+                provision: ProvisionProgress::default(),
+                session: None,
+                account: None,
+                status: None,
+                log: RunLog::default(),
+                phase: RunPhase::Running,
+                drive: None,
+            },
+            false,
             move |backend, events, cancel| backend.run_plugin(spec, events, cancel),
-            |state, event, cx| {
-                state.apply_run_event(event, cx);
-                cx.notify();
-            },
-            |state, result, cx| {
-                state.finish_run(result, false, cx);
-                state.continue_stop_all(cx);
-                cx.notify();
-            },
+            cx,
         );
         cx.notify();
         true
     }
 
-    /// After a listing: when no run has been shown since the app started, the latest run it
-    /// started on a runtime of the active account before it was closed is followed again, so
-    /// that its view (stages, log, endpoints) comes back as if the app had stayed open.
+    /// Reattaches to the latest active-account plugin run from before the app was closed.
     pub(crate) fn reattach_run(&mut self, cx: &mut Context<Self>) {
         if self.plugin_run.is_some()
             || self.quit != QuitState::Ask
@@ -521,11 +467,8 @@ impl AppState {
         let Some((target, record)) = view
             .runtimes
             .iter()
-            .filter(|runtime| runtime.on_active_account)
-            .filter_map(|runtime| {
-                let record = runtime.tracked.as_ref()?.run.as_ref()?;
-                Some((runtime.id.clone(), record.clone()))
-            })
+            .filter(|r| r.on_active_account)
+            .filter_map(|r| Some((r.id.clone(), r.tracked.as_ref()?.run.as_ref()?.clone())))
             .max_by_key(|(_, record)| record.started_at)
         else {
             return;
@@ -542,7 +485,15 @@ impl AppState {
             .plugin(&record.plugin)
             .map(|info| self.plugin_name(info))
             .unwrap_or_else(|| record.plugin.clone());
-        self.plugin_run = Some(PluginRun {
+        self.toast_done(
+            tr_args(
+                cx,
+                keys::RUN_REATTACHED_TOAST,
+                &[("name", &name), ("session", &session)],
+            ),
+            cx,
+        );
+        let run = PluginRun {
             plugin: record.plugin,
             provisions: record.provisioned,
             provision: ProvisionProgress::default(),
@@ -553,25 +504,39 @@ impl AppState {
             phase: RunPhase::Running,
             // A Google Drive the run was given was connected before it started.
             drive: None,
-        });
-        self.toast_done(
-            tr_args(
-                cx,
-                keys::RUN_REATTACHED_TOAST,
-                &[("name", &name), ("session", &session)],
-            ),
+        };
+        self.stream_plugin_run(
+            run,
+            true,
+            move |backend, events, cancel| backend.reattach_run(&target, events, cancel),
             cx,
         );
+    }
+
+    fn stream_plugin_run(
+        &mut self,
+        run: PluginRun,
+        reattached: bool,
+        work: impl FnOnce(
+            &dyn Backend,
+            std::sync::mpsc::Sender<PluginRunEvent>,
+            &CancelToken,
+        ) -> Result<PluginRunOutcome>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_run = Some(run);
         self.run_backend_streaming(
             Op::PluginRun,
             cx,
-            move |backend, events, cancel| backend.reattach_run(&target, events, cancel),
+            work,
             |state, event, cx| {
                 state.apply_run_event(event, cx);
                 cx.notify();
             },
-            |state, result, cx| {
-                state.finish_run(result, true, cx);
+            move |state, result, cx| {
+                state.finish_run(result, reattached, cx);
                 state.continue_stop_all(cx);
                 cx.notify();
             },
@@ -622,11 +587,9 @@ impl AppState {
         }
     }
 
-    /// `reattached`: the run was started before the app was last closed. Its readiness is not
-    /// counted, as the app cannot tell whether the copy that started it counted it already.
     fn finish_run(
         &mut self,
-        result: colab_playground_core::Result<PluginRunOutcome>,
+        result: Result<PluginRunOutcome>,
         reattached: bool,
         cx: &mut Context<Self>,
     ) {
@@ -678,7 +641,6 @@ impl AppState {
         self.after_runtime_change(cx);
     }
 
-    /// The user says they allowed access on the Google Drive consent page the run showed.
     pub fn confirm_drive_access(&mut self, cx: &mut Context<Self>) {
         let Some(run) = &mut self.plugin_run else {
             return;
@@ -710,7 +672,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Asks the run to stop; a session it provisioned is stopped too.
     pub fn cancel_run(&mut self, cx: &mut Context<Self>) {
         self.ops.cancel(Op::PluginRun);
         cx.notify();
@@ -720,12 +681,10 @@ impl AppState {
         self.ops.is_running(Op::PluginRun)
     }
 
-    /// Whether a run's cancel was asked and it is still winding down.
     pub fn is_cancelling_run(&self) -> bool {
         self.ops.is_cancelling(Op::PluginRun)
     }
 
-    /// The runtime a run used, as listed (to stop it from the run view).
     pub fn run_runtime(&self) -> Option<colab_playground_core::backend::RuntimeRef> {
         let run = self.plugin_run.as_ref()?;
         let session = run.session.as_ref()?;
@@ -733,29 +692,20 @@ impl AppState {
             .ready()?
             .runtimes
             .iter()
-            .find(|runtime| {
-                runtime.id.name.as_ref() == Some(session)
-                    && run
-                        .account
-                        .as_ref()
-                        .is_none_or(|a| &runtime.id.account == a)
+            .find(|r| {
+                r.id.name.as_ref() == Some(session)
+                    && run.account.as_ref().is_none_or(|a| &r.id.account == a)
             })
-            .map(|runtime| runtime.id.clone())
+            .map(|r| r.id.clone())
     }
 
-    /// Runs `work` on the background executor outside the one-per-kind rule; `done` decides
-    /// whether the result is still wanted (latest-wins lookups).
+    /// Runs `work` outside the one-per-kind rule; `done` decides whether the result is still
+    /// wanted (latest-wins lookups).
     pub(crate) fn run_latest<R: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,
-        work: impl FnOnce(
-            &dyn Backend,
-            &colab_playground_core::CancelToken,
-        ) -> colab_playground_core::Result<R>
-        + Send
-        + 'static,
-        done: impl FnOnce(&mut AppState, colab_playground_core::Result<R>, &mut Context<AppState>)
-        + 'static,
+        work: impl FnOnce(&dyn Backend, &CancelToken) -> Result<R> + Send + 'static,
+        done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>) + 'static,
     ) {
         let backend: Arc<dyn Backend> = match &self.backend {
             Ok(backend) => backend.clone(),
@@ -766,7 +716,7 @@ impl AppState {
             }
         };
         cx.spawn(async move |this, cx| {
-            let token = colab_playground_core::CancelToken::new();
+            let token = CancelToken::new();
             let result = cx
                 .background_spawn(async move { work(&*backend, &token) })
                 .await;

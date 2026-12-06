@@ -1,13 +1,8 @@
 //! Running backend calls off the UI thread.
 //!
-//! Every `Backend` method blocks, so the UI thread never calls one. [`AppState::run_backend`]
-//! moves the call onto the background executor with a fresh [`CancelToken`] and applies the
-//! result on the foreground. At most one call of each [`Op`] runs at a time: asking again while
-//! one runs is ignored (controls show the busy state instead), so results never arrive out of
-//! order. Cancelling flips the token; the blocking call notices and returns `Cancelled`, which
-//! `done` receives like any other result. Long calls that stream events use
-//! [`AppState::run_backend_streaming`]: the work runs on the background executor while the
-//! foreground task drains the event channel on every wake and once more at the end.
+//! Every `Backend` method blocks, so the UI thread never calls one. At most one call of each
+//! [`Op`] runs at a time: asking again while one runs is ignored (controls show the busy state
+//! instead), so results never arrive out of order.
 
 use std::{
     collections::HashMap,
@@ -21,76 +16,50 @@ use gpui::{AppContext, Context};
 
 use super::AppState;
 
-/// How often a streaming call's events are drained while it runs.
 const STREAM_TICK: Duration = Duration::from_millis(120);
 
-/// The kinds of backend call. One call per `Op` value runs at a time; calls aimed at one
-/// runtime, forward or plugin carry a key (see [`key_of`]) so acting on one never blocks
-/// acting on another.
+/// The kinds of backend call. Calls aimed at one runtime, forward or plugin carry a key
+/// (see [`key_of`]) so acting on one never blocks acting on another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
-    /// Probe, then accounts, then usage.
     Environment,
     Install,
     Accounts,
-    /// Fetching usage (with a guard round while managed runtimes exist).
     Usage,
-    /// Starting or finishing a sign-in.
     Login,
     LoginRollback,
     SwitchImpact,
     Switch,
     Remove,
-    /// Saving the CLI's account.
     Adopt,
-    /// Rebuilding the backend after a host change.
     Rebuild,
-    /// Listing runtimes on every account.
     Runtimes,
     SessionName,
-    /// Starting one runtime (keyed by start).
     Provision(u64),
-    /// Stopping one runtime (keyed by runtime).
     Stop(u64),
-    /// Moving one runtime's auto-stop (keyed by runtime).
     Extend(u64),
-    /// Cancelling one runtime's auto-stop (keyed by runtime).
     CancelAutoStop(u64),
-    /// Opening a forward (keyed by runtime and remote port).
     Forward(u64),
-    /// Closing a forward (keyed by tunnel id).
     CloseForward(u64),
-    /// Starting, reading or stopping code run on a runtime (keyed by its operation).
     Code(u64),
     Plugins,
-    /// Checking a plugin folder or Git URL before installing.
     InspectPlugin,
-    /// Installing, enabling, disabling or removing a plugin (keyed by plugin id).
     PluginChange(u64),
     PluginRun,
     RunTemplate,
-    /// Reading, saving or deleting a stored secret.
     Secret,
-    /// Listing a Hugging Face repo's files (keyed by repo).
     HfFiles(u64),
-    /// Stopping every runtime before quitting.
     StopAll,
-    /// Checking GitHub for a newer release.
     UpdateCheck,
-    /// Finding out whether this copy can replace itself.
     UpdateSupport,
-    /// Deleting what an earlier update left beside the app.
     UpdateCleanup,
-    /// Downloading, checking and installing an update.
     UpdateInstall,
-    /// Starting the installed version.
     UpdateRestart,
 }
 
 impl Op {
-    /// Whether the background usage poll should wait while this call runs: calls that change
-    /// accounts, the CLI or the backend itself. Provisioning, plugin runs, stops and forwards
-    /// do not pause it, since money is being spent while they run.
+    /// Calls that change accounts, the CLI or the backend itself pause the usage poll.
+    /// Provisioning, plugin runs, stops and forwards do not, since money is being spent.
     pub fn pauses_polling(self) -> bool {
         matches!(
             self,
@@ -108,9 +77,7 @@ impl Op {
         )
     }
 
-    /// Whether a restart after an update waits for this call to return. Only calls that read
-    /// and change nothing may be cut off by quitting; the rest (a stop, a sign-in, a guard
-    /// round that may stop a runtime, writing a file) finish first.
+    /// Only calls that read and change nothing may be cut off by a restart after an update.
     pub fn delays_restart(self) -> bool {
         !matches!(
             self,
@@ -127,7 +94,6 @@ impl Op {
     }
 }
 
-/// A stable key for `value`, for the keyed [`Op`] variants.
 pub fn key_of(value: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -145,7 +111,6 @@ impl Ops {
         self.running.contains_key(&op)
     }
 
-    /// Whether the call of `op` has been asked to stop and has not finished yet.
     pub(crate) fn is_cancelling(&self, op: Op) -> bool {
         self.running.get(&op).is_some_and(CancelToken::is_cancelled)
     }
@@ -154,7 +119,6 @@ impl Ops {
         !self.running.is_empty()
     }
 
-    /// Whether a call of an `Op` that `matches` runs (for the keyed ones, on any key).
     pub(crate) fn any_of(&self, matches: impl Fn(Op) -> bool) -> bool {
         self.running.keys().any(|op| matches(*op))
     }
@@ -167,8 +131,7 @@ impl Ops {
         self.running.keys().any(|op| op.delays_restart())
     }
 
-    /// Cancels the call of `op`, if one runs. False when that call has passed its point of no
-    /// return ([`CancelToken::commit`]) and runs to its end.
+    /// False when that call has passed its point of no return ([`CancelToken::commit`]).
     pub(crate) fn cancel(&self, op: Op) -> bool {
         match self.running.get(&op) {
             Some(token) => {
@@ -205,14 +168,52 @@ impl AppState {
         self.ops.is_running(op)
     }
 
-    /// Whether the call of `op` was cancelled and is still winding down.
     pub fn is_cancelling(&self, op: Op) -> bool {
         self.ops.is_cancelling(op)
     }
 
-    /// Runs `work` against the backend on the background executor and hands its result to
-    /// `done` on the foreground. Ignored while a call of the same `op` runs. Without a backend
-    /// (it failed to start), `done` gets that error at once.
+    fn begin_backend<R>(
+        &mut self,
+        op: Op,
+        cx: &mut Context<Self>,
+        done: &mut Option<impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>)>,
+    ) -> Option<(Arc<dyn Backend>, CancelToken)> {
+        let backend = match &self.backend {
+            Ok(backend) => backend.clone(),
+            Err(error) => {
+                let error = error.clone();
+                if let Some(done) = done.take() {
+                    done(self, Err(error), cx);
+                }
+                return None;
+            }
+        };
+        let token = self.ops.start(op)?;
+        Some((backend, token))
+    }
+
+    fn finish_backend<R>(
+        &mut self,
+        op: Op,
+        result: Result<R>,
+        settle_quit: bool,
+        done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>),
+        cx: &mut Context<Self>,
+    ) {
+        self.ops.finish(op);
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(error) => error.kind.as_str(),
+        };
+        log::debug!("ops: {op:?} finished ({outcome})");
+        done(self, result, cx);
+        if settle_quit {
+            self.settle_waiting_quit(cx);
+        }
+        self.settle_pending_restart(cx);
+        cx.notify();
+    }
+
     pub(crate) fn run_backend<R: Send + 'static>(
         &mut self,
         op: Op,
@@ -220,31 +221,18 @@ impl AppState {
         work: impl FnOnce(&dyn Backend, &CancelToken) -> Result<R> + Send + 'static,
         done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>) + 'static,
     ) {
-        let backend = match &self.backend {
-            Ok(backend) => backend.clone(),
-            Err(error) => {
-                let error = error.clone();
-                done(self, Err(error), cx);
-                return;
-            }
-        };
-        let Some(token) = self.ops.start(op) else {
+        let mut done = Some(done);
+        let Some((backend, token)) = self.begin_backend(op, cx, &mut done) else {
             return;
         };
+        let done = done.expect("not consumed");
         log::debug!("ops: {op:?} started");
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { work(&*backend, &token) })
                 .await;
             this.update(cx, |state, cx| {
-                state.ops.finish(op);
-                log::debug!("ops: {op:?} finished ({})", outcome(&result));
-                done(state, result, cx);
-                // What this call found may settle a quit prompt waiting on the check.
-                state.settle_waiting_quit(cx);
-                // An installed update restarts once no call it waits for is running.
-                state.settle_pending_restart(cx);
-                cx.notify();
+                state.finish_backend(op, result, true, done, cx);
             })
             .ok();
         })
@@ -252,8 +240,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Like [`Self::run_backend`] for calls that stream events: `on_event` sees each event on
-    /// the foreground as it arrives (all of them, before `done`).
     pub(crate) fn run_backend_streaming<E: Send + 'static, R: Send + 'static>(
         &mut self,
         op: Op,
@@ -262,17 +248,11 @@ impl AppState {
         on_event: impl Fn(&mut AppState, E, &mut Context<AppState>) + 'static,
         done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>) + 'static,
     ) {
-        let backend: Arc<dyn Backend> = match &self.backend {
-            Ok(backend) => backend.clone(),
-            Err(error) => {
-                let error = error.clone();
-                done(self, Err(error), cx);
-                return;
-            }
-        };
-        let Some(token) = self.ops.start(op) else {
+        let mut done = Some(done);
+        let Some((backend, token)) = self.begin_backend(op, cx, &mut done) else {
             return;
         };
+        let done = done.expect("not consumed");
         log::debug!("ops: {op:?} started (streaming)");
         let (events, received) = mpsc::channel::<E>();
         cx.spawn(async move |this, cx| {
@@ -299,23 +279,12 @@ impl AppState {
             };
             drain(cx);
             this.update(cx, |state, cx| {
-                state.ops.finish(op);
-                log::debug!("ops: {op:?} finished ({})", outcome(&result));
-                done(state, result, cx);
-                state.settle_pending_restart(cx);
-                cx.notify();
+                state.finish_backend(op, result, false, done, cx);
             })
             .ok();
         })
         .detach();
         cx.notify();
-    }
-}
-
-fn outcome<R>(result: &Result<R>) -> String {
-    match result {
-        Ok(_) => "ok".to_owned(),
-        Err(error) => error.kind.as_str().to_owned(),
     }
 }
 

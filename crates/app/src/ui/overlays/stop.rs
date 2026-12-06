@@ -1,9 +1,8 @@
-//! Stop and end billing, confirmed once, stating that the runtime's data is wiped.
+//! Stop and cancel-auto-stop confirmation dialogs.
 
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant},
+    buttons::ButtonVariant,
     feedback::InlineMessage,
-    overlays::Dialog,
     primitives::{IconName, Severity},
     typography::Paragraph,
 };
@@ -13,10 +12,14 @@ use crate::{
     format,
     i18n::{keys, tr, tr_args},
     state::{AppState, StopPrompt},
-    ui::{error_view, parts::Layer, tagged},
+    ui::{
+        error_view,
+        parts::{Layer, action_btn, dialog_action},
+    },
 };
 
 pub const STOP_CONFIRM: &str = "stop-confirm";
+pub const CANCEL_AUTO_STOP_CONFIRM: &str = "cancel-auto-stop-confirm";
 
 pub(super) fn render(
     prompt: &StopPrompt,
@@ -26,47 +29,40 @@ pub(super) fn render(
 ) -> AnyElement {
     let email = format::email(cx, prompt.email.as_deref());
     let stopping = state.is_stopping(&prompt.target);
-    let (cancel, confirm) = (tr(cx, keys::ACTION_CANCEL), tr(cx, keys::STOP_ACTION));
-    let mut dialog = Dialog::new(
-        "stop-runtime",
-        tr(cx, keys::STOP_TITLE),
-        Layer::Overlay.close(handle),
-    )
-    .child(Paragraph::new(tr_args(
-        cx,
-        keys::STOP_BODY,
-        &[("name", &prompt.label), ("email", &email)],
-    )))
-    .child(InlineMessage::new(
-        Severity::Warning,
-        tr(cx, keys::STOP_WIPED),
-    ));
-    if let Some(error) = &prompt.error {
-        dialog = dialog.child(error_view::alert("stop", None, error, None, handle, cx));
-    }
-    let go = handle.clone();
-    dialog
-        .action({
-            let handle = handle.clone();
-            move |_| Layer::Overlay.cancel_button(cancel, handle)
-        })
-        .action(move |_| {
-            tagged(
+    Layer::Overlay
+        .dialog("stop-runtime", tr(cx, keys::STOP_TITLE), handle)
+        .child(Paragraph::new(tr_args(
+            cx,
+            keys::STOP_BODY,
+            &[("name", &prompt.label), ("email", &email)],
+        )))
+        .child(InlineMessage::new(
+            Severity::Warning,
+            tr(cx, keys::STOP_WIPED),
+        ))
+        .children(
+            prompt
+                .error
+                .as_ref()
+                .map(|e| error_view::alert("stop", None, e, None, handle, cx)),
+        )
+        .action(Layer::Overlay.cancel_action(tr(cx, keys::ACTION_CANCEL), handle))
+        .action(dialog_action(
+            STOP_CONFIRM,
+            action_btn(
                 STOP_CONFIRM,
-                Button::new(STOP_CONFIRM, confirm)
-                    .variant(ButtonVariant::Danger)
-                    .icon(IconName::Square)
-                    .loading(stopping)
-                    .disabled(stopping)
-                    .on_click(move |_, _, cx| go.update(cx, |state, cx| state.confirm_stop(cx))),
+                tr(cx, keys::STOP_ACTION),
+                handle,
+                AppState::confirm_stop,
             )
-        })
+            .variant(ButtonVariant::Danger)
+            .icon(IconName::Square)
+            .loading(stopping)
+            .disabled(stopping),
+        ))
         .into_any_element()
 }
 
-pub const CANCEL_AUTO_STOP_CONFIRM: &str = "cancel-auto-stop-confirm";
-
-/// Cancel auto-stop, confirmed once: afterwards the runtime bills until stopped by hand.
 pub(super) fn cancel_auto_stop(
     prompt: &StopPrompt,
     state: &AppState,
@@ -74,51 +70,39 @@ pub(super) fn cancel_auto_stop(
     cx: &App,
 ) -> AnyElement {
     let busy = state.is_cancelling_auto_stop(&prompt.target);
-    let (keep, confirm) = (
-        tr(cx, keys::CANCEL_AUTO_STOP_KEEP),
-        tr(cx, keys::RUNTIME_CANCEL_AUTO_STOP),
-    );
-    let mut dialog = Dialog::new(
-        "cancel-auto-stop",
-        tr(cx, keys::CANCEL_AUTO_STOP_TITLE),
-        Layer::Overlay.close(handle),
-    )
-    .child(InlineMessage::new(
-        Severity::Warning,
-        tr_args(cx, keys::CANCEL_AUTO_STOP_BODY, &[("name", &prompt.label)]),
-    ))
-    .children(
-        state
-            .rearm_duration()
-            .map(|_| Paragraph::new(tr(cx, keys::CANCEL_AUTO_STOP_REARM))),
-    );
-    if let Some(error) = &prompt.error {
-        dialog = dialog.child(error_view::alert(
+    Layer::Overlay
+        .dialog(
             "cancel-auto-stop",
-            None,
-            error,
-            None,
+            tr(cx, keys::CANCEL_AUTO_STOP_TITLE),
             handle,
-            cx,
-        ));
-    }
-    let go = handle.clone();
-    dialog
-        .action({
-            let handle = handle.clone();
-            move |_| Layer::Overlay.cancel_button(keep, handle)
-        })
-        .action(move |_| {
-            tagged(
+        )
+        .child(InlineMessage::new(
+            Severity::Warning,
+            tr_args(cx, keys::CANCEL_AUTO_STOP_BODY, &[("name", &prompt.label)]),
+        ))
+        .children(
+            state
+                .rearm_duration()
+                .map(|_| Paragraph::new(tr(cx, keys::CANCEL_AUTO_STOP_REARM))),
+        )
+        .children(
+            prompt
+                .error
+                .as_ref()
+                .map(|e| error_view::alert("cancel-auto-stop", None, e, None, handle, cx)),
+        )
+        .action(Layer::Overlay.cancel_action(tr(cx, keys::CANCEL_AUTO_STOP_KEEP), handle))
+        .action(dialog_action(
+            CANCEL_AUTO_STOP_CONFIRM,
+            action_btn(
                 CANCEL_AUTO_STOP_CONFIRM,
-                Button::new(CANCEL_AUTO_STOP_CONFIRM, confirm)
-                    .variant(ButtonVariant::Danger)
-                    .loading(busy)
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        go.update(cx, |state, cx| state.confirm_cancel_auto_stop(cx))
-                    }),
+                tr(cx, keys::RUNTIME_CANCEL_AUTO_STOP),
+                handle,
+                AppState::confirm_cancel_auto_stop,
             )
-        })
+            .variant(ButtonVariant::Danger)
+            .loading(busy)
+            .disabled(busy),
+        ))
         .into_any_element()
 }

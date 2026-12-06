@@ -10,13 +10,13 @@ use std::{
 };
 
 use colab_playground_core::{
-    Error, ErrorKind,
-    backend::{GuardReport, Runtime, RuntimeRef, RuntimesView, StopOptions},
-    guard::{Concern, Decision},
+    CancelToken, Error, ErrorKind, Result,
+    backend::{Backend, Extension, GuardReport, Runtime, RuntimeRef, RuntimesView, StopOptions},
+    guard::{Concern, Decision, Limit},
     tunnel::{TunnelId, TunnelInfo},
 };
 use ely_gpui_component::{feedback::Toast, primitives::Severity};
-use gpui::Context;
+use gpui::{Context, SharedString};
 
 use super::{AppState, Load, Op, Overlay, ops::key_of};
 use crate::{
@@ -24,7 +24,6 @@ use crate::{
     i18n::{keys, tr, tr_args},
 };
 
-/// How many ended runtimes the Sessions page keeps listing.
 const ENDED_KEPT: usize = 20;
 
 #[derive(Default)]
@@ -33,8 +32,6 @@ pub struct SessionsState {
     /// A listing was asked for while one ran: what that one finds may be older than the change
     /// behind the request, so one more follows it.
     pub(crate) relist: bool,
-    /// How many listings have begun, so that a refresh can tell one begun after its usage came
-    /// back from one begun before.
     pub(crate) listings: u64,
     pub(crate) now: Option<SystemTime>,
     pub(crate) ended: Vec<Ended>,
@@ -44,24 +41,20 @@ pub struct SessionsState {
     pub(crate) guard_error: Option<Error>,
 }
 
-/// A runtime that ended while the app watched, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
     pub runtime: RuntimeRef,
     pub label: String,
     pub email: Option<String>,
     pub reason: EndReason,
-    /// When (backend clock).
     pub at: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EndReason {
     User,
-    /// Stopped by a program the user allowed to, with `colab-playground ctl stop`.
     CommandLine,
     Guard(Concern),
-    /// It disappeared: its watchdog, Colab, or a stop elsewhere.
     Vanished,
 }
 
@@ -73,8 +66,6 @@ pub struct StopPrompt {
     pub error: Option<Error>,
 }
 
-/// The name a runtime is shown by: its session name; for one a user started with the Colab CLI,
-/// its name there; otherwise its hardware (runtimes opened in the browser have no name).
 pub fn runtime_label(runtime: &Runtime) -> String {
     runtime
         .id
@@ -85,12 +76,10 @@ pub fn runtime_label(runtime: &Runtime) -> String {
 }
 
 impl AppState {
-    /// Runtimes on every saved account, as last listed.
     pub fn runtimes(&self) -> &Load<RuntimesView> {
         &self.sessions.runtimes
     }
 
-    /// The backend clock at the last listing.
     pub fn sessions_now(&self) -> Option<SystemTime> {
         self.sessions.now.or(self.usage_now())
     }
@@ -101,15 +90,13 @@ impl AppState {
             .ready()?
             .runtimes
             .iter()
-            .find(|runtime| &runtime.id == target)
+            .find(|r| &r.id == target)
     }
 
-    /// Runtimes that ended while the app watched, newest first.
     pub fn ended(&self) -> &[Ended] {
         &self.sessions.ended
     }
 
-    /// What the guard last said about `target` (close to a limit, or cannot check).
     pub fn guard_warnings(&self, target: &RuntimeRef) -> &[Concern] {
         self.sessions
             .warnings
@@ -117,7 +104,6 @@ impl AppState {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The guard tried to stop `target` and failed: it is still billing.
     pub fn guard_stop_failure(&self, target: &RuntimeRef) -> Option<&Error> {
         self.sessions.stop_failures.get(target)
     }
@@ -130,30 +116,22 @@ impl AppState {
         self.ops.is_running(Op::Stop(key_of(target)))
     }
 
-    /// Whether a guard round may find something to check: the app manages a live runtime, or
-    /// the list is not known (loading or failed), so the guard keeps watching. An account whose
-    /// runtimes could not be listed counts as not known: the round checks what the app started
-    /// there from its own record, not from the list.
+    /// True when the app manages a live runtime or the list is incomplete/unknown, so the guard
+    /// keeps watching.
     pub fn has_managed_runtimes(&self) -> bool {
         match &self.sessions.runtimes {
-            Load::Ready(view) => {
-                !view.errors.is_empty() || view.runtimes.iter().any(|runtime| runtime.managed)
-            }
+            Load::Ready(view) => !view.errors.is_empty() || view.runtimes.iter().any(|r| r.managed),
             _ => self.has_saved_accounts(),
         }
     }
 
-    /// Lists the runtimes because they may have changed, or because the user asked. A listing
-    /// already under way may have read an account before that change, and its result replaces
-    /// the list, so one more listing follows it: one, however many requests arrive meanwhile.
+    /// Lists runtimes because they may have changed or the user asked; queues one follow-up if
+    /// a listing is already running.
     pub fn load_runtimes(&mut self, cx: &mut Context<Self>) {
         self.list_runtimes(true, cx);
     }
 
-    /// Lists the runtimes for a request no change stands behind: the periodic listing, and a
-    /// close that needs the list. A listing under way serves it. Were the periodic one to ask
-    /// for one more, a listing slower than the polling interval would be followed by another
-    /// without end; a close would wait for a listing that tells it nothing new.
+    /// Lists runtimes for periodic polling or close checks; an in-flight listing serves it.
     pub fn poll_runtimes(&mut self, cx: &mut Context<Self>) {
         self.list_runtimes(false, cx);
     }
@@ -180,17 +158,13 @@ impl AppState {
                 match result {
                     Ok((view, tunnels, now)) => {
                         state.sessions.now = Some(now);
-                        let live: Vec<&RuntimeRef> =
-                            view.runtimes.iter().map(|runtime| &runtime.id).collect();
-                        state.sessions.warnings.retain(|key, _| live.contains(&key));
+                        let live: Vec<&RuntimeRef> = view.runtimes.iter().map(|r| &r.id).collect();
+                        state.sessions.warnings.retain(|k, _| live.contains(&k));
                         state
                             .sessions
                             .stop_failures
-                            .retain(|key, _| live.contains(&key));
-                        state.sessions.tunnels = tunnels
-                            .into_iter()
-                            .map(|tunnel| (tunnel.id, tunnel))
-                            .collect();
+                            .retain(|k, _| live.contains(&k));
+                        state.sessions.tunnels = tunnels.into_iter().map(|t| (t.id, t)).collect();
                         state.sessions.runtimes = Load::Ready(view);
                         state.drop_gone_run_target();
                         state.reattach_run(cx);
@@ -210,47 +184,51 @@ impl AppState {
         );
     }
 
-    pub fn request_stop(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
-        let Some(runtime) = self.runtime(&target) else {
-            return;
-        };
-        self.overlay = Some(Overlay::Stop(StopPrompt {
+    fn stop_prompt(&self, target: RuntimeRef) -> Option<StopPrompt> {
+        let runtime = self.runtime(&target)?;
+        Some(StopPrompt {
             label: runtime_label(runtime),
             email: runtime.account_email.clone(),
             target,
             error: None,
-        }));
-        cx.notify();
+        })
+    }
+
+    fn runtime_label_and_email(&self, target: &RuntimeRef) -> (String, Option<String>) {
+        let rt = self.runtime(target);
+        let label = rt
+            .map(runtime_label)
+            .unwrap_or_else(|| target.name.clone().unwrap_or_default());
+        let email = rt.and_then(|r| r.account_email.clone());
+        (label, email)
+    }
+
+    pub fn request_stop(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.stop_prompt(target) {
+            self.overlay = Some(Overlay::Stop(prompt));
+            cx.notify();
+        }
     }
 
     pub fn confirm_stop(&mut self, cx: &mut Context<Self>) {
         let Some(Overlay::Stop(prompt)) = &self.overlay else {
             return;
         };
-        let prompt = prompt.clone();
-        self.stop_runtime(prompt.target.clone(), cx);
+        let target = prompt.target.clone();
+        self.stop_runtime(target, cx);
     }
 
-    /// Stops `target` now (the caller has confirmed).
     pub(crate) fn stop_runtime(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
         self.stop_runtime_for(target, None, cx);
     }
 
-    /// [`Self::stop_runtime`], for the command-line operation `operation` when there is one.
-    /// The caller has checked that `target` is not being stopped already.
     pub(super) fn stop_runtime_for(
         &mut self,
         target: RuntimeRef,
         operation: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let label = self
-            .runtime(&target)
-            .map(runtime_label)
-            .unwrap_or_else(|| target.name.clone().unwrap_or_default());
-        let email = self
-            .runtime(&target)
-            .and_then(|runtime| runtime.account_email.clone());
+        let (label, email) = self.runtime_label_and_email(&target);
         let work_target = target.clone();
         self.run_backend(
             Op::Stop(key_of(&target)),
@@ -271,9 +249,10 @@ impl AppState {
                             state.overlay = None;
                         }
                         state.forget_runtime(&target);
-                        let reason = match operation {
-                            Some(_) => EndReason::CommandLine,
-                            None => EndReason::User,
+                        let reason = if operation.is_some() {
+                            EndReason::CommandLine
+                        } else {
+                            EndReason::User
                         };
                         state.record_ended(target.clone(), label.clone(), email, reason, Some(now));
                         state.toast_done(tr_args(cx, keys::STOP_DONE, &[("name", &label)]), cx);
@@ -297,26 +276,15 @@ impl AppState {
         );
     }
 
-    /// Adds [`Self::rearm_duration`] to `target`'s auto-stop; it never moves earlier. Core reads
-    /// the time still left inside the call, not from the listing here, which can be older than
-    /// the last extension. A runtime without an auto-stop gets one that far from now.
     pub fn extend_session(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
         if self.runtime(&target).is_none() {
             return;
         }
-        let Some(by) = self.rearm_duration() else {
-            return;
-        };
-        self.extend_session_for(target, by, None, cx);
+        if let Some(by) = self.rearm_duration() {
+            self.extend_session_for(target, by, None, cx);
+        }
     }
 
-    /// [`Self::extend_session`] by `by`, for the command-line operation `operation` when there
-    /// is one. The caller has checked that `target` is listed and that its auto-stop is not
-    /// being changed already.
-    ///
-    /// A program can ask again and again, so its extension is refused while more than `by` is
-    /// still left. Core checks that against the time it reads inside the call, because the
-    /// listing here is read again only once an extension has succeeded and can be older than it.
     pub(super) fn extend_session_for(
         &mut self,
         target: RuntimeRef,
@@ -324,52 +292,35 @@ impl AppState {
         operation: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let from_cli = operation.is_some();
         let work_target = target.clone();
-        let from_command_line = operation.is_some();
-        self.run_backend(
-            Op::Extend(key_of(&target)),
-            cx,
+        self.update_auto_stop(
+            target,
+            operation,
+            true,
             move |backend, cancel| {
-                if from_command_line {
+                if from_cli {
                     backend.extend_session_if_due(&work_target, by, cancel)
                 } else {
                     backend.extend_session(&work_target, by, cancel)
                 }
             },
-            move |state, result, cx| {
-                if let Some(id) = &operation {
-                    state.operation_extended(id, result.as_ref());
-                }
-                match result {
-                    Ok(set) => {
-                        state.sessions.warnings.remove(&target);
-                        let title = tr_args(
-                            cx,
-                            keys::EXTEND_DONE,
-                            &[("time", &format::duration(cx, set.runtime))],
-                        );
-                        state.toast_auto_stop(title, set.watchdog.armed, cx);
-                        state.load_runtimes(cx);
-                    }
-                    Err(error) => state.toast_error(&error, cx),
-                }
-                cx.notify();
+            |set, cx| {
+                tr_args(
+                    cx,
+                    keys::EXTEND_DONE,
+                    &[("time", &format::duration(cx, set.runtime))],
+                )
             },
+            cx,
         );
     }
 
-    /// Asks before cancelling `target`'s auto-stop: afterwards it bills until stopped by hand.
     pub fn request_cancel_auto_stop(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
-        let Some(runtime) = self.runtime(&target) else {
-            return;
-        };
-        self.overlay = Some(Overlay::CancelAutoStop(StopPrompt {
-            label: runtime_label(runtime),
-            email: runtime.account_email.clone(),
-            target,
-            error: None,
-        }));
-        cx.notify();
+        if let Some(prompt) = self.stop_prompt(target) {
+            self.overlay = Some(Overlay::CancelAutoStop(prompt));
+            cx.notify();
+        }
     }
 
     pub fn confirm_cancel_auto_stop(&mut self, cx: &mut Context<Self>) {
@@ -391,7 +342,10 @@ impl AppState {
             cx,
             move |backend, cancel| backend.cancel_auto_stop(&work_target, cancel),
             move |state, result, cx| {
-                let asking = matches!(&state.overlay, Some(Overlay::CancelAutoStop(p)) if p.target == target);
+                let asking = matches!(
+                    &state.overlay,
+                    Some(Overlay::CancelAutoStop(p)) if p.target == target
+                );
                 match result {
                     Ok(()) => {
                         if asking {
@@ -406,7 +360,8 @@ impl AppState {
                         state.load_runtimes(cx);
                     }
                     Err(error) => {
-                        if asking && let Some(Overlay::CancelAutoStop(prompt)) = &mut state.overlay {
+                        if asking && let Some(Overlay::CancelAutoStop(prompt)) = &mut state.overlay
+                        {
                             prompt.error = Some(error);
                         } else {
                             state.toast_error(&error, cx);
@@ -418,33 +373,20 @@ impl AppState {
         );
     }
 
-    /// How much time Extend adds to a runtime's auto-stop, and how far ahead "Set auto-stop"
-    /// puts the stop on a runtime that has none: the default runtime limit (Settings, else
-    /// core's own). The session's recorded limit is not used: it counts from the session's
-    /// start and grows with every extension.
+    /// How much time Extend adds and how far ahead "Set auto-stop" puts the stop: the default
+    /// runtime limit (Settings, else core's own), not the session's cumulative limit.
     pub fn rearm_duration(&self) -> Option<Duration> {
         self.defaults()
             .max_runtime
             .or(colab_playground_core::Defaults::default().max_runtime)
     }
 
-    /// Sets an auto-stop again on `target` (after it was cancelled), [`Self::rearm_duration`]
-    /// from now. Core's `set_auto_stop` restarts the watchdog on the runtime; when that fails
-    /// the limit still holds through the app-side guard, and the toast says so.
     pub fn set_auto_stop(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
-        let Some(by) = self.rearm_duration() else {
-            return;
-        };
-        self.set_auto_stop_for(target, by, None, cx);
+        if let Some(by) = self.rearm_duration() {
+            self.set_auto_stop_for(target, by, None, cx);
+        }
     }
 
-    /// [`Self::set_auto_stop`] `by` from now, for the command-line operation `operation` when
-    /// there is one. The caller has checked that `target` is listed without an auto-stop and
-    /// that its auto-stop is not being changed already.
-    ///
-    /// A program can ask again and again, so its auto-stop is refused where there is one
-    /// already. Core checks that against what it reads inside the call, because the listing
-    /// here is read again only once an auto-stop has been set and can be older than it.
     pub(super) fn set_auto_stop_for(
         &mut self,
         target: RuntimeRef,
@@ -452,30 +394,54 @@ impl AppState {
         operation: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let from_cli = operation.is_some();
         let work_target = target.clone();
-        let from_command_line = operation.is_some();
-        self.run_backend(
-            Op::Extend(key_of(&target)),
-            cx,
+        self.update_auto_stop(
+            target,
+            operation,
+            false,
             move |backend, cancel| {
-                if from_command_line {
+                if from_cli {
                     backend.set_auto_stop_if_none(&work_target, by, cancel)
                 } else {
                     backend.set_auto_stop(&work_target, by, cancel)
                 }
             },
+            move |_, cx| {
+                tr_args(
+                    cx,
+                    keys::AUTO_STOP_SET,
+                    &[("time", &format::duration(cx, by))],
+                )
+            },
+            cx,
+        );
+    }
+
+    fn update_auto_stop(
+        &mut self,
+        target: RuntimeRef,
+        operation: Option<String>,
+        clear_warnings: bool,
+        work: impl FnOnce(&dyn Backend, &CancelToken) -> Result<Extension> + Send + 'static,
+        title: impl FnOnce(&Extension, &Context<Self>) -> SharedString + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_backend(
+            Op::Extend(key_of(&target)),
+            cx,
+            work,
             move |state, result, cx| {
                 if let Some(id) = &operation {
                     state.operation_extended(id, result.as_ref());
                 }
                 match result {
                     Ok(set) => {
-                        let title = tr_args(
-                            cx,
-                            keys::AUTO_STOP_SET,
-                            &[("time", &format::duration(cx, by))],
-                        );
-                        state.toast_auto_stop(title, set.watchdog.armed, cx);
+                        if clear_warnings {
+                            state.sessions.warnings.remove(&target);
+                        }
+                        let text = title(&set, cx);
+                        state.toast_auto_stop(text, set.watchdog.armed, cx);
                         state.load_runtimes(cx);
                     }
                     Err(error) => state.toast_error(&error, cx),
@@ -485,43 +451,33 @@ impl AppState {
         );
     }
 
-    /// Applies one guard round: warnings (a toast only when they change), automatic stops,
-    /// failed stops (still billing) and runtimes that disappeared.
     pub(crate) fn apply_guard(&mut self, report: GuardReport, cx: &mut Context<Self>) {
         self.sessions.guard_error = None;
         let mut changed = false;
         for decision in report.decisions {
             let target = decision.session.clone();
-            let label = self
-                .runtime(&target)
-                .map(runtime_label)
-                .unwrap_or_else(|| target.name.clone().unwrap_or_default());
-            let email = self
-                .runtime(&target)
-                .and_then(|runtime| runtime.account_email.clone());
+            let (label, email) = self.runtime_label_and_email(&target);
             match decision.decision {
                 Decision::Ok => {
                     self.sessions.warnings.remove(&target);
                 }
                 Decision::Warn(concerns) => {
-                    let before = self.sessions.warnings.get(&target);
-                    let limits: Vec<&Concern> = concerns
-                        .iter()
-                        .filter(|c| matches!(c, Concern::Limit { .. }))
-                        .collect();
-                    let was: Vec<&Concern> = before
-                        .map(|b| {
-                            b.iter()
-                                .filter(|c| matches!(c, Concern::Limit { .. }))
-                                .collect()
-                        })
+                    let limits = |list: &[Concern]| -> Vec<Limit> {
+                        list.iter()
+                            .filter_map(|c| match c {
+                                Concern::Limit { limit, .. } => Some(*limit),
+                                _ => None,
+                            })
+                            .collect()
+                    };
+                    let now_limits = limits(&concerns);
+                    let prev_limits = self
+                        .sessions
+                        .warnings
+                        .get(&target)
+                        .map(|b| limits(b))
                         .unwrap_or_default();
-                    let same_kinds = limits.len() == was.len()
-                        && limits
-                            .iter()
-                            .zip(&was)
-                            .all(|(a, b)| limit_of(a) == limit_of(b));
-                    if !limits.is_empty() && !same_kinds {
+                    if !now_limits.is_empty() && now_limits != prev_limits {
                         let what = format::concerns(cx, &concerns);
                         self.toast(
                             Toast::new(tr_args(cx, keys::GUARD_WARN_TITLE, &[("name", &label)]))
@@ -552,14 +508,12 @@ impl AppState {
                         );
                         changed = true;
                     } else {
-                        // Not stopped: a failed stop, or (should core ever report neither) a
-                        // stop that did not happen. Either way it is still billing.
+                        // Not stopped: still billing.
                         let error = decision.error.unwrap_or_else(|| {
                             Error::new(ErrorKind::Other)
                                 .detail("the cost guard decided to stop it but no stop was made")
                         });
-                        let first = !self.sessions.stop_failures.contains_key(&target);
-                        if first {
+                        if !self.sessions.stop_failures.contains_key(&target) {
                             self.toast(
                                 Toast::new(tr_args(
                                     cx,
@@ -578,13 +532,7 @@ impl AppState {
             }
         }
         for target in report.vanished {
-            let label = self
-                .runtime(&target)
-                .map(runtime_label)
-                .unwrap_or_else(|| target.name.clone().unwrap_or_default());
-            let email = self
-                .runtime(&target)
-                .and_then(|runtime| runtime.account_email.clone());
+            let (label, email) = self.runtime_label_and_email(&target);
             self.forget_runtime(&target);
             self.toast(
                 Toast::new(tr_args(cx, keys::VANISHED_TITLE, &[("name", &label)]))
@@ -600,8 +548,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// A stop elsewhere, a provision or a switch changed what runs: list again and refresh
-    /// usage.
     pub(crate) fn after_runtime_change(&mut self, cx: &mut Context<Self>) {
         self.load_runtimes(cx);
         self.refresh_usage_after_change(cx);
@@ -646,9 +592,7 @@ impl AppState {
         cx.notify();
     }
 
-    /// After moving or setting an auto-stop: whether the runtime itself will stop then (its
-    /// watchdog is armed, so it works with the app closed) or only this app will, while open.
-    fn toast_auto_stop(&self, title: gpui::SharedString, armed: bool, cx: &mut Context<Self>) {
+    fn toast_auto_stop(&self, title: SharedString, armed: bool, cx: &mut Context<Self>) {
         let toast = if armed {
             Toast::new(title)
                 .body(tr(cx, keys::PROV_WATCHDOG))
@@ -662,7 +606,6 @@ impl AppState {
         self.toast(toast, cx);
     }
 
-    /// An error toast for a failed action, explained in the user's terms.
     pub(crate) fn toast_error(&self, error: &Error, cx: &mut Context<Self>) {
         let explained = errors::explain(error, false, cx);
         let mut toast = Toast::new(explained.message).severity(Severity::Danger);
@@ -670,11 +613,5 @@ impl AppState {
             toast = toast.body(hint);
         }
         self.toast(toast, cx);
-    }
-}
-
-fn limit_of(concern: &Concern) -> Option<colab_playground_core::guard::Limit> {
-    match concern {
-        Concern::Limit { limit, .. } | Concern::UsageUnknown { limit } => Some(*limit),
     }
 }

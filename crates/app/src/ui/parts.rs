@@ -1,15 +1,18 @@
-//! Small pieces that more than one view draws the same way.
+//! Shared UI building blocks.
+
+use std::rc::Rc;
 
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant},
     motion::Spinner,
+    overlays::Dialog,
     primitives::{Icon, IconName},
     theme::{ActiveTheme, IconSize, TextSize},
     typography::Caption,
 };
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Styled, Window, div,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement,
+    ParentElement, SharedString, Styled, Window, div,
 };
 
 use crate::{
@@ -18,12 +21,11 @@ use crate::{
     ui::tagged,
 };
 
-/// What is drawn over the window and closed by its own buttons.
+type DialogClose = Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(Clone, Copy)]
 pub enum Layer {
-    /// An account dialog (`ui::dialogs`).
     Dialog,
-    /// Any other dialog (`ui::overlays`).
     Overlay,
 }
 
@@ -45,8 +47,13 @@ impl Layer {
         }
     }
 
-    pub fn cancel_button(self, label: SharedString, handle: Entity<AppState>) -> Div {
-        self.cancel_button_when(label, handle, true)
+    pub fn dialog(
+        self,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        handle: &Entity<AppState>,
+    ) -> Dialog {
+        Dialog::new(id, title, self.close(handle))
     }
 
     pub fn cancel_button_when(
@@ -64,12 +71,68 @@ impl Layer {
                 .on_click(move |_, window, cx| close(window, cx)),
         )
     }
+
+    pub fn cancel_action(
+        self,
+        label: SharedString,
+        handle: &Entity<AppState>,
+    ) -> impl FnOnce(DialogClose) -> Div + 'static {
+        self.cancel_action_when(label, handle, true)
+    }
+
+    pub fn cancel_action_when(
+        self,
+        label: SharedString,
+        handle: &Entity<AppState>,
+        enabled: bool,
+    ) -> impl FnOnce(DialogClose) -> Div + 'static {
+        let handle = handle.clone();
+        move |_| self.cancel_button_when(label, handle, enabled)
+    }
+}
+
+pub fn col() -> Div {
+    div().flex().flex_col()
+}
+
+pub fn row() -> Div {
+    div().flex().items_center()
+}
+
+pub fn wrap_row() -> Div {
+    div().flex().flex_wrap().items_center()
+}
+
+pub fn menu_box(child: impl IntoElement, cx: &App) -> Div {
+    div().w(cx.theme().menu_width()).child(child)
+}
+
+pub fn on_state(
+    handle: &Entity<AppState>,
+    act: impl Fn(&mut AppState, &mut Context<AppState>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let handle = handle.clone();
+    move |_, _, cx| handle.update(cx, |state, cx| act(state, cx))
+}
+
+pub fn action_btn(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    handle: &Entity<AppState>,
+    act: impl Fn(&mut AppState, &mut Context<AppState>) + 'static,
+) -> Button {
+    Button::new(id.into(), label).on_click(on_state(handle, act))
+}
+
+pub fn dialog_action(
+    selector: &'static str,
+    button: Button,
+) -> impl FnOnce(DialogClose) -> Div + 'static {
+    move |_| tagged(selector, button)
 }
 
 pub fn busy_line(id: impl Into<ElementId>, text: SharedString) -> Div {
-    div()
-        .flex()
-        .items_center()
+    row()
         .gap_2()
         .child(Spinner::new(id).size(IconSize::Sm))
         .child(Caption::new(text))
@@ -83,28 +146,19 @@ pub fn field_label(label: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(field_label(label, cx))
-        .child(control)
+    col().gap_1().child(field_label(label, cx)).child(control)
 }
 
 /// Has no width and no gap: the views that share it differ in both.
 pub fn captioned(label: SharedString, value: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(Caption::new(label))
-        .child(value)
+    col().child(Caption::new(label)).child(value)
 }
 
-pub fn figure(value: SharedString, size: TextSize, cx: &App) -> Div {
+pub fn figure(value: impl Into<SharedString>, size: TextSize, cx: &App) -> Div {
     div()
         .text_size(cx.theme().text_size(size))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(value)
+        .child(value.into())
 }
 
 pub fn step_icon(icon: IconName, color: Hsla) -> AnyElement {

@@ -17,8 +17,8 @@ use ely_gpui_component::{
     typography::Caption,
 };
 use gpui::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div,
+    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div,
 };
 
 use crate::{
@@ -26,7 +26,11 @@ use crate::{
     i18n::{keys, tr, tr_args},
     route::Route,
     state::{AppState, Load, Op, PluginView, RunPhase, failed_op},
-    ui::{Inputs, error_view, tagged},
+    ui::{
+        Inputs, error_view,
+        parts::{action_btn, figure, row, wrap_row},
+        tagged,
+    },
 };
 
 pub use form::{RUN_DRIVE, RUN_START, RUN_TARGET_DRIVE, hf_result_selector};
@@ -35,16 +39,14 @@ pub use run::{
     RUN_SESSION_UNKNOWN_SELECTOR, RUN_STOP,
 };
 
-/// Selector of the install source's Check button.
 pub const INSTALL_CHECK: &str = "plugin-check";
-/// Selector of the link to the list of community plugins.
 pub const COMMUNITY_LINK: &str = "plugin-community";
 /// Released apps keep opening this path on `main`, so the list must stay where it is.
 pub const COMMUNITY_PLUGINS_PAGE: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
     "/blob/main/docs/COMMUNITY_PLUGINS.md"
 );
-/// Selector of a plugin's card: `plugin <id>`.
+
 pub fn plugin_selector(id: &str) -> String {
     format!("plugin {id}")
 }
@@ -57,11 +59,9 @@ pub fn remove_selector(id: &str) -> String {
 pub fn enable_selector(id: &str) -> String {
     format!("plugin-enabled {id}")
 }
-/// Selector of a plugin's "Show on Overview" switch: `plugin-overview <id>`.
 pub fn overview_selector(id: &str) -> String {
     format!("plugin-overview {id}")
 }
-/// Selector of the card of a folder that failed to load: `plugin-failed <folder>`.
 pub fn failed_selector(folder: &str) -> String {
     format!("plugin-failed {folder}")
 }
@@ -87,37 +87,25 @@ fn list(state: &AppState, handle: &Entity<AppState>, inputs: &Inputs, cx: &App) 
             .plugin(&run.plugin)
             .map(|info| state.plugin_name(info))
             .unwrap_or_else(|| run.plugin.clone());
-        let (severity, text) = match &run.phase {
-            RunPhase::Running => (
-                Severity::Info,
-                tr_args(cx, keys::RUN_BANNER_RUNNING, &[("name", &name)]),
-            ),
-            RunPhase::Ready(_) => (
-                Severity::Success,
-                tr_args(cx, keys::RUN_BANNER_READY, &[("name", &name)]),
-            ),
-            RunPhase::Failed(_) => (
-                Severity::Danger,
-                tr_args(cx, keys::RUN_BANNER_FAILED, &[("name", &name)]),
-            ),
-            RunPhase::Cancelled => (
-                Severity::Info,
-                tr_args(cx, keys::RUN_BANNER_CANCELLED, &[("name", &name)]),
-            ),
+        let (severity, key) = match &run.phase {
+            RunPhase::Running => (Severity::Info, keys::RUN_BANNER_RUNNING),
+            RunPhase::Ready(_) => (Severity::Success, keys::RUN_BANNER_READY),
+            RunPhase::Failed(_) => (Severity::Danger, keys::RUN_BANNER_FAILED),
+            RunPhase::Cancelled => (Severity::Info, keys::RUN_BANNER_CANCELLED),
         };
-        let show = handle.clone();
+        let text = tr_args(cx, key, &[("name", &name)]);
         page = page.child(
-            div()
-                .flex()
-                .items_center()
+            row()
                 .gap_2()
                 .child(div().flex_1().child(InlineMessage::new(severity, text)))
                 .child(
-                    Button::new("plugin-run-show", tr(cx, keys::ACTION_SHOW))
-                        .size(ControlSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            show.update(cx, |state, cx| state.show_plugin_run(cx))
-                        }),
+                    action_btn(
+                        "plugin-run-show",
+                        tr(cx, keys::ACTION_SHOW),
+                        handle,
+                        AppState::show_plugin_run,
+                    )
+                    .size(ControlSize::Sm),
                 ),
         );
     }
@@ -139,28 +127,32 @@ fn list(state: &AppState, handle: &Entity<AppState>, inputs: &Inputs, cx: &App) 
         .child(token_card(state, handle, inputs, cx))
 }
 
+fn labeled_switch(
+    selector: String,
+    switch: Switch,
+    label: SharedString,
+    cx: &App,
+) -> impl IntoElement {
+    row().gap_2().child(tagged(selector, switch)).child(
+        div()
+            .text_size(cx.theme().text_size(TextSize::Sm))
+            .child(label),
+    )
+}
+
 fn plugin_card(
     info: &PluginInfo,
     state: &AppState,
     handle: &Entity<AppState>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let id = info.manifest.id.clone();
-    let name = state.plugin_name(info);
     let tag = state.language().tag();
     let bundled = info.source == PluginSource::Bundled;
     let busy = state.is_busy(Op::PluginChange(crate::state::key_of(&id)));
-    let mut title = div()
-        .flex()
-        .items_center()
+    let mut title = row()
         .gap_2()
-        .child(
-            div()
-                .text_size(theme.text_size(TextSize::Lg))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name),
-        )
+        .child(figure(state.plugin_name(info), TextSize::Lg, cx))
         .child(Caption::new(tr_args(
             cx,
             keys::PLUGIN_VERSION_SHORT,
@@ -172,8 +164,7 @@ fn plugin_card(
     if !info.enabled {
         title = title.child(Badge::new(tr(cx, keys::PLUGIN_OFF)));
     }
-    let toggle = handle.clone();
-    let toggle_id = id.clone();
+    let (toggle, toggle_id) = (handle.clone(), id.clone());
     let enabled = Switch::new(
         SharedString::from(format!("plugin-enabled-{id}")),
         info.enabled,
@@ -181,60 +172,45 @@ fn plugin_card(
     .name(tr(cx, keys::PLUGIN_ENABLED))
     .disabled(busy)
     .on_change(move |on, _, cx| {
-        toggle.update(cx, |state, cx| {
-            state.set_plugin_enabled(toggle_id.clone(), on, cx)
-        })
+        toggle.update(cx, |s, cx| s.set_plugin_enabled(toggle_id.clone(), on, cx))
     });
-    let on_overview = {
-        let (handle, id) = (handle.clone(), id.clone());
-        Switch::new(
-            SharedString::from(format!("plugin-overview-{id}")),
-            state.shown_on_overview(&id),
-        )
-        .name(tr(cx, keys::PLUGIN_ON_OVERVIEW))
-        .on_change(move |on, _, cx| {
-            handle.update(cx, |state, cx| {
-                state.set_shown_on_overview(id.clone(), on, cx)
-            })
-        })
+    let (ov, ov_id) = (handle.clone(), id.clone());
+    let on_overview = Switch::new(
+        SharedString::from(format!("plugin-overview-{id}")),
+        state.shown_on_overview(&id),
+    )
+    .name(tr(cx, keys::PLUGIN_ON_OVERVIEW))
+    .on_change(move |on, _, cx| {
+        ov.update(cx, |s, cx| s.set_shown_on_overview(ov_id.clone(), on, cx))
+    });
+    let remove_id = id.clone();
+    let remove_btn = action_btn(
+        format!("remove-{id}"),
+        tr(cx, keys::ACTION_REMOVE),
+        handle,
+        move |s, cx| s.request_remove_plugin(remove_id.clone(), cx),
+    )
+    .variant(ButtonVariant::Ghost)
+    .size(ControlSize::Sm)
+    .disabled(bundled || busy);
+    let wrap = div().id(SharedString::from(format!("remove-wrap-{id}")));
+    let remove = if bundled {
+        wrap.tooltip(Tooltip::text(tr(cx, keys::PLUGIN_BUILT_IN_REMOVE)))
+            .child(remove_btn)
+    } else {
+        wrap.child(remove_btn)
     };
-    let remove = {
-        let (handle, id) = (handle.clone(), id.clone());
-        let button = Button::new(
-            SharedString::from(format!("remove-{id}")),
-            tr(cx, keys::ACTION_REMOVE),
-        )
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-        .disabled(bundled || busy)
-        .on_click(move |_, _, cx| {
-            handle.update(cx, |state, cx| state.request_remove_plugin(id.clone(), cx))
-        });
-        let wrap = div().id(SharedString::from(format!(
-            "remove-wrap-{}",
-            info.manifest.id
-        )));
-        if bundled {
-            wrap.tooltip(Tooltip::text(tr(cx, keys::PLUGIN_BUILT_IN_REMOVE)))
-                .child(button)
-        } else {
-            wrap.child(button)
-        }
-    };
-    let run = {
-        let (handle, id) = (handle.clone(), id.clone());
-        Button::new(
-            SharedString::from(format!("run-{id}")),
-            tr(cx, keys::PLUGIN_OPEN),
-        )
-        .primary()
-        .size(ControlSize::Sm)
-        .icon(IconName::Rocket)
-        .disabled(!info.enabled)
-        .on_click(move |_, _, cx| {
-            handle.update(cx, |state, cx| state.open_run_form(id.clone(), cx))
-        })
-    };
+    let run_id = id.clone();
+    let run = action_btn(
+        format!("run-{id}"),
+        tr(cx, keys::PLUGIN_OPEN),
+        handle,
+        move |s, cx| s.open_run_form(run_id.clone(), cx),
+    )
+    .primary()
+    .size(ControlSize::Sm)
+    .icon(IconName::Rocket)
+    .disabled(!info.enabled);
     tagged(
         plugin_selector(&id),
         Card::new()
@@ -246,36 +222,21 @@ fn plugin_card(
                     .map(|d| Caption::new(d.to_owned())),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
+                wrap_row()
                     .gap_3()
                     .child(tagged(run_selector(&id), run))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(tagged(enable_selector(&id), enabled))
-                            .child(
-                                div()
-                                    .text_size(theme.text_size(TextSize::Sm))
-                                    .child(tr(cx, keys::PLUGIN_ENABLED)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(tagged(overview_selector(&id), on_overview))
-                            .child(
-                                div()
-                                    .text_size(theme.text_size(TextSize::Sm))
-                                    .child(tr(cx, keys::PLUGIN_ON_OVERVIEW)),
-                            ),
-                    )
+                    .child(labeled_switch(
+                        enable_selector(&id),
+                        enabled,
+                        tr(cx, keys::PLUGIN_ENABLED),
+                        cx,
+                    ))
+                    .child(labeled_switch(
+                        overview_selector(&id),
+                        on_overview,
+                        tr(cx, keys::PLUGIN_ON_OVERVIEW),
+                        cx,
+                    ))
                     .child(tagged(remove_selector(&id), remove)),
             ),
     )
@@ -283,53 +244,19 @@ fn plugin_card(
     .into_any_element()
 }
 
-/// A folder of the plugins directory that holds no plugin this version can load: why, a way to
-/// read it again once fixed, and a way to delete it.
 fn failed_card(
     failure: &PluginFailure,
     state: &AppState,
     handle: &Entity<AppState>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let folder = failure.folder.clone();
     let explained = errors::explain(&failure.error, false, cx);
-    let title = div()
-        .flex()
-        .items_center()
+    let title = row()
         .gap_2()
-        .child(
-            div()
-                .text_size(theme.text_size(TextSize::Lg))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(folder.clone()),
-        )
+        .child(figure(folder.clone(), TextSize::Lg, cx))
         .child(Badge::new(tr(cx, keys::PLUGIN_UNLOADABLE)).tone(Tone::Danger));
-    let check = {
-        let handle = handle.clone();
-        Button::new(
-            SharedString::from(format!("check-failed-{folder}")),
-            tr(cx, keys::ACTION_CHECK_AGAIN),
-        )
-        .size(ControlSize::Sm)
-        .icon(IconName::RefreshCw)
-        .on_click(move |_, _, cx| handle.update(cx, |state, cx| state.refresh_plugins(cx)))
-    };
-    let remove = {
-        let (handle, folder) = (handle.clone(), folder.clone());
-        Button::new(
-            SharedString::from(format!("remove-failed-{folder}")),
-            tr(cx, keys::ACTION_REMOVE),
-        )
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-        .disabled(state.is_busy(failed_op(&folder)))
-        .on_click(move |_, _, cx| {
-            handle.update(cx, |state, cx| {
-                state.request_remove_failed_plugin(folder.clone(), cx)
-            })
-        })
-    };
+    let remove_folder = folder.clone();
     tagged(
         failed_selector(&folder),
         Card::new()
@@ -337,13 +264,31 @@ fn failed_card(
             .child(InlineMessage::new(Severity::Danger, explained.message))
             .children(explained.detail.map(Caption::new))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
+                wrap_row()
                     .gap_3()
-                    .child(tagged(check_failed_selector(&folder), check))
-                    .child(tagged(remove_failed_selector(&folder), remove)),
+                    .child(tagged(
+                        check_failed_selector(&folder),
+                        action_btn(
+                            format!("check-failed-{folder}"),
+                            tr(cx, keys::ACTION_CHECK_AGAIN),
+                            handle,
+                            AppState::refresh_plugins,
+                        )
+                        .size(ControlSize::Sm)
+                        .icon(IconName::RefreshCw),
+                    ))
+                    .child(tagged(
+                        remove_failed_selector(&folder),
+                        action_btn(
+                            format!("remove-failed-{folder}"),
+                            tr(cx, keys::ACTION_REMOVE),
+                            handle,
+                            move |s, cx| s.request_remove_failed_plugin(remove_folder.clone(), cx),
+                        )
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .disabled(state.is_busy(failed_op(&folder))),
+                    )),
             ),
     )
     .w_full()
@@ -356,9 +301,7 @@ fn install_card(
     inputs: &Inputs,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let (check, source) = (handle.clone(), inputs.plugin_source.clone());
-    let busy = state.is_busy(Op::InspectPlugin);
     Card::new()
         .header(
             CardHeader::new(tr(cx, keys::PLUGIN_INSTALL_TITLE))
@@ -380,16 +323,16 @@ fn install_card(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(theme.label_width())
+                        .min_w(cx.theme().label_width())
                         .child(Input::new(&inputs.plugin_source)),
                 )
                 .child(tagged(
                     INSTALL_CHECK,
                     Button::new(INSTALL_CHECK, tr(cx, keys::PLUGIN_CHECK))
-                        .loading(busy)
+                        .loading(state.is_busy(Op::InspectPlugin))
                         .on_click(move |_, _, cx| {
                             let text = source.read(cx).text().to_owned();
-                            check.update(cx, |state, cx| state.inspect_plugin(text, cx))
+                            check.update(cx, |s, cx| s.inspect_plugin(text, cx))
                         }),
                 )),
         )
@@ -403,7 +346,6 @@ fn token_card(
     inputs: &Inputs,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let stored = state.hf_token().ready().copied();
     let status = match state.hf_token() {
         Load::Ready(true) => Badge::new(tr(cx, keys::HF_TOKEN_STORED)).tone(Tone::Success),
@@ -412,9 +354,8 @@ fn token_card(
         _ => Badge::new(tr(cx, keys::SUMMARY_UNKNOWN)),
     };
     let (save, field) = (handle.clone(), inputs.hf_token.clone());
-    let delete = handle.clone();
     let busy = state.is_busy(Op::Secret);
-    let mut row = div()
+    let mut controls = div()
         .flex()
         .flex_wrap()
         .items_end()
@@ -422,7 +363,7 @@ fn token_card(
         .child(
             div()
                 .flex_1()
-                .min_w(theme.label_width())
+                .min_w(cx.theme().label_width())
                 .child(Input::new(&inputs.hf_token)),
         )
         .child(tagged(
@@ -435,15 +376,19 @@ fn token_card(
                     // cleared and the app keeps nothing.
                     let value = field.read(cx).text().to_owned();
                     field.update(cx, |input, cx| input.set_text(String::new(), cx));
-                    save.update(cx, |state, cx| state.save_hf_token(value, cx))
+                    save.update(cx, |s, cx| s.save_hf_token(value, cx))
                 }),
         ));
     if stored == Some(true) {
-        row = row.child(tagged(
+        controls = controls.child(tagged(
             "hf-token-delete",
-            Button::new("hf-token-delete", tr(cx, keys::ACTION_DELETE))
-                .variant(ButtonVariant::Ghost)
-                .on_click(move |_, _, cx| delete.update(cx, |state, cx| state.delete_hf_token(cx))),
+            action_btn(
+                "hf-token-delete",
+                tr(cx, keys::ACTION_DELETE),
+                handle,
+                AppState::delete_hf_token,
+            )
+            .variant(ButtonVariant::Ghost),
         ));
     }
     tagged(
@@ -454,7 +399,7 @@ fn token_card(
                     .description(tr(cx, keys::HF_TOKEN_HINT))
                     .action(status),
             )
-            .child(row),
+            .child(controls),
     )
     .w_full()
     .into_any_element()
