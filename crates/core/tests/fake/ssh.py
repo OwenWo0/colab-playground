@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Fake `ssh` for tunnel tests: records its argv, runs the ProxyCommand (the
-fake `colab ssh --proxy-mode`) and, while that stays connected, listens on the
-`-L` local port. Exits 255 when the proxy fails, like OpenSSH."""
+"""Fake `ssh` for tunnel tests: logs argv, runs ProxyCommand, listens on `-L` local port."""
 
 import json
 import os
@@ -20,15 +18,12 @@ argv = sys.argv[1:]
 with open(os.path.join(STATE, "ssh_calls.jsonl"), "a") as fh:
     fh.write(json.dumps(argv) + "\n")
 
-proxy = None
-local = None
-i = 0
-while i < len(argv):
-    if argv[i] == "-o" and i + 1 < len(argv) and argv[i + 1].startswith("ProxyCommand="):
+proxy, local = None, None
+for i in range(len(argv) - 1):
+    if argv[i] == "-o" and argv[i + 1].startswith("ProxyCommand="):
         proxy = argv[i + 1][len("ProxyCommand="):]
-    if argv[i] == "-L" and i + 1 < len(argv):
+    elif argv[i] == "-L":
         local = int(argv[i + 1].split(":")[1])
-    i += 1
 if proxy is None or local is None:
     sys.stderr.write("fake ssh: missing ProxyCommand or -L\n")
     sys.exit(255)
@@ -53,9 +48,11 @@ srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
     srv.bind(("127.0.0.1", local))
 except OSError:
-    sys.stderr.write("bind [127.0.0.1]:%d: Address already in use\n" % local)
-    sys.stderr.write("channel_setup_fwd_listener_tcpip: cannot listen to port: %d\n" % local)
-    sys.stderr.write("Could not request local forwarding.\n")
+    sys.stderr.write(
+        "bind [127.0.0.1]:%d: Address already in use\n"
+        "channel_setup_fwd_listener_tcpip: cannot listen to port: %d\n"
+        "Could not request local forwarding.\n" % (local, local)
+    )
     stop()
 srv.listen(5)
 srv.settimeout(0.2)

@@ -1,28 +1,9 @@
 #!/usr/bin/env python3
-"""Colab Playground account helper.
+"""Colab Playground account helper (runs under the Colab CLI's Python).
 
-Runs with the Colab CLI's own interpreter (it needs that interpreter's
-``keyring`` and ``google-auth``) and is fed on stdin:
-
-    <cli python> - <op> [args...]
-
-It is started through a fixed loader (``python -c <loader> <op> [args...]``)
-that reads ``<length>\n<source>`` from stdin; the rest of stdin is available
-to operations that take a value (``secret-set``).
-
-It manages the CLI's single OAuth credential slot (keyring service
-``google-colab-cli``, user ``oauth_token``) and a vault of saved credentials in
-the same keyring (service ``colab-playground``, users ``account:<id>`` plus the
-``pending-add`` backup).
-
-Contract: exactly one line ``__CPG_RESULT__ <json>`` on stdout. Google tokens
-never leave this process: no token, refresh token or exception text that could
-contain one is ever printed. Error details carry only exception type names and
-HTTP status codes. App secrets (``secret:<name>``, e.g. a Hugging Face token)
-are the one exception: ``secret-get`` returns the value so the app can pass it
-to ``colab exec --env``; it is never logged or written to disk.
-
-Mechanism adapted from github.com/mizorewww/colab-account-changer (MIT).
+Emits one `__CPG_RESULT__ <json>` line per operation. Google tokens never leave this process:
+never print tokens or raw third-party exception messages. Adapted from
+github.com/mizorewww/colab-account-changer (MIT).
 """
 
 import base64
@@ -44,30 +25,25 @@ TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 CCU_INFO_URL = "https://colab.research.google.com/tun/m/ccu-info"
 XSSI_PREFIX = ")]}'\n"
 LEGACY_TOKEN_PATH = os.path.expanduser("~/.config/colab-cli/token.json")
+CLI_HISTORY_DIR = "~/.config/colab-cli/history"  # HistoryLogger default, independent of --config
+CLI_STATE_PATH = "~/.config/colab-cli/sessions.json"
 READ_TIMEOUT_S = 30.0
 MARKER = "__CPG_RESULT__ "
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 ENDPOINT_RE = re.compile(r"^[A-Za-z0-9._:-]{1,256}$")
 SECRET_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-MAX_SECRET_BYTES = 16384
-# Where the Colab CLI appends every executed cell (its HistoryLogger default;
-# independent of --config). Expanded with the same HOME as the CLI.
-CLI_HISTORY_DIR = "~/.config/colab-cli/history"
-# The CLI's state file when no --config is given: the sessions a user started with the CLI
-# themselves. The app passes a --config of its own to every call, so none of its sessions are here.
-CLI_STATE_PATH = "~/.config/colab-cli/sessions.json"
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+MAX_SECRET_BYTES = 16384
 MIN_REDACT_LEN = 4
+
+_KR_LOCK = threading.Lock()  # serializes OS keyring calls during parallel fetches
+_SERVE_INPUT = None  # per-request stdin payload in persistent `serve` mode
 
 
 class Fail(Exception):
-    """An expected failure with a machine-readable kind."""
-
     def __init__(self, kind, detail="", field=None):
         super().__init__(kind)
-        self.kind = kind
-        self.detail = detail
-        self.field = field
+        self.kind, self.detail, self.field = kind, detail, field
 
 
 def emit(obj):
@@ -75,7 +51,8 @@ def emit(obj):
     sys.stdout.flush()
 
 
-# ---------------------------------------------------------------- keyring
+def _read_op_input(max_bytes):
+    return _SERVE_INPUT[:max_bytes] if _SERVE_INPUT is not None else sys.stdin.buffer.read(max_bytes)
 
 
 def _keyring():
@@ -87,38 +64,15 @@ def _keyring():
         backend = keyring.get_keyring()
     except Exception as exc:  # noqa: BLE001
         raise Fail("keyring_unavailable", "no keyring backend (%s)" % type(exc).__name__)
-    module = type(backend).__module__ or ""
-    if module.endswith(".fail") or type(backend).__name__ == "FailKeyring":
+    if (type(backend).__module__ or "").endswith(".fail") or type(backend).__name__ == "FailKeyring":
         raise Fail("keyring_unavailable", "no usable keyring backend")
     return keyring
-
-
-def _delete_error_types(keyring):
-    try:
-        from keyring.errors import PasswordDeleteError  # noqa: PLC0415
-
-        return (PasswordDeleteError,)
-    except Exception:  # noqa: BLE001
-        return ()
-
-
-# Serializes OS keyring calls when multi-account operations run in parallel.
-_KR_LOCK = threading.Lock()
-# Stdin payload for the current request in persistent `serve` mode (`None` in one-shot mode).
-_SERVE_INPUT = None
-
-
-def _read_op_input(max_bytes):
-    if _SERVE_INPUT is not None:
-        return _SERVE_INPUT[:max_bytes]
-    return sys.stdin.buffer.read(max_bytes)
 
 
 def kr_get(service, user):
     with _KR_LOCK:
         keyring = _keyring()
-        result = []
-        errors = []
+        result, errors = [], []
 
         def run():
             try:
@@ -137,7 +91,7 @@ def kr_get(service, user):
 
 
 def kr_set(service, user, value):
-    # Mutations are synchronous: a timed-out write could land after a rollback.
+    # Synchronous: a timed-out write could land after a rollback.
     with _KR_LOCK:
         keyring = _keyring()
         try:
@@ -149,7 +103,11 @@ def kr_set(service, user, value):
 def kr_delete(service, user):
     with _KR_LOCK:
         keyring = _keyring()
-        ignorable = _delete_error_types(keyring)
+        try:
+            from keyring.errors import PasswordDeleteError  # noqa: PLC0415
+            ignorable = (PasswordDeleteError,)
+        except Exception:  # noqa: BLE001
+            ignorable = ()
         try:
             keyring.delete_password(service, user)
         except ignorable:
@@ -178,7 +136,8 @@ def read_account(account_id):
     return kr_get(VAULT_SERVICE, account_user(account_id))
 
 
-# ---------------------------------------------------------------- tokens
+def pending_backup():
+    return kr_get(VAULT_SERVICE, PENDING_USER)
 
 
 def parse_token(raw):
@@ -195,10 +154,8 @@ def parse_token(raw):
 
 
 def same_identity(a_raw, b_raw):
-    """True when two credentials share a non-empty refresh token and client."""
     try:
-        a = json.loads(a_raw)
-        b = json.loads(b_raw)
+        a, b = json.loads(a_raw), json.loads(b_raw)
     except Exception:  # noqa: BLE001
         return False
     if not isinstance(a, dict) or not isinstance(b, dict):
@@ -207,18 +164,12 @@ def same_identity(a_raw, b_raw):
     return isinstance(rt, str) and bool(rt) and rt == b.get("refresh_token") and a.get("client_id") == b.get("client_id")
 
 
-def credentials(raw):
+def refreshed(raw):
     from google.oauth2.credentials import Credentials  # noqa: PLC0415
 
-    return Credentials.from_authorized_user_info(parse_token(raw))
-
-
-def refreshed(raw):
-    """Returns (credentials, token_json) with a valid access token."""
-    creds = credentials(raw)
+    creds = Credentials.from_authorized_user_info(parse_token(raw))
     if not creds.valid:
         from google.auth.transport.requests import Request  # noqa: PLC0415
-
         try:
             creds.refresh(Request())
         except Exception as exc:  # noqa: BLE001
@@ -227,11 +178,14 @@ def refreshed(raw):
     return creds, raw
 
 
-def tokeninfo_email(access_token):
+def inspect(raw):
     import requests  # noqa: PLC0415
 
+    creds, token_json = refreshed(raw)
+    if not creds.token:
+        raise Fail("login_verification_failed", "no access token after refresh")
     try:
-        response = requests.get(TOKENINFO_URL, params={"access_token": access_token}, timeout=10)
+        response = requests.get(TOKENINFO_URL, params={"access_token": creds.token}, timeout=10)
     except Exception as exc:  # noqa: BLE001
         raise Fail("http", "tokeninfo request failed (%s)" % type(exc).__name__)
     if response.status_code != 200:
@@ -242,15 +196,7 @@ def tokeninfo_email(access_token):
         raise Fail("login_verification_failed", "tokeninfo returned invalid JSON")
     if not isinstance(email, str) or not email:
         raise Fail("login_verification_failed", "token has no verified email")
-    return email
-
-
-def inspect(raw):
-    """Validates, refreshes if needed and resolves the email of a credential."""
-    creds, token_json = refreshed(raw)
-    if not creds.token:
-        raise Fail("login_verification_failed", "no access token after refresh")
-    return token_json, tokeninfo_email(creds.token)
+    return token_json, email
 
 
 def match_known(raw, known):
@@ -263,11 +209,84 @@ def match_known(raw, known):
     return None
 
 
-def pending_backup():
-    return kr_get(VAULT_SERVICE, PENDING_USER)
+def _save_slot(user, raw):
+    token_json, email = inspect(raw)
+    kr_set_verified(VAULT_SERVICE, user, token_json)
+    if token_json != raw:
+        kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
+    return email
 
 
-# ---------------------------------------------------------------- operations
+def _per_account(args, usage, fn):
+    if not args:
+        raise Fail("invalid_input", usage, field="account")
+    slot_raw = read_slot()
+
+    def run_one(account_id):
+        try:
+            item = fn(account_id, slot_raw)
+            item["ok"] = True
+        except Fail as exc:
+            item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
+        except Exception as exc:  # noqa: BLE001
+            item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
+        item["id"] = account_id
+        return item
+
+    unique = list(dict.fromkeys(args))
+    if len(unique) == 1:
+        by_id = {unique[0]: run_one(unique[0])}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
+            by_id = dict(zip(unique, pool.map(run_one, unique)))
+    return {"accounts": [by_id[a] for a in args]}
+
+
+def credential_for(account_id, slot_raw):
+    user = account_user(account_id)
+    saved = read_account(account_id)
+    use_slot = bool(slot_raw and saved and (saved == slot_raw or same_identity(saved, slot_raw)))
+    source = slot_raw if use_slot else saved
+    if not source:
+        raise Fail("account_not_found", "no saved credential", field="account")
+    creds, token_json = refreshed(source)
+    if token_json != source:
+        # Write back only if the slot/vault still holds the same account.
+        if use_slot and same_identity(read_slot(), source):
+            kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
+        if same_identity(read_account(account_id), source):
+            kr_set_verified(VAULT_SERVICE, user, token_json)
+    return creds
+
+
+def colab_client(creds):
+    try:
+        from colab_cli.client import Client, Prod  # noqa: PLC0415
+        from google.auth.transport.requests import AuthorizedSession  # noqa: PLC0415
+        return Client(Prod(), AuthorizedSession(creds))
+    except Exception as exc:  # noqa: BLE001
+        raise Fail("unsupported_cli_version", "colab_cli.client unavailable (%s)" % type(exc).__name__)
+
+
+def _status_of(exc):
+    return getattr(getattr(exc, "response", None), "status_code", None) or getattr(exc, "status_code", None)
+
+
+def _name(value):
+    for attr in ("name", "value"):
+        v = getattr(value, attr, None)
+        if isinstance(v, str):
+            return v
+    return str(value)
+
+
+def _proxy_host(assignment):
+    # Only the host leaves; runtime_proxy_info also carries a token.
+    try:
+        host = urllib.parse.urlsplit(assignment.runtime_proxy_info.url).hostname
+    except Exception:  # noqa: BLE001
+        return None
+    return host if isinstance(host, str) else None
 
 
 def op_status(args):
@@ -298,11 +317,7 @@ def op_adopt(args):
     raw = read_slot()
     if not raw:
         raise Fail("auth_required", "the CLI has no credential")
-    token_json, email = inspect(raw)
-    kr_set_verified(VAULT_SERVICE, user, token_json)
-    if token_json != raw:
-        kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
-    return {"email": email}
+    return {"email": _save_slot(user, raw)}
 
 
 def op_use(args):
@@ -327,7 +342,6 @@ def op_use(args):
     if token_json != target_raw:
         kr_set_verified(VAULT_SERVICE, target_user, token_json)
     if original and current_id:
-        # Keep the outgoing account's (possibly refreshed) credential.
         kr_set_verified(VAULT_SERVICE, account_user(current_id), original)
     try:
         kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
@@ -342,18 +356,15 @@ def op_remove(args):
     if not args:
         raise Fail("invalid_input", "remove <id> [known...]", field="account")
     user = account_user(args[0])
-    raw = read_slot()
-    saved = read_account(args[0])
+    raw, saved = read_slot(), read_account(args[0])
     if raw and saved and (raw == saved or same_identity(raw, saved)):
-        # Removing a duplicate of the active credential is fine as long as
-        # another saved account still holds it.
         if match_known(raw, [k for k in args[1:] if k != args[0]]) is None:
             raise Fail("invalid_input", "cannot remove the active account", field="account")
     kr_delete(VAULT_SERVICE, user)
     return {}
 
 
-def usage_of(account_id, slot_raw):
+def _usage_of(account_id, slot_raw):
     creds = credential_for(account_id, slot_raw)
     from google.auth.transport.requests import AuthorizedSession  # noqa: PLC0415
 
@@ -368,103 +379,23 @@ def usage_of(account_id, slot_raw):
         raise Fail("http", "usage request failed (%s)" % type(exc).__name__)
     if response.status_code != 200:
         raise Fail("http", "usage request returned HTTP %d" % response.status_code)
-    text = response.text
-    if text.startswith(XSSI_PREFIX):
-        text = text[len(XSSI_PREFIX):]
+    text = response.text[len(XSSI_PREFIX):] if response.text.startswith(XSSI_PREFIX) else response.text
     try:
-        value = json.loads(text)
-        balance = float(value.get("currentBalance", value.get("paidComputeUnitsBalance")))
-        rate = float(value["consumptionRateHourly"])
-        assignments = int(value["assignmentsCount"])
+        v = json.loads(text)
+        return {
+            "balance": float(v.get("currentBalance", v.get("paidComputeUnitsBalance"))),
+            "rate": float(v["consumptionRateHourly"]),
+            "assignments": int(v["assignmentsCount"]),
+        }
     except Exception:  # noqa: BLE001
         raise Fail("parse", "unexpected usage response")
-    return {"balance": balance, "rate": rate, "assignments": assignments}
-
-
-def _usage_item(account_id, slot_raw):
-    try:
-        item = usage_of(account_id, slot_raw)
-        item["ok"] = True
-    except Fail as exc:
-        item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
-    except Exception as exc:  # noqa: BLE001
-        item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
-    item["id"] = account_id
-    return item
 
 
 def op_usage(args):
-    """usage <id>...: ccu-info for several saved accounts without switching."""
-    if not args:
-        raise Fail("invalid_input", "usage <id>...", field="account")
-    slot_raw = read_slot()
-    unique = list(dict.fromkeys(args))
-    if len(unique) == 1:
-        by_id = {unique[0]: _usage_item(unique[0], slot_raw)}
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
-            by_id = dict(
-                zip(unique, pool.map(lambda account_id: _usage_item(account_id, slot_raw), unique))
-            )
-    return {"accounts": [by_id[account_id] for account_id in args]}
+    return _per_account(args, "usage <id>...", _usage_of)
 
 
-def credential_for(account_id, slot_raw):
-    """Fresh credentials for a saved account (the slot's copy if it is active)."""
-    user = account_user(account_id)
-    saved = read_account(account_id)
-    use_slot = bool(slot_raw and saved and (saved == slot_raw or same_identity(saved, slot_raw)))
-    source = slot_raw if use_slot else saved
-    if not source:
-        raise Fail("account_not_found", "no saved credential", field="account")
-    creds, token_json = refreshed(source)
-    if token_json != source:
-        # A switch, an add or a removal can land while the refresh is on the
-        # wire: write back only over the same account.
-        if use_slot and same_identity(read_slot(), source):
-            kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
-        if same_identity(read_account(account_id), source):
-            kr_set_verified(VAULT_SERVICE, user, token_json)
-    return creds
-
-
-def colab_client(creds):
-    """The CLI's own API client. Its internals are not a public API: any
-    import or shape mismatch is reported as unsupported_cli_version."""
-    try:
-        from colab_cli.client import Client, Prod  # noqa: PLC0415
-        from google.auth.transport.requests import AuthorizedSession  # noqa: PLC0415
-
-        return Client(Prod(), AuthorizedSession(creds))
-    except Exception as exc:  # noqa: BLE001
-        raise Fail("unsupported_cli_version", "colab_cli.client unavailable (%s)" % type(exc).__name__)
-
-
-def _status_of(exc):
-    response = getattr(exc, "response", None)
-    return getattr(response, "status_code", None) or getattr(exc, "status_code", None)
-
-
-def _name(value):
-    for attr in ("name", "value"):
-        v = getattr(value, attr, None)
-        if isinstance(v, str):
-            return v
-    return str(value)
-
-
-def _proxy_host(assignment):
-    """The host of the runtime's proxy URL, which names its region. Only the host leaves:
-    the proxy info also carries a token. Any surprise leaves the region unknown instead of
-    failing the listing."""
-    try:
-        host = urllib.parse.urlsplit(assignment.runtime_proxy_info.url).hostname
-    except Exception:  # noqa: BLE001
-        return None
-    return host if isinstance(host, str) else None
-
-
-def assignments_of(account_id, slot_raw):
+def _assignments_of(account_id, slot_raw):
     client = colab_client(credential_for(account_id, slot_raw))
     try:
         listed = client.list_assignments()
@@ -475,53 +406,23 @@ def assignments_of(account_id, slot_raw):
         if type(exc).__name__ in ("ValidationError", "AttributeError", "TypeError"):
             raise Fail("unsupported_cli_version", "unexpected assignment shape (%s)" % type(exc).__name__)
         raise Fail("http", "listing runtimes failed (%s)" % type(exc).__name__)
-    out = []
     try:
-        for a in listed:
-            out.append({
-                "endpoint": str(a.endpoint),
-                "accelerator": _name(a.accelerator),
-                "variant": _name(a.variant),
-                "shape": _name(a.machine_shape),
-                "proxy_host": _proxy_host(a),
-            })
+        return {"assignments": [{
+            "endpoint": str(a.endpoint),
+            "accelerator": _name(a.accelerator),
+            "variant": _name(a.variant),
+            "shape": _name(a.machine_shape),
+            "proxy_host": _proxy_host(a),
+        } for a in listed]}
     except Exception as exc:  # noqa: BLE001
         raise Fail("unsupported_cli_version", "unexpected assignment shape (%s)" % type(exc).__name__)
-    return out
-
-
-def _assignments_item(account_id, slot_raw):
-    try:
-        item = {"ok": True, "assignments": assignments_of(account_id, slot_raw)}
-    except Fail as exc:
-        item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
-    except Exception as exc:  # noqa: BLE001
-        item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
-    item["id"] = account_id
-    return item
 
 
 def op_assignments(args):
-    """assignments <id>...: runtimes of several saved accounts, no switching."""
-    if not args:
-        raise Fail("invalid_input", "assignments <id>...", field="account")
-    slot_raw = read_slot()
-    unique = list(dict.fromkeys(args))
-    if len(unique) == 1:
-        by_id = {unique[0]: _assignments_item(unique[0], slot_raw)}
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
-            by_id = dict(
-                zip(
-                    unique,
-                    pool.map(lambda account_id: _assignments_item(account_id, slot_raw), unique),
-                )
-            )
-    return {"accounts": [by_id[account_id] for account_id in args]}
+    return _per_account(args, "assignments <id>...", _assignments_of)
 
 
 def op_unassign(args):
-    """unassign <id> <endpoint>: release a runtime of any saved account."""
     if len(args) != 2:
         raise Fail("invalid_input", "unassign <id> <endpoint>", field="endpoint")
     account_id, endpoint = args
@@ -543,20 +444,16 @@ def op_unassign(args):
     return {"endpoint": endpoint}
 
 
-def secret_user(name):
-    if not SECRET_RE.match(name or ""):
-        raise Fail("invalid_input", "invalid secret name", field="secret")
-    return "secret:" + name
-
-
-def one_secret_name(args, usage):
+def _secret_user(args, usage):
     if len(args) != 1:
         raise Fail("invalid_input", usage, field="secret")
-    return secret_user(args[0])
+    if not SECRET_RE.match(args[0] or ""):
+        raise Fail("invalid_input", "invalid secret name", field="secret")
+    return "secret:" + args[0]
 
 
 def op_secret_set(args):
-    user = one_secret_name(args, "secret-set <name> (value on stdin)")
+    user = _secret_user(args, "secret-set <name> (value on stdin)")
     value = _read_op_input(MAX_SECRET_BYTES + 1)
     if len(value) > MAX_SECRET_BYTES:
         raise Fail("invalid_input", "secret too long", field="secret")
@@ -571,15 +468,15 @@ def op_secret_set(args):
 
 
 def op_secret_get(args):
-    return {"value": kr_get(VAULT_SERVICE, one_secret_name(args, "secret-get <name>"))}
+    return {"value": kr_get(VAULT_SERVICE, _secret_user(args, "secret-get <name>"))}
 
 
 def op_secret_has(args):
-    return {"present": kr_get(VAULT_SERVICE, one_secret_name(args, "secret-has <name>")) is not None}
+    return {"present": kr_get(VAULT_SERVICE, _secret_user(args, "secret-has <name>")) is not None}
 
 
 def op_secret_delete(args):
-    kr_delete(VAULT_SERVICE, one_secret_name(args, "secret-delete <name>"))
+    kr_delete(VAULT_SERVICE, _secret_user(args, "secret-delete <name>"))
     return {}
 
 
@@ -600,41 +497,29 @@ def _redact_json(value, needles):
 
 
 def op_history_redact(args):
-    """history-redact <session>: replace secret values (a JSON list on stdin)
-    with *** in the CLI's history file for that session. The CLI records each
-    executed cell, including the os.environ prelude it builds from --env."""
     if len(args) != 1 or not SESSION_RE.match(args[0]):
         raise Fail("invalid_input", "history-redact <session>", field="session")
-    raw = _read_op_input(1 << 20)
     try:
-        secrets = json.loads(raw.decode("utf-8") or "[]")
+        secrets = json.loads(_read_op_input(1 << 20).decode("utf-8") or "[]")
     except (UnicodeDecodeError, ValueError):
         raise Fail("invalid_input", "secrets must be a JSON list of strings", field="secrets")
     if not isinstance(secrets, list) or not all(isinstance(s, str) for s in secrets):
         raise Fail("invalid_input", "secrets must be a JSON list of strings", field="secrets")
-    values = [s for s in secrets if len(s) >= MIN_REDACT_LEN]
-    # Forms a value can take inside a decoded history string: as printed, as
-    # repr() wrote it into the env prelude, and JSON-escaped inside printed
-    # JSON (the __CPG_RESULT__ line of a poll). Undecodable lines may hold any
-    # of these JSON-escaped once more.
     decoded = set()
-    for s in values:
-        r = repr(s)[1:-1]
-        decoded.update((s, r, json.dumps(s)[1:-1], json.dumps(r)[1:-1]))
-    escaped = set(decoded)
-    for s in list(decoded):
-        escaped.add(json.dumps(s)[1:-1])
+    for s in secrets:
+        if len(s) >= MIN_REDACT_LEN:
+            r = repr(s)[1:-1]
+            decoded.update((s, r, json.dumps(s)[1:-1], json.dumps(r)[1:-1]))
+    escaped = sorted(decoded | {json.dumps(s)[1:-1] for s in decoded}, key=len, reverse=True)
     decoded = sorted(decoded, key=len, reverse=True)
-    escaped = sorted(escaped, key=len, reverse=True)
     path = os.path.join(os.path.expanduser(CLI_HISTORY_DIR), args[0] + ".jsonl")
     try:
         with open(path, "rb") as fh:
-            data = fh.read()
+            lines = fh.read().split(b"\n")
     except FileNotFoundError:
         return {"present": False, "redacted_lines": 0}
     except OSError as exc:
         raise Fail("io", "cannot read the CLI history (%s)" % type(exc).__name__)
-    lines = data.split(b"\n")
     changed = 0
     for i, line in enumerate(lines):
         if not line.strip():
@@ -650,8 +535,7 @@ def op_history_redact(args):
             lines[i] = new.encode("utf-8", "surrogateescape")
             changed += 1
     if changed:
-        directory = os.path.dirname(path)
-        tmp = os.path.join(directory, ".%s.cpg.%d" % (os.path.basename(path), os.getpid()))
+        tmp = os.path.join(os.path.dirname(path), ".%s.cpg.%d" % (os.path.basename(path), os.getpid()))
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "wb") as fh:
@@ -670,21 +554,17 @@ def op_history_redact(args):
 
 
 def _created_epoch(name, endpoint):
-    """When the CLI reported `endpoint` ready under `name`: the latest `session_created` for it
-    in that session's history, which `colab new` writes once the runtime is ready."""
     path = os.path.join(os.path.expanduser(CLI_HISTORY_DIR), name + ".jsonl")
     created = None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                # Most lines are executed cells with their output: skip them unparsed.
                 if '"session_created"' not in line:
                     continue
                 try:
-                    event = json.loads(line)
-                    if event.get("event_type") != "session_created" or event.get("endpoint") != endpoint:
-                        continue
-                    created = datetime.datetime.fromisoformat(event["timestamp"]).timestamp()
+                    ev = json.loads(line)
+                    if ev.get("event_type") == "session_created" and ev.get("endpoint") == endpoint:
+                        created = datetime.datetime.fromisoformat(ev["timestamp"]).timestamp()
                 except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                     continue
     except OSError:
@@ -693,9 +573,6 @@ def _created_epoch(name, endpoint):
 
 
 def op_cli_sessions(args):
-    """cli-sessions <endpoint>...: the runtimes among these that a user started with the CLI,
-    with their names in its default state file and when it reported them ready. Reads local
-    files only; the state file's tokens never leave this process."""
     wanted = {e for e in args if ENDPOINT_RE.match(e)}
     try:
         with open(os.path.expanduser(CLI_STATE_PATH), encoding="utf-8") as fh:
@@ -705,11 +582,7 @@ def op_cli_sessions(args):
     sessions = []
     for name, record in records.items() if isinstance(records, dict) else ():
         endpoint = record.get("endpoint") if isinstance(record, dict) else None
-        if not isinstance(endpoint, str) or endpoint not in wanted:
-            continue
-        # The CLI takes any string as a name and keeps its history in <name>.jsonl: a name that
-        # would leave the history folder, or that no file can have, is not read.
-        if not name or "/" in name or "\0" in name:
+        if not isinstance(endpoint, str) or endpoint not in wanted or not name or "/" in name or "\0" in name:
             continue
         wanted.discard(endpoint)
         item = {"endpoint": endpoint, "name": name}
@@ -736,7 +609,6 @@ def op_begin_add(args):
         kr_set_verified(VAULT_SERVICE, PENDING_USER, NO_TOKEN_SENTINEL)
     kr_delete(COLAB_SERVICE, COLAB_USER)
     if read_slot() is not None:
-        # Could not clear the slot: undo the backup so nothing is pending.
         kr_delete(VAULT_SERVICE, PENDING_USER)
         raise Fail("keyring_unavailable", "could not clear the CLI credential")
     return {"had_token": bool(original)}
@@ -751,16 +623,12 @@ def op_finish_add(args):
     raw = read_slot()
     if not raw:
         raise Fail("login_cancelled", "login did not create a credential")
-    token_json, email = inspect(raw)
-    kr_set_verified(VAULT_SERVICE, user, token_json)
-    if token_json != raw:
-        kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
+    email = _save_slot(user, raw)
     kr_delete(VAULT_SERVICE, PENDING_USER)
     return {"email": email}
 
 
-def op_rollback_add(args):
-    del args
+def op_rollback_add(_args):
     backup = pending_backup()
     if backup is None:
         return {"restored": False}
@@ -818,7 +686,6 @@ def _dispatch(op, args, payload=None):
 
 
 def serve_loop():
-    """Persistent mode: one JSON request per line on stdin, one MARKER line on stdout."""
     hook = getattr(sys, "_cpg_helper_op", None)
     while True:
         raw = sys.stdin.buffer.readline()
@@ -828,8 +695,7 @@ def serve_loop():
             req = json.loads(raw.decode("utf-8"))
             if not isinstance(req, dict):
                 raise ValueError("request must be an object")
-            op = req.get("op", "")
-            args = req.get("args", [])
+            op, args = req.get("op", ""), req.get("args", [])
             if not isinstance(op, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
                 raise ValueError("invalid op or args")
             inp = req.get("input_b64")
