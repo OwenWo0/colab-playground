@@ -100,8 +100,11 @@ def knob(name):
 def helper_op(op, args):
     """Records an account-helper operation in helper_calls.jsonl; one named in the `helper_fails`
     knob then exits at once, before the helper runs."""
+    # Re-sync fake modules so mid-test knob flips (e.g. `cli_api_broken`) take effect in a
+    # persistent helper process too.
+    install_fake_modules()
     with open(os.path.join(STATE, "helper_calls.jsonl"), "a") as fh:
-        fh.write(json.dumps({"op": op, "args": args}) + "\n")
+        fh.write(json.dumps({"op": op, "args": args, "pid": os.getpid()}) + "\n")
     if op in knob("helper_fails"):
         sys.exit(1)
 

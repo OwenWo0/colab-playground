@@ -923,6 +923,11 @@ impl HostChild {
         self.stdin = None;
     }
 
+    /// Takes ownership of the stdin pipe (only with [`StdinMode::Pipe`]).
+    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.stdin.take()
+    }
+
     /// Returns the exit code if the process has exited (`Some(None)` = signal).
     pub fn try_wait(&mut self) -> Option<Option<i32>> {
         if self.exit.is_none()

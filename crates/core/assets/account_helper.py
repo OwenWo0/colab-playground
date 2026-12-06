@@ -25,6 +25,8 @@ to ``colab exec --env``; it is never logged or written to disk.
 Mechanism adapted from github.com/mizorewww/colab-account-changer (MIT).
 """
 
+import base64
+import concurrent.futures
 import datetime
 import json
 import os
@@ -100,45 +102,60 @@ def _delete_error_types(keyring):
         return ()
 
 
+# Serializes OS keyring calls when multi-account operations run in parallel.
+_KR_LOCK = threading.Lock()
+# Stdin payload for the current request in persistent `serve` mode (`None` in one-shot mode).
+_SERVE_INPUT = None
+
+
+def _read_op_input(max_bytes):
+    if _SERVE_INPUT is not None:
+        return _SERVE_INPUT[:max_bytes]
+    return sys.stdin.buffer.read(max_bytes)
+
+
 def kr_get(service, user):
-    keyring = _keyring()
-    result = []
-    errors = []
+    with _KR_LOCK:
+        keyring = _keyring()
+        result = []
+        errors = []
 
-    def run():
-        try:
-            result.append(keyring.get_password(service, user))
-        except BaseException as exc:  # noqa: BLE001
-            errors.append(exc)
+        def run():
+            try:
+                result.append(keyring.get_password(service, user))
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
 
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    thread.join(READ_TIMEOUT_S)
-    if thread.is_alive():
-        raise Fail("keyring_unavailable", "keyring read timed out (locked?)")
-    if errors:
-        raise Fail("keyring_unavailable", "keyring read failed (%s)" % type(errors[0]).__name__)
-    return result[0]
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(READ_TIMEOUT_S)
+        if thread.is_alive():
+            raise Fail("keyring_unavailable", "keyring read timed out (locked?)")
+        if errors:
+            raise Fail("keyring_unavailable", "keyring read failed (%s)" % type(errors[0]).__name__)
+        return result[0]
 
 
 def kr_set(service, user, value):
     # Mutations are synchronous: a timed-out write could land after a rollback.
-    keyring = _keyring()
-    try:
-        keyring.set_password(service, user, value)
-    except Exception as exc:  # noqa: BLE001
-        raise Fail("keyring_unavailable", "keyring write failed (%s)" % type(exc).__name__)
+    with _KR_LOCK:
+        keyring = _keyring()
+        try:
+            keyring.set_password(service, user, value)
+        except Exception as exc:  # noqa: BLE001
+            raise Fail("keyring_unavailable", "keyring write failed (%s)" % type(exc).__name__)
 
 
 def kr_delete(service, user):
-    keyring = _keyring()
-    ignorable = _delete_error_types(keyring)
-    try:
-        keyring.delete_password(service, user)
-    except ignorable:
-        pass
-    except Exception as exc:  # noqa: BLE001
-        raise Fail("keyring_unavailable", "keyring delete failed (%s)" % type(exc).__name__)
+    with _KR_LOCK:
+        keyring = _keyring()
+        ignorable = _delete_error_types(keyring)
+        try:
+            keyring.delete_password(service, user)
+        except ignorable:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            raise Fail("keyring_unavailable", "keyring delete failed (%s)" % type(exc).__name__)
 
 
 def kr_set_verified(service, user, value):
@@ -364,30 +381,40 @@ def usage_of(account_id, slot_raw):
     return {"balance": balance, "rate": rate, "assignments": assignments}
 
 
+def _usage_item(account_id, slot_raw):
+    try:
+        item = usage_of(account_id, slot_raw)
+        item["ok"] = True
+    except Fail as exc:
+        item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
+    except Exception as exc:  # noqa: BLE001
+        item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
+    item["id"] = account_id
+    return item
+
+
 def op_usage(args):
     """usage <id>...: ccu-info for several saved accounts without switching."""
     if not args:
         raise Fail("invalid_input", "usage <id>...", field="account")
     slot_raw = read_slot()
-    results = []
-    for account_id in args:
-        try:
-            item = usage_of(account_id, slot_raw)
-            item["ok"] = True
-        except Fail as exc:
-            item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
-        except Exception as exc:  # noqa: BLE001
-            item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
-        item["id"] = account_id
-        results.append(item)
-    return {"accounts": results}
+    unique = list(dict.fromkeys(args))
+    if len(unique) == 1:
+        by_id = {unique[0]: _usage_item(unique[0], slot_raw)}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
+            by_id = dict(
+                zip(unique, pool.map(lambda account_id: _usage_item(account_id, slot_raw), unique))
+            )
+    return {"accounts": [by_id[account_id] for account_id in args]}
 
 
 def credential_for(account_id, slot_raw):
     """Fresh credentials for a saved account (the slot's copy if it is active)."""
     user = account_user(account_id)
-    use_slot = slot_raw is not None and match_known(slot_raw, [account_id]) == account_id
-    source = slot_raw if use_slot else read_account(account_id)
+    saved = read_account(account_id)
+    use_slot = bool(slot_raw and saved and (saved == slot_raw or same_identity(saved, slot_raw)))
+    source = slot_raw if use_slot else saved
     if not source:
         raise Fail("account_not_found", "no saved credential", field="account")
     creds, token_json = refreshed(source)
@@ -463,22 +490,34 @@ def assignments_of(account_id, slot_raw):
     return out
 
 
+def _assignments_item(account_id, slot_raw):
+    try:
+        item = {"ok": True, "assignments": assignments_of(account_id, slot_raw)}
+    except Fail as exc:
+        item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
+    except Exception as exc:  # noqa: BLE001
+        item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
+    item["id"] = account_id
+    return item
+
+
 def op_assignments(args):
     """assignments <id>...: runtimes of several saved accounts, no switching."""
     if not args:
         raise Fail("invalid_input", "assignments <id>...", field="account")
     slot_raw = read_slot()
-    results = []
-    for account_id in args:
-        try:
-            item = {"ok": True, "assignments": assignments_of(account_id, slot_raw)}
-        except Fail as exc:
-            item = {"ok": False, "error": {"kind": exc.kind, "detail": exc.detail}}
-        except Exception as exc:  # noqa: BLE001
-            item = {"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}}
-        item["id"] = account_id
-        results.append(item)
-    return {"accounts": results}
+    unique = list(dict.fromkeys(args))
+    if len(unique) == 1:
+        by_id = {unique[0]: _assignments_item(unique[0], slot_raw)}
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(unique), 8)) as pool:
+            by_id = dict(
+                zip(
+                    unique,
+                    pool.map(lambda account_id: _assignments_item(account_id, slot_raw), unique),
+                )
+            )
+    return {"accounts": [by_id[account_id] for account_id in args]}
 
 
 def op_unassign(args):
@@ -518,7 +557,7 @@ def one_secret_name(args, usage):
 
 def op_secret_set(args):
     user = one_secret_name(args, "secret-set <name> (value on stdin)")
-    value = sys.stdin.buffer.read(MAX_SECRET_BYTES + 1)
+    value = _read_op_input(MAX_SECRET_BYTES + 1)
     if len(value) > MAX_SECRET_BYTES:
         raise Fail("invalid_input", "secret too long", field="secret")
     try:
@@ -566,7 +605,7 @@ def op_history_redact(args):
     executed cell, including the os.environ prelude it builds from --env."""
     if len(args) != 1 or not SESSION_RE.match(args[0]):
         raise Fail("invalid_input", "history-redact <session>", field="session")
-    raw = sys.stdin.buffer.read(1 << 20)
+    raw = _read_op_input(1 << 20)
     try:
         secrets = json.loads(raw.decode("utf-8") or "[]")
     except (UnicodeDecodeError, ValueError):
@@ -756,13 +795,14 @@ OPS = {
 }
 
 
-def main(argv):
-    op = argv[0] if argv else ""
+def _dispatch(op, args, payload=None):
+    global _SERVE_INPUT  # noqa: PLW0603
     handler = OPS.get(op)
+    _SERVE_INPUT = payload
     try:
         if handler is None:
             raise Fail("invalid_input", "unknown operation", field="op")
-        result = handler(list(argv[1:]))
+        result = handler(list(args))
         result["ok"] = True
         emit(result)
     except Fail as exc:
@@ -773,6 +813,40 @@ def main(argv):
     except Exception as exc:  # noqa: BLE001
         # Never str(exc): third-party messages can embed credentials.
         emit({"ok": False, "error": {"kind": "other", "detail": type(exc).__name__}})
+    finally:
+        _SERVE_INPUT = None
+
+
+def serve_loop():
+    """Persistent mode: one JSON request per line on stdin, one MARKER line on stdout."""
+    hook = getattr(sys, "_cpg_helper_op", None)
+    while True:
+        raw = sys.stdin.buffer.readline()
+        if not raw:
+            return 0
+        try:
+            req = json.loads(raw.decode("utf-8"))
+            if not isinstance(req, dict):
+                raise ValueError("request must be an object")
+            op = req.get("op", "")
+            args = req.get("args", [])
+            if not isinstance(op, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+                raise ValueError("invalid op or args")
+            inp = req.get("input_b64")
+            payload = base64.b64decode(inp) if inp else b""
+        except Exception as exc:  # noqa: BLE001
+            emit({"ok": False, "error": {"kind": "invalid_input", "detail": type(exc).__name__}})
+            continue
+        if hook is not None:
+            hook(op, args)
+        _dispatch(op, args, payload)
+
+
+def main(argv):
+    op = argv[0] if argv else ""
+    if op == "serve":
+        return serve_loop()
+    _dispatch(op, argv[1:], None)
     return 0
 
 

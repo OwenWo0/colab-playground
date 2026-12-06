@@ -98,6 +98,7 @@ struct State {
     /// CLI records only once it has the runtime.
     starting: Vec<String>,
     toolchain: Option<Toolchain>,
+    helper: Option<(String, Helper)>,
     host_dir: Option<HostPath>,
 }
 
@@ -157,6 +158,7 @@ impl RealBackend {
             active_known: false,
             starting: Vec::new(),
             toolchain: cfg.toolchain.clone(),
+            helper: None,
             host_dir: cfg.host_dir.clone(),
         };
         Ok(RealBackend {
@@ -247,11 +249,19 @@ impl Inner {
     fn helper(&self) -> Result<Helper> {
         let python = self.toolchain()?.helper_python;
         self.keepalive.ensure();
-        Ok(Helper::new(
+        let mut st = self.st();
+        if let Some((cached_python, helper)) = &st.helper
+            && cached_python == &python
+        {
+            return Ok(helper.clone());
+        }
+        let helper = Helper::new(
             self.cfg.host.clone(),
-            python,
+            python.clone(),
             self.cfg.base_env.clone(),
-        ))
+        );
+        st.helper = Some((python, helper.clone()));
+        Ok(helper)
     }
 
     fn known(&self) -> Vec<AccountId> {
