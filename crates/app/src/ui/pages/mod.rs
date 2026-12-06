@@ -64,6 +64,7 @@ pub fn render(
 
 pub const CLI_UPGRADE_NOTICE_SELECTOR: &str = "cli-upgrade-notice";
 pub const CLI_UPGRADE_START_SELECTOR: &str = "cli-upgrade-start";
+pub const CLI_UPGRADE_SETTINGS_SELECTOR: &str = "cli-upgrade-settings";
 pub const CLI_UPGRADE_CHECK_SELECTOR: &str = "cli-upgrade-check";
 pub const CLI_UPGRADE_CANCEL_SELECTOR: &str = "cli-upgrade-cancel";
 
@@ -131,17 +132,28 @@ fn cli_upgrade_banner(state: &AppState, handle: &Entity<AppState>, cx: &App) -> 
             .on_click(move |_, _, cx| cancel.update(cx, AppState::cancel_install)),
         ))
     } else {
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(banner_button(
+        let primary = if state.settings().colab_path.is_some() {
+            banner_button(
+                CLI_UPGRADE_SETTINGS_SELECTOR,
+                tr(cx, keys::NEW_OPEN_SETTINGS),
+                true,
+                handle,
+                AppState::open_host_setting,
+            )
+        } else {
+            banner_button(
                 CLI_UPGRADE_START_SELECTOR,
                 tr(cx, keys::ACTION_UPGRADE_CLI),
                 true,
                 handle,
                 AppState::start_install,
-            ))
+            )
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(primary)
             .child(banner_button(
                 CLI_UPGRADE_CHECK_SELECTOR,
                 tr(cx, keys::ACTION_CHECK_AGAIN),

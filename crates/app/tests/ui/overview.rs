@@ -287,3 +287,32 @@ fn outdated_cli_shows_upgrade_banner_and_upgrades_in_place(cx: &mut TestAppConte
         Some("0.8.1".to_owned())
     );
 }
+
+#[gpui::test]
+fn outdated_custom_colab_path_points_to_settings_instead_of_in_app_upgrade(
+    cx: &mut TestAppContext,
+) {
+    let mut app = TestApp::with(
+        cx,
+        Options {
+            failures: MockFailures {
+                cli_outdated: true,
+                ..MockFailures::default()
+            },
+            ..Options::default()
+        },
+    );
+    app.update_and_draw(|state, cx| {
+        state.set_toolchain(Some("/custom/venv/bin/colab".into()), None, cx);
+    });
+    app.settle();
+
+    assert!(app.shown("cli-upgrade-notice"));
+    assert!(
+        !app.shown("cli-upgrade-start"),
+        "custom colab_path must not offer start_install, which upgrades a different copy"
+    );
+    assert!(app.shown("cli-upgrade-settings"));
+    app.click("cli-upgrade-settings");
+    assert_eq!(app.route(), Route::Settings);
+}
