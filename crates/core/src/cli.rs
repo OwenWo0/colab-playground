@@ -1,3 +1,5 @@
+// Exit codes from `colab` are unreliable (`colab stop` of a missing session and `colab exec` on a
+// remote exception both exit 0), so failures are classified from CLI output messages.
 use std::time::Duration;
 
 use crate::clock::CancelToken;
@@ -236,6 +238,7 @@ pub fn classify_failure(out: &ScriptOutput) -> Error {
     e
 }
 
+// google-colab-cli 0.8.0 wraps uncaught rich tracebacks, so match the exception line start.
 fn allocation_read_timed_out(stderr: &str) -> bool {
     stderr.lines().any(|line| {
         let line = line.trim_start();
@@ -388,6 +391,7 @@ impl Cli {
         parse_usage(&out.stdout)
     }
 
+    // Never pass an existing name: the CLI silently overwrites the local record and orphans the VM.
     pub fn new_session(
         &self,
         state: &HostPath,

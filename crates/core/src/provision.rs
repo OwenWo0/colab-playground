@@ -16,6 +16,7 @@ pub const MAX_ATTEMPTS_CAP: u32 = 8;
 
 pub const WATCHDOG_ATTEMPTS: u32 = 3;
 
+// Wait after killing `colab new` before re-checking for an orphan VM (CLI itself waits 10 s).
 pub const KILL_SETTLE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +260,9 @@ pub fn release(ops: &dyn ProvisionOps, name: &str) -> Result<()> {
         ))
 }
 
+// Waits on `AllocationGate` so another start's unnamed `[?]` runtime is not misidentified as ours;
+// candidate leftovers are snapshotted before waiting so browser runtimes started during the wait
+// are never reaped.
 fn cleanup_failed_create(
     ops: &dyn ProvisionOps,
     name: &str,
@@ -341,6 +345,8 @@ fn new_unnamed(list: &[ServerSession], before: &BTreeSet<String>) -> BTreeSet<St
         .collect()
 }
 
+// Abandoned `colab new` may still receive a VM up to `KILL_SETTLE` later; skips the first look
+// while another request is open so waiting doesn't push the second look past browser-opened VMs.
 fn cleanup_killed_create(
     ops: &dyn ProvisionOps,
     name: &str,

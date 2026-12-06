@@ -227,6 +227,7 @@ const MAX_STDERR_BYTES: usize = 4096;
 #[derive(Debug)]
 struct HelperWorker {
     child: HostChild,
+    // Stdin writes run on a background thread so a full pipe never blocks past deadline/cancel.
     stdin_tx: mpsc::Sender<Vec<u8>>,
     stderr: String,
 }
@@ -372,6 +373,8 @@ pub struct Helper {
     worker: Arc<WorkerSlot>,
 }
 
+// Loader reads `<len>\n<source>` then secret/request payloads from stdin (never argv or env).
+// `-P` keeps cwd out of sys.path so a local file like `json.py` cannot shadow stdlib.
 const RUN_HELPER: &str = r#"exec "$CPG_PY" -P -c 'import sys
 n = int(sys.stdin.buffer.readline())
 src = sys.stdin.buffer.read(n)

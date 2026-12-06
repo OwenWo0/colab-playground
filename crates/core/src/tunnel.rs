@@ -92,6 +92,8 @@ const PROXY_UNSUPPORTED: &str = "[colab-playground] unsupported colab CLI";
 
 pub(crate) const PYTHON_LOADER: &str = "import sys,base64;exec(base64.b64decode(sys.argv.pop(1)))";
 
+// OpenSSH expands `%` tokens in ProxyCommand and runs it through a shell; `-P` keeps cwd out of
+// Python's module path.
 pub fn proxy_command(python: &str, state_file: &HostPath, session: &str) -> String {
     format!(
         "{} -P -c {} {} --config {} ssh --proxy-mode -s {}",
@@ -471,6 +473,9 @@ fn run(ctx: TunnelCtx, spec: TunnelSpec, stop: CancelToken, shared: Arc<Shared>)
     }
 }
 
+// Kill before closing stdin: EOF on stdin makes RUN_SSH's monitor send `ssh` SIGTERM, and an
+// unconnected `ssh` exits without hanging up its ProxyCommand; the wrapper can then exit before
+// `kill` signals the process group, leaving ProxyCommand running.
 fn end_job(child: &mut HostChild) {
     child.kill();
     child.close_stdin();
@@ -630,6 +635,8 @@ impl TunnelManager {
         Ok(())
     }
 
+    // Held across `colab stop`, which drops the session record only at the end; a tunnel starting
+    // before that would make `--proxy-mode` create a new runtime once the record is gone.
     pub fn close_for_stop(&self, account: &AccountId, session: &str) -> StopGuard<'_> {
         let key = (account.clone(), session.to_owned());
         let taken: Vec<Entry> = {

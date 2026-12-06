@@ -1,3 +1,6 @@
+// `colab new` runtimes appear unnamed (`[?]`) until the command returns. Cleanup after a failed
+// start reaps newly-appeared `[?]` runtimes, so it must wait for open requests while requests
+// themselves run side by side.
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 

@@ -25,6 +25,8 @@ fn bad_archive(detail: impl Into<String>) -> Error {
     Error::new(ErrorKind::Parse).detail(detail)
 }
 
+// Lock file is held before the staging directory exists so concurrent app instances running
+// `remove_leftovers` never see an unlocked active staging folder.
 pub struct Staging {
     path: PathBuf,
     _lock: Held,
@@ -122,6 +124,8 @@ fn claim(stage: &Path) -> Option<Held> {
     Some(Held(file))
 }
 
+// Undoes the first rename if the second fails; if undo also fails, `previous` reports where the
+// old version was moved so the caller can preserve it.
 fn swap_aside(target: &Path, new: &Path, aside: &Path) -> Result<()> {
     fs::rename(target, aside).map_err(|e| io_error(e, target))?;
     if let Err(error) = fs::rename(new, target) {
@@ -184,6 +188,7 @@ pub fn unpack_linux(archive: &Path, root: &str, stage: &Path) -> Result<PathBuf>
     Ok(program)
 }
 
+// Same-directory rename is atomic on Linux and lets the running process keep its open inode.
 pub fn swap_binary(binary: &Path, new: &Path) -> Result<()> {
     fs::rename(new, binary).map_err(|e| io_error(e, binary))?;
     if let (Some(from), Some(to)) = (new.parent(), binary.parent()) {

@@ -1,3 +1,5 @@
+// Safety order: verify signed SHA256SUMS before downloading, verify hash before touching installed
+// files, and build download URLs locally from repo + tag rather than trusting reply URLs.
 pub mod download;
 pub mod layout;
 pub mod replace;

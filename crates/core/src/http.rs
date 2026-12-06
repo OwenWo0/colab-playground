@@ -173,6 +173,10 @@ fn addr_bound(addr: SocketAddr) -> bool {
     }
 }
 
+// Connects must run before the bind test: a child process spawned on another thread can inherit
+// the temporary listening socket until `exec`, making a subsequent connect misreport a free port
+// as taken. Checks both IPv4/IPv6 because `localhost` may resolve to `[::1]`, and keeps connects
+// because a Windows bind does not collide with a wildcard listener.
 pub fn local_port_in_use(port: u16, timeout: Duration) -> bool {
     let v4 = SocketAddr::from(([127, 0, 0, 1], port));
     let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));

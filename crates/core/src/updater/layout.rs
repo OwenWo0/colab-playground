@@ -42,6 +42,7 @@ pub enum Unsupported {
     DevelopmentBuild,
     NoDownload,
     NotWritable { folder: String },
+    // macOS runs unzipped apps from a read-only App Translocation copy until moved to Applications.
     Translocated,
     NotInBundle,
     UnexpectedLayout,

@@ -1,3 +1,5 @@
+// The release tag is signed alongside SHA256SUMS because release asset filenames are version-less;
+// without the tag, an older signed list and binary could be replayed for a newer release.
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -20,6 +22,7 @@ pub fn signed_message(tag: &str, sums: &[u8]) -> Vec<u8> {
     message
 }
 
+// Malformed key lines fail rather than skip so a typo cannot silently shrink the trusted key set.
 pub fn parse_keys(text: &str) -> Result<Vec<PublicKey>> {
     text.lines()
         .map(|line| line.split('#').next().unwrap_or_default().trim())

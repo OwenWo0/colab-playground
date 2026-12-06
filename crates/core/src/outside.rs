@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::AccountId;
 
+// `colab new` writes its local record and history only once the runtime is ready (up to ~10 min),
+// so newly listed runtimes are re-looked-up during this window.
 const LOOKUP_WINDOW: Duration = Duration::from_secs(15 * 60);
 
 const LOOKUP_RETRY: Duration = Duration::from_secs(60);

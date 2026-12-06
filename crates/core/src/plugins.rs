@@ -747,6 +747,7 @@ pub fn validate_git_url(url: &str) -> Result<()> {
     Err(bad())
 }
 
+// Disables command/local-file protocols, hooks, and symlinks when cloning untrusted plugin repos.
 pub fn git_clone_args(url: &str, dest: &str) -> Result<Vec<String>> {
     validate_git_url(url)?;
     Ok([
@@ -922,6 +923,7 @@ impl PluginStore {
         })
     }
 
+    // Keeps the enabled flag because a failed folder may collide with a bundled plugin's id.
     pub fn remove_failed(&mut self, folder: &str) -> Result<()> {
         let Some(at) = self.failures.iter().position(|f| f.folder == folder) else {
             return Err(Error::new(ErrorKind::PluginNotFound).with("plugin", folder));

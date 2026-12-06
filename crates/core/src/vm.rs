@@ -73,6 +73,7 @@ print("__CPG_RESULT__ " + json.dumps({{"pid": _p.pid, "run_dir": _d}}))
 
 const LOG_CHUNK: u64 = 16 * 1024;
 const LOG_BACKLOG: u64 = 16 * LOG_CHUNK;
+// A line-split chunk plus its successor together hold >1 chunk, so 2x chunks covers the backlog.
 pub const LOG_BACKLOG_READS: u32 = (2 * LOG_BACKLOG / LOG_CHUNK) as u32;
 
 pub fn plugin_poll_snippet() -> String {
@@ -369,6 +370,7 @@ print("__CPG_RESULT__ " + json.dumps({{"found": _found, "running": _running, "ex
     )
 }
 
+// Grace wait holds the runtime's single Jupyter kernel (and other snippets) for at most this long.
 pub const CODE_STOP_GRACE_SECS: u32 = 5;
 
 pub fn code_stop_snippet() -> String {

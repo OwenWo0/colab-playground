@@ -15,6 +15,7 @@ use crate::host::{HostChild, ScriptOutput, ScriptRequest, Stream, tail};
 use crate::paths::HostPath;
 use crate::sessions::validate_session_name;
 
+// Constant because the CLI embeds this path directly into generated Python.
 pub const MOUNT_POINT: &str = "/content/drive";
 
 const FOLDERS: [&str; 2] = ["MyDrive", "My Drive"];
@@ -29,6 +30,7 @@ const CANCELLED: &str = "[colab-playground] drive mount cancelled";
 const FAILED: &str = "[colab-playground] drive consent failed:";
 const UNSUPPORTED: &str = "[colab-playground] unsupported colab CLI";
 
+// Colab waits 2 min for consent before mounting without it (a retry fixes it); CLI times out at 10 min.
 pub const CONSENT_WAIT: Duration = Duration::from_secs(9 * 60);
 
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(12 * 60);

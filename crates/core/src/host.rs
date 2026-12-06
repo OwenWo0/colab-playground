@@ -56,6 +56,7 @@ pub fn release_target() -> Option<&'static str> {
     }
 }
 
+// Unix canonicalizes so symlinks are not mistaken for the binary; Windows skips it to avoid `\\?\`.
 pub fn current_program() -> std::io::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     if cfg!(unix) {
@@ -80,6 +81,7 @@ pub const BOOTSTRAP: &str = r#"eval "$(printf %s "$1" | { base64 -d 2>/dev/null 
 
 const SCRIPT_NAME: &str = "bash";
 
+// `wait` drops stderr because bash prints job-termination status there, duplicating the exit code.
 const BOOT_BODY: &str = r#"__cpg_d() { printf '%s' "$1" | { base64 -d 2>/dev/null || base64 -D; } && printf x; }
 __cpg_s=$(__cpg_d "$2") || exit 125
 __cpg_s=${__cpg_s%x}
@@ -663,6 +665,7 @@ fn with_shebang_python(script: &str) -> String {
     format!("{SHEBANG_PYTHON}{script}")
 }
 
+// Appends ~/.local/bin because `uv` installs `colab` there and macOS `bash -l` skips zsh profiles.
 const PROBE_SCRIPT: &str = r#"PATH="$PATH:$HOME/.local/bin"
 for t in bash ssh ssh-keygen git uv python3 colab; do
   p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
@@ -1144,6 +1147,7 @@ impl HostChild {
         code
     }
 
+    // Waits for the wrapper's PGID report so an early kill does not miss the job's process group.
     fn await_pgid(&mut self, limit: Duration) -> Option<u32> {
         let deadline = Instant::now() + limit;
         loop {
@@ -1204,6 +1208,8 @@ impl Drop for HostChild {
     }
 }
 
+// `wsl.exe` writes UTF-16LE when it ignores `WSL_UTF8` (inbox stub / older builds); Linux output
+// is UTF-8 without NUL, so a NUL in a high-byte slot identifies UTF-16LE.
 struct LineDecoder {
     utf16: Option<bool>,
     pending: Vec<u8>,
@@ -1294,6 +1300,7 @@ const KEEPALIVE_BUS_WAIT_TENTHS: u32 = 100;
 
 const KEEPALIVE_READY_TIMEOUT: Duration = Duration::from_secs(20);
 
+// Keeps a WSL distro running between commands so its unlocked keyring daemon is not torn down.
 #[derive(Debug)]
 pub struct HostKeepalive {
     host: Host,

@@ -12,6 +12,8 @@ pub const HISTORY_CAPACITY: usize = 120;
 
 const NO_RATE: f64 = 1e-9;
 
+// Runtimes stopped together can drop off Colab's account burn rate at different times, so the rate
+// must hold steady before measuring a session from it.
 const MEASURE_HOLD: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

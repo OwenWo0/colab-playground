@@ -13,6 +13,8 @@ use crate::vm::{self, RunState, RunStatus};
 
 use super::RealBackend;
 
+// Starts fast and backs off to `run_poll_interval` because each poll runs a `colab exec` cell on
+// the runtime's single kernel and appends to the CLI's local history and log.
 const INITIAL_POLL_WAIT: Duration = Duration::from_millis(250);
 
 struct PollBackoff {
