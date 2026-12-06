@@ -1,10 +1,9 @@
-//! Accounts: adding (code, wrong code, cancel), switching with its impact, removing, the
-//! keyring state and the switcher, over the headless mock.
+//! Accounts: adding, switching with impact, removing, keyring errors, and switcher.
 
 use colab_playground::{
-    i18n::keys,
+    i18n::{self, keys},
     route::Route,
-    state::{AccountDialog, AddPhase, Load, RemoveBlock, SignInStatus, sign_in_status},
+    state::{AccountDialog, AddPhase, Load, Op, RemoveBlock, SignInStatus, sign_in_status},
     ui::{
         dialogs::SWITCH_COLAB_MAY_END_SELECTOR,
         pages::accounts::{ADD_SELECTOR, remove_selector, row_selector, switch_selector},
@@ -15,19 +14,14 @@ use colab_playground_core::{
     ErrorKind,
     accounts::AccountsView,
     host::ProbeReport,
-    mock::{MockAccount, MockFailures, MockLoginFailure, MockScenario},
+    mock::{MockAccount, MockLoginFailure, MockScenario},
 };
 use gpui::TestAppContext;
 
 use crate::support::{Options, TestApp};
 
-fn on_accounts(app: &mut TestApp<'_>) {
-    app.click(Route::Accounts.nav_selector());
-    assert_eq!(app.route(), Route::Accounts);
-}
-
 fn dialog(app: &mut TestApp<'_>) -> Option<AccountDialog> {
-    app.read(|state, _| state.dialog().cloned())
+    app.read(|s, _| s.dialog().cloned())
 }
 
 fn add_phase(app: &mut TestApp<'_>) -> Option<AddPhase> {
@@ -38,95 +32,70 @@ fn add_phase(app: &mut TestApp<'_>) -> Option<AddPhase> {
 }
 
 fn emails(app: &mut TestApp<'_>) -> Vec<String> {
-    app.read(|state, _| {
-        state
-            .account_rows()
+    app.read(|s, _| {
+        s.account_rows()
             .iter()
-            .map(|row| row.account.email.clone().unwrap_or_default())
+            .map(|r| r.account.email.clone().unwrap_or_default())
             .collect()
     })
 }
 
 fn active_email(app: &mut TestApp<'_>) -> Option<String> {
-    app.read(|state, _| state.active_email())
+    app.read(|s, _| s.active_email())
 }
 
 fn paste_code(app: &mut TestApp<'_>, code: &str) {
-    app.fill(|inputs| inputs.code.clone(), code);
+    app.fill(|i| i.code.clone(), code);
 }
 
-/// Opens the dialog and gets as far as the code field.
 fn start_adding(app: &mut TestApp<'_>) -> String {
-    on_accounts(app);
+    app.go(Route::Accounts);
     app.click(ADD_SELECTOR);
-    assert_eq!(
-        add_phase(app),
-        Some(AddPhase::Intro),
-        "nothing starts before Continue"
-    );
+    assert_eq!(add_phase(app), Some(AddPhase::Intro));
     app.click("add-continue");
     let Some(AddPhase::Code { url }) = add_phase(app) else {
-        panic!("expected the code step, got {:?}", dialog(app));
+        panic!("expected code step, got {:?}", dialog(app));
     };
     url
 }
 
 #[gpui::test]
 fn adding_an_account_opens_the_browser_and_signs_in_with_the_code(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::signed_out()));
-    assert_eq!(
-        app.read(|state, _| state.sign_in_status()),
-        SignInStatus::SignedOut
-    );
+    let mut app = TestApp::scenario(cx, MockScenario::signed_out());
+    assert_eq!(app.read(|s, _| s.sign_in_status()), SignInStatus::SignedOut);
     let url = start_adding(&mut app);
-    assert_eq!(
-        app.opened_url().as_deref(),
-        Some(url.as_str()),
-        "the browser opened"
-    );
+    assert_eq!(app.opened_url().as_deref(), Some(url.as_str()));
     assert!(app.shown("add-code-field"));
     paste_code(&mut app, "4/0AbCdEf");
     app.click("add-submit");
-    assert_eq!(dialog(&mut app).map(|_| ()), None, "the dialog closes");
+    assert!(dialog(&mut app).is_none());
     assert_eq!(emails(&mut app), ["user1@example.com"]);
     assert_eq!(active_email(&mut app).as_deref(), Some("user1@example.com"));
-    let signed_in = app.cx.update(|_, cx| {
-        colab_playground::i18n::tr_args(cx, keys::ADD_DONE, &[("email", "user1@example.com")])
-            .to_string()
-    });
-    assert!(
-        app.toasts().iter().any(|toast| toast.as_ref() == signed_in),
-        "{:?}",
-        app.toasts()
-    );
+    let signed_in = app
+        .cx
+        .update(|_, cx| i18n::tr_args(cx, keys::ADD_DONE, &[("email", "user1@example.com")]));
+    assert!(app.toasts().contains(&signed_in));
     assert!(app.shown(&row_selector("user1@example.com", true)));
 }
 
 #[gpui::test]
 fn a_wrong_code_says_so_and_starting_again_gets_a_new_page(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            login: Some(MockLoginFailure::InvalidCode),
-            ..MockFailures::default()
-        },
-        ..Options::scenario(MockScenario::single())
-    };
-    let mut app = TestApp::with(cx, options);
+    let mut app = TestApp::with(
+        cx,
+        Options::scenario(MockScenario::single())
+            .fail(|f| f.login = Some(MockLoginFailure::InvalidCode)),
+    );
     start_adding(&mut app);
     paste_code(&mut app, "not-the-code");
     app.click("add-submit");
     let Some(AddPhase::Failed { error }) = add_phase(&mut app) else {
-        panic!("expected a failure, got {:?}", dialog(&mut app));
+        panic!("expected failure, got {:?}", dialog(&mut app));
     };
     assert_eq!(error.kind, ErrorKind::LoginInvalidCode);
-    assert!(app.shown("error-add"), "the error is shown in the dialog");
-    assert_eq!(
-        active_email(&mut app).as_deref(),
-        Some("ada@example.com"),
-        "rolled back"
-    );
+    assert!(app.shown("error-add"));
+    assert_eq!(active_email(&mut app).as_deref(), Some("ada@example.com"));
 
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.click("add-start-again");
     assert!(matches!(add_phase(&mut app), Some(AddPhase::Code { .. })));
     paste_code(&mut app, "4/0good");
@@ -136,43 +105,33 @@ fn a_wrong_code_says_so_and_starting_again_gets_a_new_page(cx: &mut TestAppConte
 
 #[gpui::test]
 fn closing_the_dialog_rolls_back_and_changes_nothing(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     start_adding(&mut app);
     app.click("dialog-cancel");
     assert!(dialog(&mut app).is_none());
     assert_eq!(emails(&mut app), ["ada@example.com"]);
     assert_eq!(active_email(&mut app).as_deref(), Some("ada@example.com"));
-    assert!(!app.read(|state, _| state.is_busy(colab_playground::state::Op::Login)));
+    assert!(!app.read(|s, _| s.is_busy(Op::Login)));
 }
 
 #[gpui::test]
 fn a_click_outside_does_not_throw_a_started_sign_in_away(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    on_accounts(&mut app);
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Accounts);
     app.click(ADD_SELECTOR);
     app.click_outside_dialog();
-    assert!(
-        dialog(&mut app).is_none(),
-        "before it starts, a click outside closes the dialog"
-    );
+    assert!(dialog(&mut app).is_none());
 
     let url = start_adding(&mut app);
-    // As on coming back from the browser.
     app.click_outside_dialog();
-    assert_eq!(
-        add_phase(&mut app),
-        Some(AddPhase::Code { url }),
-        "still waiting for the code"
-    );
-    // Drawn while the code is sent: a headless backend call runs to its end only at the next
-    // settle, which comes after the click has been handled.
-    app.update_and_draw(|state, cx| state.submit_code("4/0AbCdEf".into(), cx));
+    assert_eq!(add_phase(&mut app), Some(AddPhase::Code { url }));
+    app.update_and_draw(|s, cx| s.submit_code("4/0AbCdEf".into(), cx));
     assert!(matches!(
         add_phase(&mut app),
         Some(AddPhase::Submitting { .. })
     ));
     app.click_outside_dialog();
-    assert!(dialog(&mut app).is_none(), "signed in");
+    assert!(dialog(&mut app).is_none());
     assert_eq!(emails(&mut app).len(), 2);
     assert_eq!(active_email(&mut app).as_deref(), Some("user2@example.com"));
 }
@@ -180,31 +139,24 @@ fn a_click_outside_does_not_throw_a_started_sign_in_away(cx: &mut TestAppContext
 #[gpui::test]
 fn switching_shows_what_keeps_running_then_switches(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
-    on_accounts(&mut app);
+    app.go(Route::Accounts);
     app.click(&switch_selector("lin@example.com"));
     let Some(AccountDialog::Switch { impact, .. }) = dialog(&mut app) else {
-        panic!("expected the switch dialog");
+        panic!("expected switch dialog");
     };
     let Load::Ready((impact, _)) = impact else {
-        panic!("expected the impact, got {impact:?}");
+        panic!("expected impact, got {impact:?}");
     };
-    let running: Vec<String> = impact
+    let running: Vec<_> = impact
         .sessions_left_running
         .iter()
-        .map(|session| session.name.clone())
+        .map(|s| &s.name)
         .collect();
     assert_eq!(running.len(), 2, "{running:?}");
-    assert!(running.contains(&"a100-7f3a".to_owned()));
-    assert!(app.shown("switch-impact"), "the dialog lists them");
-    assert!(
-        app.shown(SWITCH_COLAB_MAY_END_SELECTOR),
-        "and says that Colab may end them"
-    );
-    assert_eq!(
-        active_email(&mut app).as_deref(),
-        Some("ada@example.com"),
-        "not yet"
-    );
+    assert!(running.iter().any(|n| n.as_str() == "a100-7f3a"));
+    assert!(app.shown("switch-impact"));
+    assert!(app.shown(SWITCH_COLAB_MAY_END_SELECTOR));
+    assert_eq!(active_email(&mut app).as_deref(), Some("ada@example.com"));
 
     app.click("switch-confirm");
     assert!(dialog(&mut app).is_none());
@@ -238,21 +190,12 @@ fn removing_an_account_asks_first_and_the_active_one_cannot_go(cx: &mut TestAppC
         ],
         runtimes: vec![],
     };
-    let mut app = TestApp::with(cx, Options::scenario(scenario));
-    on_accounts(&mut app);
-    let blocks: Vec<Option<RemoveBlock>> = app.read(|state, _| {
-        state
-            .account_rows()
-            .iter()
-            .map(|row| row.remove_block)
-            .collect()
-    });
+    let mut app = TestApp::scenario(cx, scenario);
+    app.go(Route::Accounts);
+    let blocks: Vec<_> = app.read(|s, _| s.account_rows().iter().map(|r| r.remove_block).collect());
     assert_eq!(blocks, [Some(RemoveBlock::Active), None]);
     app.click(&remove_selector("ada@example.com"));
-    assert!(
-        dialog(&mut app).is_none(),
-        "Remove is disabled on the active account"
-    );
+    assert!(dialog(&mut app).is_none());
 
     app.click(&remove_selector("lin@example.com"));
     assert!(matches!(
@@ -267,34 +210,29 @@ fn removing_an_account_asks_first_and_the_active_one_cannot_go(cx: &mut TestAppC
 #[gpui::test]
 fn an_account_with_runtimes_cannot_be_removed_yet(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
-    let lin = app.read(|state, _| {
-        state
-            .account_rows()
+    let lin = app.read(|s, _| {
+        s.account_rows()
             .into_iter()
-            .find(|row| row.account.email.as_deref() == Some("lin@example.com"))
-            .map(|row| row.remove_block)
+            .find(|r| r.account.email.as_deref() == Some("lin@example.com"))
+            .map(|r| r.remove_block)
     });
     assert_eq!(lin, Some(Some(RemoveBlock::Running)));
 }
 
 #[gpui::test]
 fn an_unreachable_keyring_is_explained_and_checked_again(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            keyring_unavailable: true,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
-    let mut app = TestApp::with(cx, options);
+    let mut app = TestApp::with(
+        cx,
+        Options::default().fail(|f| f.keyring_unavailable = true),
+    );
     assert!(matches!(
-        app.read(|state, _| state.sign_in_status()),
+        app.read(|s, _| s.sign_in_status()),
         SignInStatus::KeyringUnavailable(_)
     ));
-    on_accounts(&mut app);
+    app.go(Route::Accounts);
     assert!(app.shown("accounts-keyring"));
 
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.click("keyring-again");
     assert_eq!(active_email(&mut app).as_deref(), Some("ada@example.com"));
 }

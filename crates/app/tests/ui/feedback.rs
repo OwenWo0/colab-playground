@@ -21,22 +21,17 @@ use colab_playground::{
 use colab_playground_core::{mock::MockScenario, sessions::Accelerator};
 use gpui::TestAppContext;
 
-use crate::support::{ConfigDir, Options, TestApp};
+use crate::support::{Options, TestApp};
 
-/// A single account with nothing running, where `ready` runtimes had come up before.
 fn used(ready: u32) -> Options {
-    Options {
-        config: ConfigDir::TempWith(format!(r#"{{ "ready_count": {ready} }}"#)),
-        ..Options::scenario(MockScenario::single())
-    }
+    Options::scenario(MockScenario::single()).settings(format!(r#"{{ "ready_count": {ready} }}"#))
 }
 
-/// A New session with the defaults, until it is ready; returns its name.
 fn start_session(app: &mut TestApp<'_>) -> String {
-    app.click(Route::Sessions.nav_selector());
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     app.click(NEW_SESSION_START);
-    let phase = app.read(|state, _| state.new_session().map(|session| session.phase.clone()));
+    let phase = app.read(|s, _| s.new_session().map(|ns| ns.phase.clone()));
     let Some(ProvisionPhase::Ready(outcome)) = phase else {
         panic!("expected a ready session, got {phase:?}");
     };
@@ -44,9 +39,8 @@ fn start_session(app: &mut TestApp<'_>) -> String {
     outcome.name
 }
 
-/// "Stop and end billing" on the runtime's card, confirmed.
 fn stop(app: &mut TestApp<'_>, label: &str) {
-    app.click(Route::Sessions.nav_selector());
+    app.go(Route::Sessions);
     app.click(&stop_selector(label));
     app.click(STOP_CONFIRM);
 }
@@ -57,26 +51,26 @@ fn start_and_stop(app: &mut TestApp<'_>) {
 }
 
 fn asking(app: &mut TestApp<'_>) -> bool {
-    let open = app.read(|state, _| matches!(state.overlay(), Some(Overlay::Feedback)));
+    let open = matches!(app.overlay(), Some(Overlay::Feedback));
     assert_eq!(open, app.shown(FEEDBACK_PROMPT), "drawn exactly while open");
     open
 }
 
 #[gpui::test]
 fn it_asks_after_a_few_runtimes_at_the_pause_after_a_stop(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     for _ in 1..READY_BEFORE_ASKING {
         start_and_stop(&mut app);
-        assert!(!asking(&mut app), "too early");
+        assert!(!asking(&mut app));
     }
     let name = start_session(&mut app);
-    assert!(!asking(&mut app), "not while it runs");
+    assert!(!asking(&mut app));
     assert_eq!(
         app.saved_settings().map(|s| s.ready_count),
         Some(READY_BEFORE_ASKING)
     );
     stop(&mut app, &name);
-    assert!(asking(&mut app), "the user just ended their work");
+    assert!(asking(&mut app));
     let saved = app.saved_settings().expect("saved");
     assert_eq!(saved.feedback_asked, 1);
     assert!(saved.feedback_asked_at.is_some());
@@ -86,14 +80,14 @@ fn it_asks_after_a_few_runtimes_at_the_pause_after_a_stop(cx: &mut TestAppContex
 #[gpui::test]
 fn a_deployment_counts_too(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, used(READY_BEFORE_ASKING - 1));
-    app.click(Route::Plugins.nav_selector());
+    app.go(Route::Plugins);
     app.click("plugin-run llama-cpp");
     app.fill(
-        |inputs| inputs.field("repo").expect("the model field"),
+        |i| i.field("repo").expect("model field"),
         "unsloth/Qwen3-0.6B-GGUF",
     );
     app.click(RUN_START);
-    let phase = app.read(|state, _| state.plugin_run().map(|run| run.phase.clone()));
+    let phase = app.read(|s, _| s.plugin_run().map(|r| r.phase.clone()));
     let Some(RunPhase::Ready(outcome)) = phase else {
         panic!("expected a ready run, got {phase:?}");
     };
@@ -101,7 +95,7 @@ fn a_deployment_counts_too(cx: &mut TestAppContext) {
         app.saved_settings().map(|s| s.ready_count),
         Some(READY_BEFORE_ASKING)
     );
-    assert!(!asking(&mut app), "not while the model is served");
+    assert!(!asking(&mut app));
     stop(&mut app, &outcome.session);
     assert!(asking(&mut app));
 }
@@ -113,7 +107,7 @@ fn star_opens_the_project_page_and_ends_the_asks(cx: &mut TestAppContext) {
     assert!(asking(&mut app));
     app.click(FEEDBACK_STAR);
     assert_eq!(app.opened_url().as_deref(), Some(PROJECT_PAGE));
-    assert!(!asking(&mut app), "it closes");
+    assert!(!asking(&mut app));
     assert_eq!(
         app.saved_settings().map(|s| s.feedback_answered),
         Some(true)
@@ -121,7 +115,7 @@ fn star_opens_the_project_page_and_ends_the_asks(cx: &mut TestAppContext) {
 
     app.clock.advance(ASK_AGAIN_AFTER * 2);
     start_and_stop(&mut app);
-    assert!(!asking(&mut app), "never again after an answer");
+    assert!(!asking(&mut app));
 }
 
 #[gpui::test]
@@ -129,7 +123,7 @@ fn give_feedback_opens_a_new_issue(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, used(READY_BEFORE_ASKING));
     start_and_stop(&mut app);
     app.click(FEEDBACK_GIVE);
-    let opened = app.opened_url().expect("a page was opened");
+    let opened = app.opened_url().expect("page opened");
     assert_eq!(opened, feedback_page());
     assert!(opened.starts_with(&format!("{PROJECT_PAGE}/issues/new")));
     assert!(!asking(&mut app));
@@ -144,27 +138,24 @@ fn not_now_asks_once_more_a_while_later_and_then_stops(cx: &mut TestAppContext) 
     let mut app = TestApp::with(cx, used(READY_BEFORE_ASKING));
     start_and_stop(&mut app);
     assert!(asking(&mut app));
-    assert!(!app.read(|state, _| state.feedback_asked_for_the_last_time()));
+    assert!(!app.read(|s, _| s.feedback_asked_for_the_last_time()));
     app.click("overlay-cancel");
     assert!(!asking(&mut app));
-    assert!(app.opened_url().is_none(), "nothing was opened");
+    assert!(app.opened_url().is_none());
 
     start_and_stop(&mut app);
-    assert!(!asking(&mut app), "not again so soon");
+    assert!(!asking(&mut app));
 
     app.clock.advance(ASK_AGAIN_AFTER);
     start_and_stop(&mut app);
-    assert!(asking(&mut app), "asked a second time");
-    assert!(
-        app.read(|state, _| state.feedback_asked_for_the_last_time()),
-        "the way out says it will not ask again"
-    );
+    assert!(asking(&mut app));
+    assert!(app.read(|s, _| s.feedback_asked_for_the_last_time()));
     app.press("escape");
-    assert!(!asking(&mut app), "Escape closes it as well");
+    assert!(!asking(&mut app));
 
     app.clock.advance(ASK_AGAIN_AFTER * 2);
     start_and_stop(&mut app);
-    assert!(!asking(&mut app), "and that was the last time");
+    assert!(!asking(&mut app));
     let saved = app.saved_settings().expect("saved");
     assert_eq!(
         (saved.feedback_asked, saved.feedback_answered),
@@ -174,19 +165,17 @@ fn not_now_asks_once_more_a_while_later_and_then_stops(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn it_waits_until_nothing_runs_on_any_account(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempWith(format!(r#"{{ "ready_count": {READY_BEFORE_ASKING} }}"#)),
-        ..Options::default()
-    };
-    let mut app = TestApp::with(cx, options);
-    // Two sessions and a runtime opened in the browser on the active account, one session on
-    // the other account.
+    let mut app = TestApp::with(
+        cx,
+        Options::default().settings(format!(r#"{{ "ready_count": {READY_BEFORE_ASKING} }}"#)),
+    );
+    // Two sessions and a browser runtime on the active account, one session on the other account.
     for label in ["a100-7f3a", "t4-91c2", "L4"] {
         stop(&mut app, label);
         assert!(!asking(&mut app), "{label}: others still bill");
     }
     stop(&mut app, "cpu-0b5e");
-    assert!(asking(&mut app), "the last one ended");
+    assert!(asking(&mut app));
 }
 
 #[gpui::test]
@@ -194,71 +183,63 @@ fn it_decides_on_the_list_fetched_after_the_stop(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, used(READY_BEFORE_ASKING));
     let name = start_session(&mut app);
     let account = app
-        .read(|state, _| {
-            let view = state.runtimes().ready()?;
-            view.runtimes
+        .read(|s, _| {
+            s.runtimes()
+                .ready()?
+                .runtimes
                 .iter()
-                .find(|runtime| runtime.id.name.as_deref() == Some(name.as_str()))
-                .map(|runtime| runtime.id.account.clone())
+                .find(|r| r.id.name.as_deref() == Some(name.as_str()))
+                .map(|r| r.id.account.clone())
         })
-        .expect("the new session is listed");
-    // Opened in the browser since the last listing: the list shown lacks it while it bills,
-    // as it lacks a runtime whose start finished during the stop.
+        .expect("new session listed");
+    // Opened in the browser since the last listing: the list shown lacks it while it bills.
     let elsewhere = app.mock.add_unmanaged_runtime(&account, Accelerator::T4);
     stop(&mut app, &name);
-    assert!(
-        !asking(&mut app),
-        "the runtime opened elsewhere still bills"
-    );
+    assert!(!asking(&mut app));
 
     let label = app
-        .read(|state, _| {
-            let view = state.runtimes().ready()?;
-            view.runtimes
+        .read(|s, _| {
+            s.runtimes()
+                .ready()?
+                .runtimes
                 .iter()
-                .find(|runtime| runtime.id.endpoint == elsewhere)
+                .find(|r| r.id.endpoint == elsewhere)
                 .map(runtime_label)
         })
-        .expect("listed after the stop");
+        .expect("listed after stop");
     stop(&mut app, &label);
-    assert!(asking(&mut app), "nothing bills any more");
+    assert!(asking(&mut app));
 }
 
 #[gpui::test]
 fn it_asks_after_a_stop_that_returned_during_a_listing(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, used(READY_BEFORE_ASKING));
     let name = start_session(&mut app);
-    app.click(Route::Sessions.nav_selector());
+    app.go(Route::Sessions);
     app.click(&stop_selector(&name));
     // A listing and the stop at once: whichever returns first, the ask comes once a listing
     // that began after the stop is back.
-    app.update(|state, cx| {
-        state.confirm_stop(cx);
-        state.load_runtimes(cx);
+    app.update(|s, cx| {
+        s.confirm_stop(cx);
+        s.load_runtimes(cx);
     });
     assert!(asking(&mut app));
 }
 
 #[gpui::test]
 fn about_offers_feedback_at_any_time(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    app.click(Route::Settings.nav_selector());
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Settings);
     app.click(FEEDBACK_LINK_SELECTOR);
     assert_eq!(app.opened_url(), Some(feedback_page()));
-    assert!(
-        !app.saved_settings().is_some_and(|s| s.feedback_answered),
-        "only an answer to the prompt ends the asks"
-    );
+    assert!(!app.saved_settings().is_some_and(|s| s.feedback_answered));
 }
 
 #[gpui::test]
 fn about_opens_the_sponsor_page(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    app.click(Route::Settings.nav_selector());
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Settings);
     app.click(SPONSOR_LINK_SELECTOR);
     assert_eq!(app.opened_url().as_deref(), Some(SPONSOR_PAGE));
-    assert!(
-        !app.saved_settings().is_some_and(|s| s.feedback_answered),
-        "only an answer to the prompt ends the asks"
-    );
+    assert!(!app.saved_settings().is_some_and(|s| s.feedback_answered));
 }

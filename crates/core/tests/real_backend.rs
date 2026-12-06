@@ -129,10 +129,82 @@ fn fixture() -> Fixture {
     }
 }
 
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn write_json(path: &Path, value: &Value) {
+    std::fs::write(path, value.to_string()).unwrap();
+}
+
+fn run_python(args: &[String]) -> colab_playground_core::host::ScriptOutput {
+    let mut full = Vec::with_capacity(args.len() + 1);
+    full.push("-B".to_owned());
+    full.extend_from_slice(args);
+    Host::Local
+        .run_program(
+            "python3",
+            &full,
+            &[("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())],
+            &nc(),
+            Some(Duration::from_secs(60)),
+        )
+        .unwrap()
+}
+
+fn wait_until(secs: u64, what: &str, mut pred: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !pred() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn tunnel_spec(account: &AccountId, session: &str, local_port: u16) -> TunnelSpec {
+    TunnelSpec {
+        account: account.clone(),
+        session: session.into(),
+        local_port,
+        remote_port: 8000,
+        health_path: None,
+    }
+}
+
+fn wait_tunnel_up(rx: &Receiver<TunnelEvent>) {
+    assert!(
+        wait_for(rx, 60, |e| matches!(
+            e,
+            TunnelEvent::State {
+                state: TunnelState::Up,
+                ..
+            }
+        ))
+        .is_some(),
+        "tunnel never came up"
+    );
+}
+
+fn wait_tunnel_failed(rx: &Receiver<TunnelEvent>, secs: u64) -> Error {
+    match wait_for(rx, secs, |e| {
+        matches!(
+            e,
+            TunnelEvent::State {
+                state: TunnelState::Failed { .. },
+                ..
+            }
+        )
+    }) {
+        Some(TunnelEvent::State {
+            state: TunnelState::Failed { error },
+            ..
+        }) => error,
+        other => panic!("{other:?}"),
+    }
+}
+
 impl Fixture {
     fn server(&self) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.state.join("server.json")).unwrap())
-            .unwrap()
+        read_json(&self.state.join("server.json"))
     }
 
     fn edit_server(&self, f: impl FnOnce(&mut Value)) {
@@ -140,7 +212,7 @@ impl Fixture {
         f(&mut v);
         // Replaced in one step: a fake call can be reading it (`stop_hold` is polled).
         let tmp = self.state.join("server.json.edit");
-        std::fs::write(&tmp, v.to_string()).unwrap();
+        write_json(&tmp, &v);
         std::fs::rename(tmp, self.state.join("server.json")).unwrap();
     }
 
@@ -155,22 +227,45 @@ impl Fixture {
             .unwrap_or_default()
     }
 
+    fn clear_assignments(&self, account: &str) {
+        self.edit_server(|s| s["accounts"][account]["assignments"] = json!({}));
+    }
+
+    fn add_assignment(&self, account: &str, endpoint: &str, value: Value) {
+        self.edit_server(|s| s["accounts"][account]["assignments"][endpoint] = value);
+    }
+
+    fn watchdog_state(&self, account: &str) -> Value {
+        self.assignments(account).values().next().unwrap()["watchdog"].clone()
+    }
+
+    fn restart(&mut self) {
+        self.b = RealBackend::new(self.cfg.clone()).unwrap();
+    }
+
     fn slot(&self) -> String {
-        let v: Value = serde_json::from_str(
-            &std::fs::read_to_string(self.state.join("keyring.json")).unwrap(),
-        )
-        .unwrap();
-        v["google-colab-cli\u{0}oauth_token"]
+        read_json(&self.state.join("keyring.json"))["google-colab-cli\u{0}oauth_token"]
             .as_str()
             .unwrap_or_default()
             .to_owned()
     }
 
-    fn calls(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.state.join("calls.jsonl"))
+    fn jsonl(&self, file: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.state.join(file))
             .unwrap_or_default()
             .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        self.jsonl("calls.jsonl")
+    }
+
+    fn argv_calls(&self) -> Vec<Vec<String>> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| serde_json::from_value(c["argv"].clone()).ok())
             .collect()
     }
 
@@ -186,10 +281,8 @@ impl Fixture {
 
     /// `(op, pid)` for every account-helper operation recorded in `helper_calls.jsonl`.
     fn helper_call_pids(&self) -> Vec<(String, u64)> {
-        std::fs::read_to_string(self.state.join("helper_calls.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        self.jsonl("helper_calls.jsonl")
+            .into_iter()
             .map(|c| {
                 (
                     c["op"].as_str().unwrap().to_owned(),
@@ -199,15 +292,17 @@ impl Fixture {
             .collect()
     }
 
-    /// The arguments of every `cli-sessions` the account helper ran, in order.
-    fn cli_lookups(&self) -> Vec<Vec<String>> {
-        std::fs::read_to_string(self.state.join("helper_calls.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .filter(|c| c["op"] == "cli-sessions")
+    fn helper_ops(&self, op: &str) -> Vec<Vec<String>> {
+        self.jsonl("helper_calls.jsonl")
+            .into_iter()
+            .filter(|c| c["op"] == op)
             .map(|c| serde_json::from_value(c["args"].clone()).unwrap())
             .collect()
+    }
+
+    /// The arguments of every `cli-sessions` the account helper ran, in order.
+    fn cli_lookups(&self) -> Vec<Vec<String>> {
+        self.helper_ops("cli-sessions")
     }
 
     /// A runtime on `account` that a user started with the Colab CLI as `name`: its record in the
@@ -270,28 +365,59 @@ impl Fixture {
 
     /// Every `colab exec` that started the watchdog (only the start sends hooks).
     fn watchdog_starts(&self) -> Vec<Vec<String>> {
-        self.calls()
+        self.argv_calls()
             .into_iter()
-            .filter_map(|c| {
-                let argv: Vec<String> = serde_json::from_value(c["argv"].clone()).ok()?;
-                argv.iter()
-                    .any(|a| a.starts_with("CPG_WD_HOOKS="))
-                    .then_some(argv)
-            })
+            .filter(|argv| argv.iter().any(|a| a.starts_with("CPG_WD_HOOKS=")))
             .collect()
     }
 
-    fn listed_watchdog(&self, name: &str) -> (Runtime, WatchdogInfo) {
-        let rt = self
-            .b
+    fn runtime(&self, name: &str) -> Runtime {
+        self.b
             .runtimes(&nc())
             .unwrap()
             .runtimes
             .into_iter()
             .find(|r| r.id.name.as_deref() == Some(name))
-            .unwrap();
+            .unwrap()
+    }
+
+    fn runtime_by_endpoint(&self, endpoint: &str) -> Runtime {
+        let rt = self.b.runtimes(&nc()).unwrap();
+        assert!(rt.errors.is_empty(), "{:?}", rt.errors);
+        rt.runtimes
+            .into_iter()
+            .find(|r| r.id.endpoint == endpoint)
+            .unwrap()
+    }
+
+    fn listed_watchdog(&self, name: &str) -> (Runtime, WatchdogInfo) {
+        let rt = self.runtime(name);
         let wd = rt.tracked.as_ref().unwrap().watchdog.clone().unwrap();
         (rt, wd)
+    }
+
+    fn llama_spec(&self, api_key: Option<&str>) -> PluginRunSpec {
+        let mut spec = self.b.plugin_run_template("llama-cpp").unwrap();
+        spec.inputs.insert(
+            "repo".into(),
+            InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
+        );
+        if let Some(key) = api_key {
+            spec.inputs
+                .insert("api_key".into(), InputValue::Text(key.into()));
+        }
+        spec
+    }
+
+    fn drop_ledger_endpoint(&mut self, account: &AccountId) -> (PathBuf, PathBuf, String) {
+        let state_file = self.state_file(account);
+        let state = std::fs::read_to_string(&state_file).unwrap();
+        let ledger_file = self.cfg.local_dir.join("ledger.json");
+        let mut ledger = read_json(&ledger_file);
+        ledger[0]["endpoint"] = Value::Null;
+        write_json(&ledger_file, &ledger);
+        self.restart();
+        (state_file, ledger_file, state)
     }
 
     fn provision(
@@ -409,12 +535,14 @@ fn per_account_state_files_switching_and_cross_account_stop() {
         );
     }
     // Runtimes of every account, managed or not, can be listed and stopped.
-    f.edit_server(|s| {
-        s["accounts"]["alice"]["assignments"]["browser-1"] = json!({
+    f.add_assignment(
+        "alice",
+        "browser-1",
+        json!({
             "accelerator": "L4", "variant": "GPU", "shape": "STANDARD",
             "proxy_url": "https://8080-browser-1-b.europe-west4.prod.r.colab.dev"
-        });
-    });
+        }),
+    );
     let rt = f.b.runtimes(&nc()).unwrap();
     assert!(rt.errors.is_empty(), "{:?}", rt.errors);
     assert_eq!(rt.runtimes.len(), 3);
@@ -614,7 +742,6 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     spec.guard.idle_timeout = Some(Duration::from_secs(900));
     let (tx, _rx) = channel();
     f.b.provision(spec, tx, &nc()).unwrap();
-    let vm = |f: &Fixture| f.assignments("alice").values().next().unwrap()["watchdog"].clone();
     assert_eq!(f.watchdog_starts().len(), 1);
     let (rt, wd) = f.listed_watchdog("wd");
     assert!(wd.armed && !wd.cancelled);
@@ -625,7 +752,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     let (rt, wd) = f.listed_watchdog("wd");
     assert!(!wd.armed && wd.cancelled);
     assert_eq!(rt.auto_stop_at, None);
-    assert_eq!(vm(&f)["running"], false);
+    assert_eq!(f.watchdog_state("alice")["running"], false);
 
     let hour = Duration::from_secs(3600);
     let info = f.b.set_auto_stop(&rt.id, hour, &nc()).unwrap().watchdog;
@@ -640,9 +767,9 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
     ] {
         assert!(starts[1].contains(&env.to_owned()), "{:?}", starts[1]);
     }
-    assert_eq!(vm(&f)["running"], true);
-    assert_eq!(vm(&f)["cancelled"], false);
-    assert_eq!(vm(&f)["idle_timeout_s"], 900.0);
+    assert_eq!(f.watchdog_state("alice")["running"], true);
+    assert_eq!(f.watchdog_state("alice")["cancelled"], false);
+    assert_eq!(f.watchdog_state("alice")["idle_timeout_s"], 900.0);
     let (rt, wd) = f.listed_watchdog("wd");
     assert_eq!(wd, info, "the listing shows the last known state");
     let tracked = rt.tracked.clone().unwrap();
@@ -709,7 +836,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
             .watchdog
             .armed
     );
-    assert_eq!(vm(&f)["running"], true);
+    assert_eq!(f.watchdog_state("alice")["running"], true);
 }
 
 /// Extend adds to the stop the runtime has when the call is made, so two in a
@@ -718,9 +845,7 @@ fn set_auto_stop_after_cancel_starts_the_watchdog_again() {
 fn extend_adds_to_the_stop_the_session_has_at_that_moment() {
     let f = fixture();
     f.adopt_alice();
-    let spec = ProvisionSpec::new("ext", Accelerator::T4, &Defaults::default());
-    let (tx, _rx) = channel();
-    f.b.provision(spec, tx, &nc()).unwrap();
+    f.provision("ext", Accelerator::T4);
     let (rt, _) = f.listed_watchdog("ext");
     let left = rt.auto_stop_at.unwrap().duration_since(f.b.now()).unwrap();
     // The fake VM's clock runs while the backend's stands still, and the
@@ -764,24 +889,14 @@ fn extend_adds_to_the_stop_the_session_has_at_that_moment() {
 fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
     let f = fixture();
     f.adopt_alice();
-    let spec = ProvisionSpec::new("due", Accelerator::T4, &Defaults::default());
-    let (tx, _rx) = channel();
-    f.b.provision(spec, tx, &nc()).unwrap();
+    f.provision("due", Accelerator::T4);
     let limit = Defaults::default().max_runtime.unwrap();
     let deadline_sends = |f: &Fixture| {
-        f.calls()
+        f.argv_calls()
             .iter()
-            .filter(|c| {
-                c["argv"].as_array().is_some_and(|argv| {
-                    argv.iter().any(|a| {
-                        a.as_str()
-                            .is_some_and(|a| a.starts_with("CPG_WD_DEADLINE_S="))
-                    })
-                })
-            })
+            .filter(|argv| argv.iter().any(|a| a.starts_with("CPG_WD_DEADLINE_S=")))
             .count()
     };
-    let vm = |f: &Fixture| f.assignments("alice").values().next().unwrap()["watchdog"].clone();
 
     // A fresh runtime has a little less than one runtime limit left (the fake VM's clock
     // runs), so it extends once; after that about two limits are left.
@@ -790,7 +905,7 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
     assert!(set.watchdog.armed);
 
     let (rt, wd) = f.listed_watchdog("due");
-    let (sent, on_vm) = (deadline_sends(&f), vm(&f));
+    let (sent, on_vm) = (deadline_sends(&f), f.watchdog_state("alice"));
     let error = f.b.extend_session_if_due(&rt.id, limit, &nc()).unwrap_err();
     assert!(error.is(ErrorKind::ExtensionNotDue), "{error}");
     assert_eq!(
@@ -798,7 +913,11 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
         sent,
         "nothing was sent to move the deadline"
     );
-    assert_eq!(vm(&f), on_vm, "the watchdog on the runtime is as it was");
+    assert_eq!(
+        f.watchdog_state("alice"),
+        on_vm,
+        "the watchdog on the runtime is as it was"
+    );
     assert_eq!(f.watchdog_starts().len(), 1);
     let (after, wd_after) = f.listed_watchdog("due");
     assert_eq!(wd_after, wd, "the ledger keeps the watchdog it had");
@@ -818,17 +937,18 @@ fn an_extension_when_due_is_refused_without_moving_the_runtimes_deadline() {
 fn an_auto_stop_if_none_is_refused_without_moving_the_runtimes_deadline() {
     let f = fixture();
     f.adopt_alice();
-    let spec = ProvisionSpec::new("none", Accelerator::T4, &Defaults::default());
-    let (tx, _rx) = channel();
-    f.b.provision(spec, tx, &nc()).unwrap();
+    f.provision("none", Accelerator::T4);
     let limit = Defaults::default().max_runtime.unwrap();
-    let vm = |f: &Fixture| f.assignments("alice").values().next().unwrap()["watchdog"].clone();
 
     let (rt, wd) = f.listed_watchdog("none");
-    let on_vm = vm(&f);
+    let on_vm = f.watchdog_state("alice");
     let error = f.b.set_auto_stop_if_none(&rt.id, limit, &nc()).unwrap_err();
     assert!(error.is(ErrorKind::HasAutoStop), "{error}");
-    assert_eq!(vm(&f), on_vm, "the watchdog on the runtime is as it was");
+    assert_eq!(
+        f.watchdog_state("alice"),
+        on_vm,
+        "the watchdog on the runtime is as it was"
+    );
     let (after, wd_after) = f.listed_watchdog("none");
     assert_eq!(wd_after, wd, "the ledger keeps the watchdog it had");
     assert_eq!(after.auto_stop_at, rt.auto_stop_at);
@@ -876,7 +996,7 @@ fn staged_plugin_copies_do_not_outlive_their_preview() {
     f.b.inspect_plugin_folder(&src).unwrap();
     std::fs::create_dir_all(staging.join("git-0123456789abcdef").join(".git")).unwrap();
     assert_eq!(staged().len(), 2);
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.restart();
     assert!(staged().is_empty());
 
     let preview = f.b.inspect_plugin_folder(&src).unwrap();
@@ -893,15 +1013,10 @@ fn plugin_run_passes_secrets_only_via_env_and_redacts_them() {
     f.adopt_alice();
     f.b.set_secret("hf_token", "hf_SECRET123", &nc()).unwrap();
     assert!(f.b.has_secret("hf_token", &nc()).unwrap());
-    let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-    );
-    spec.inputs
-        .insert("api_key".into(), InputValue::Text("sk-SECRET456".into()));
     let (tx, rx) = channel();
-    let out = f.b.run_plugin(spec, tx, &nc()).unwrap();
+    let out =
+        f.b.run_plugin(f.llama_spec(Some("sk-SECRET456")), tx, &nc())
+            .unwrap();
     assert_eq!(out.status.state, RunState::Ready);
     assert_eq!(out.endpoints[0].remote_port, 8000);
     let events: Vec<PluginRunEvent> = rx.try_iter().collect();
@@ -958,11 +1073,7 @@ fn plugin_run_passes_secrets_only_via_env_and_redacts_them() {
     // A failing stage stops the session provisioned for the run.
     f.knob("plugin_fail_stage", json!("download"));
     let before = f.assignments("alice").len();
-    let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-    );
+    let mut spec = f.llama_spec(None);
     if let RunTarget::Provision(p) = &mut spec.target {
         p.accelerator = Accelerator::T4;
     }
@@ -972,11 +1083,10 @@ fn plugin_run_passes_secrets_only_via_env_and_redacts_them() {
     assert_eq!(err.param("stage"), Some("download"));
     assert!(!leaked(err.param("message").unwrap_or_default()));
     let failed_session = f
-        .calls()
+        .argv_calls()
         .iter()
         .rev()
-        .find_map(|c| {
-            let argv: Vec<String> = serde_json::from_value(c["argv"].clone()).ok()?;
+        .find_map(|argv| {
             let i = argv.iter().position(|a| a == "exec")?;
             (argv.get(i + 1)? == "-s").then(|| argv[i + 2].clone())
         })
@@ -1006,14 +1116,9 @@ fn plugin_run_shows_the_whole_log_without_waiting_for_what_is_already_written() 
             f.knob("plugin_fail_stage", json!("download"));
             f.knob("plugin_log_skipped", json!(3000));
         }
-        let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
-        spec.inputs.insert(
-            "repo".into(),
-            InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-        );
         let (tx, rx) = channel();
         let before = f.cfg.clock.now();
-        match f.b.run_plugin(spec, tx, &nc()) {
+        match f.b.run_plugin(f.llama_spec(None), tx, &nc()) {
             Ok(out) => assert!(!fail && out.status.state == RunState::Ready),
             Err(e) => assert!(fail && e.is(ErrorKind::PluginRunFailed), "{e:?}"),
         }
@@ -1060,11 +1165,7 @@ fn plugin_run_cancelled_while_its_last_log_lines_are_read_ends_as_cancelled() {
     let f = fixture();
     f.adopt_alice();
     f.knob("plugin_log_backlog", json!(6));
-    let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-    );
+    let spec = f.llama_spec(None);
     let (tx, rx) = channel();
     let cancel = CancelToken::new();
     let watcher = {
@@ -1093,28 +1194,14 @@ fn llama_run(
     f: &Fixture,
     api_key: Option<&str>,
 ) -> colab_playground_core::backend::PluginRunOutcome {
-    let mut spec = f.b.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-    );
-    if let Some(key) = api_key {
-        spec.inputs
-            .insert("api_key".into(), InputValue::Text(key.into()));
-    }
     let (tx, _rx) = channel();
-    f.b.run_plugin(spec, tx, &nc()).unwrap()
+    f.b.run_plugin(f.llama_spec(api_key), tx, &nc()).unwrap()
 }
 
 /// The app was closed while the run's runtime kept running, and started again.
 fn restart_and_find(f: &mut Fixture, session: &str) -> Runtime {
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
-    f.b.runtimes(&nc())
-        .unwrap()
-        .runtimes
-        .into_iter()
-        .find(|r| r.id.name.as_deref() == Some(session))
-        .expect("the run's runtime is listed")
+    f.restart();
+    f.runtime(session)
 }
 
 #[test]
@@ -1235,9 +1322,8 @@ impl Fixture {
 
     /// The argv of every `colab drivemount`.
     fn drivemounts(&self) -> Vec<Vec<String>> {
-        self.calls()
+        self.argv_calls()
             .into_iter()
-            .filter_map(|c| serde_json::from_value::<Vec<String>>(c["argv"].clone()).ok())
             .filter(|argv| argv.iter().any(|a| a == "drivemount"))
             .collect()
     }
@@ -1474,11 +1560,9 @@ fn a_run_stopped_once_colab_has_the_consent_leaves_drive_on_record() {
     let spec = f.drive_run(true, Some("drv1"));
     let run = std::thread::spawn(move || b.run_plugin(spec, tx, &token));
     // On record while the mount still runs.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !f.drive_on_record("drv1") {
-        assert!(Instant::now() < deadline, "Drive never went on record");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(30, "Drive never went on record", || {
+        f.drive_on_record("drv1")
+    });
     cancel.cancel();
     let error = run.join().unwrap().unwrap_err();
     f.knob("drive_mount_hold", json!(false));
@@ -1506,11 +1590,9 @@ fn a_run_stopped_during_the_hand_over_lets_the_cli_answer_the_kernel() {
     let (b, token) = (f.b.clone(), cancel.clone());
     let spec = f.drive_run(true, Some("drv1"));
     let run = std::thread::spawn(move || b.run_plugin(spec, tx, &token));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while f.server()["drive_handover_held"] != json!(true) {
-        assert!(Instant::now() < deadline, "the hand-over never started");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_until(30, "the hand-over never started", || {
+        f.server()["drive_handover_held"] == json!(true)
+    });
     cancel.cancel();
     // Time for the stop to land while the hand-over is held.
     std::thread::sleep(Duration::from_millis(500));
@@ -1615,27 +1697,9 @@ fn a_switch_that_cannot_start_leaves_the_tunnels_open() {
     let bob = f.add_bob();
     f.provision("tun", Accelerator::T4);
     let (tx, rx) = channel();
-    f.b.open_tunnel(
-        TunnelSpec {
-            account: bob.id.clone(),
-            session: "tun".into(),
-            local_port: free_port(),
-            remote_port: 8000,
-            health_path: None,
-        },
-        tx,
-    )
-    .unwrap();
-    let up = |e: &TunnelEvent| {
-        matches!(
-            e,
-            TunnelEvent::State {
-                state: TunnelState::Up,
-                ..
-            }
-        )
-    };
-    assert!(wait_for(&rx, 60, up).is_some(), "tunnel never came up");
+    f.b.open_tunnel(tunnel_spec(&bob.id, "tun", free_port()), tx)
+        .unwrap();
+    wait_tunnel_up(&rx);
 
     // A request Colab does not answer keeps the account busy until it is cancelled.
     f.knob("no_answer", json!(["A100"]));
@@ -1647,10 +1711,9 @@ fn a_switch_that_cannot_start_leaves_the_tunnels_open() {
             let spec = ProvisionSpec::new("busy", Accelerator::A100, &Defaults::default());
             f.b.provision(spec, tx, &cancel)
         });
-        let end = Instant::now() + Duration::from_secs(30);
-        while f.assignments("bob").len() < 2 && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_until(30, "second assignment never started", || {
+            f.assignments("bob").len() >= 2
+        });
         let err = f.b.switch_account(&alice.id, &nc()).unwrap_err();
         cancel.cancel();
         assert!(
@@ -1679,26 +1742,10 @@ fn tunnel_uses_per_account_proxy_command_and_never_auto_creates() {
     let alice = f.adopt_alice();
     f.provision("tun1", Accelerator::T4);
     let port = free_port();
-    let spec = TunnelSpec {
-        account: alice.id.clone(),
-        session: "tun1".into(),
-        local_port: port,
-        remote_port: 8000,
-        health_path: None,
-    };
+    let spec = tunnel_spec(&alice.id, "tun1", port);
     let (tx, rx) = channel();
     let id = f.b.open_tunnel(spec.clone(), tx).unwrap();
-    assert!(
-        wait_for(&rx, 60, |e| matches!(
-            e,
-            TunnelEvent::State {
-                state: TunnelState::Up,
-                ..
-            }
-        ))
-        .is_some(),
-        "tunnel never came up"
-    );
+    wait_tunnel_up(&rx);
     let calls = std::fs::read_to_string(f.state.join("ssh_calls.jsonl")).unwrap();
     let proxy = calls
         .lines()
@@ -1724,22 +1771,8 @@ fn tunnel_uses_per_account_proxy_command_and_never_auto_creates() {
         .unwrap();
     let (tx, rx) = channel();
     f.b.open_tunnel(spec, tx).unwrap();
-    let failed = wait_for(&rx, 30, |e| {
-        matches!(
-            e,
-            TunnelEvent::State {
-                state: TunnelState::Failed { .. },
-                ..
-            }
-        )
-    });
-    match failed {
-        Some(TunnelEvent::State {
-            state: TunnelState::Failed { error },
-            ..
-        }) => assert!(error.is(ErrorKind::SessionGone), "{error}"),
-        other => panic!("{other:?}"),
-    }
+    let error = wait_tunnel_failed(&rx, 30);
+    assert!(error.is(ErrorKind::SessionGone), "{error}");
     assert!(
         f.server().get("autocreated").is_none(),
         "a runtime was auto-created"
@@ -1755,35 +1788,19 @@ fn a_forward_asked_for_while_its_session_stops_is_refused_and_creates_nothing() 
     let alice = f.adopt_alice();
     f.provision("race", Accelerator::T4);
     let target = f.b.runtimes(&nc()).unwrap().runtimes[0].id.clone();
-    let spec = TunnelSpec {
-        account: alice.id.clone(),
-        session: "race".into(),
-        local_port: free_port(),
-        remote_port: 8000,
-        health_path: None,
-    };
-    // Read without `calls()`: the fake can be appending a line meanwhile.
+    let spec = tunnel_spec(&alice.id, "race", free_port());
+    // `jsonl` skips any half-written line the fake is appending meanwhile.
     let stops = || {
-        std::fs::read_to_string(f.state.join("calls.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(|c| {
-                c["argv"]
-                    .as_array()
-                    .is_some_and(|a| a.contains(&json!("stop")))
-            })
+        f.argv_calls()
+            .iter()
+            .filter(|argv| argv.iter().any(|a| a == "stop"))
             .count()
     };
     let stops_before = stops();
     f.knob("stop_hold", json!(true));
     std::thread::scope(|scope| {
         let stopping = scope.spawn(|| f.b.stop_session(&target, StopOptions::default(), &nc()));
-        let end = Instant::now() + Duration::from_secs(30);
-        while stops() == stops_before && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(stops() > stops_before, "`colab stop` never started");
+        wait_until(30, "`colab stop` never started", || stops() > stops_before);
         let (tx, _rx) = channel();
         let opened = f.b.open_tunnel(spec, tx);
         f.knob("stop_hold", json!(false));
@@ -1804,30 +1821,9 @@ fn a_forward_asked_for_while_its_session_stops_is_refused_and_creates_nothing() 
 /// Opens a forward to `session` of `account` and returns the error it fails with.
 fn forward_failure(f: &Fixture, account: &AccountId, session: &str) -> Error {
     let (tx, rx) = channel();
-    let spec = TunnelSpec {
-        account: account.clone(),
-        session: session.into(),
-        local_port: free_port(),
-        remote_port: 8000,
-        health_path: None,
-    };
-    f.b.open_tunnel(spec, tx).unwrap();
-    let failed = wait_for(&rx, 30, |e| {
-        matches!(
-            e,
-            TunnelEvent::State {
-                state: TunnelState::Failed { .. },
-                ..
-            }
-        )
-    });
-    match failed {
-        Some(TunnelEvent::State {
-            state: TunnelState::Failed { error },
-            ..
-        }) => error,
-        other => panic!("{other:?}"),
-    }
+    f.b.open_tunnel(tunnel_spec(account, session, free_port()), tx)
+        .unwrap();
+    wait_tunnel_failed(&rx, 30)
 }
 
 /// The tunnel checks the record before it starts the CLI, which reads the state file only later.
@@ -1865,13 +1861,9 @@ fn a_cli_the_proxy_guard_cannot_disarm_is_not_run() {
     let alice = f.adopt_alice();
     f.provision("odd", Accelerator::T4);
     let ran = || {
-        f.calls()
+        f.argv_calls()
             .iter()
-            .filter(|c| {
-                c["argv"]
-                    .as_array()
-                    .is_some_and(|a| a.contains(&json!("ssh")))
-            })
+            .filter(|argv| argv.iter().any(|a| a == "ssh"))
             .count()
     };
     f.knob("cli_api_broken", json!(true));
@@ -1891,29 +1883,10 @@ fn tunnel_reports_429_and_port_in_use() {
     f.provision("busy", Accelerator::T4);
     f.knob("ssh_busy", json!(true));
     let (tx, rx) = channel();
-    let spec = TunnelSpec {
-        account: alice.id.clone(),
-        session: "busy".into(),
-        local_port: free_port(),
-        remote_port: 8000,
-        health_path: None,
-    };
+    let spec = tunnel_spec(&alice.id, "busy", free_port());
     f.b.open_tunnel(spec.clone(), tx).unwrap();
-    match wait_for(&rx, 90, |e| {
-        matches!(
-            e,
-            TunnelEvent::State {
-                state: TunnelState::Failed { .. },
-                ..
-            }
-        )
-    }) {
-        Some(TunnelEvent::State {
-            state: TunnelState::Failed { error },
-            ..
-        }) => assert!(error.is(ErrorKind::SshBusy), "{error}"),
-        other => panic!("{other:?}"),
-    }
+    let error = wait_tunnel_failed(&rx, 90);
+    assert!(error.is(ErrorKind::SshBusy), "{error}");
     f.knob("ssh_busy", json!(false));
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (tx, rx) = channel();
@@ -1922,21 +1895,8 @@ fn tunnel_reports_429_and_port_in_use() {
         ..spec
     };
     f.b.open_tunnel(spec, tx).unwrap();
-    match wait_for(&rx, 30, |e| {
-        matches!(
-            e,
-            TunnelEvent::State {
-                state: TunnelState::Failed { .. },
-                ..
-            }
-        )
-    }) {
-        Some(TunnelEvent::State {
-            state: TunnelState::Failed { error },
-            ..
-        }) => assert!(error.is(ErrorKind::PortInUse), "{error}"),
-        other => panic!("{other:?}"),
-    }
+    let error = wait_tunnel_failed(&rx, 30);
+    assert!(error.is(ErrorKind::PortInUse), "{error}");
 }
 
 #[test]
@@ -1970,7 +1930,7 @@ fn usage_guard_stop_and_vanished_sessions() {
     assert!(rt.runtimes.is_empty());
 
     f.provision("vanish", Accelerator::T4);
-    f.edit_server(|s| s["accounts"]["alice"]["assignments"] = json!({}));
+    f.clear_assignments("alice");
     let r = f.b.guard_poll(&nc()).unwrap();
     assert_eq!(r.vanished.len(), 1);
     assert_eq!(
@@ -2015,7 +1975,7 @@ fn a_usage_round_writes_the_ledger_once() {
             f.provision(name, Accelerator::T4);
         }
         if ended {
-            f.edit_server(|s| s["accounts"]["alice"]["assignments"] = json!({}));
+            f.clear_assignments("alice");
         }
         let round = || {
             if guard {
@@ -2173,15 +2133,7 @@ fn runtime_listing_survives_ledger_write_failure() {
     f.adopt_alice();
     f.provision("ended", Accelerator::T4);
     f.provision("running", Accelerator::T4);
-    let running_endpoint =
-        f.b.runtimes(&nc())
-            .unwrap()
-            .runtimes
-            .into_iter()
-            .find(|r| r.id.name.as_deref() == Some("running"))
-            .unwrap()
-            .id
-            .endpoint;
+    let running_endpoint = f.runtime("running").id.endpoint;
     f.edit_server(|s| {
         s["accounts"]["alice"]["assignments"]
             .as_object_mut()
@@ -2201,14 +2153,7 @@ fn endpoint_backfill_is_persisted_and_missing_names_do_not_end_sessions() {
     let mut f = fixture();
     let account = f.adopt_alice();
     f.provision("managed", Accelerator::T4);
-    let state_file = f.state_file(&account.id);
-    let state = std::fs::read_to_string(&state_file).unwrap();
-    let ledger_file = f.cfg.local_dir.join("ledger.json");
-    let mut ledger: Value =
-        serde_json::from_str(&std::fs::read_to_string(&ledger_file).unwrap()).unwrap();
-    ledger[0]["endpoint"] = Value::Null;
-    std::fs::write(&ledger_file, ledger.to_string()).unwrap();
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    let (state_file, ledger_file, state) = f.drop_ledger_endpoint(&account.id);
 
     for contents in [None, Some("not json"), Some("{}")] {
         if let Some(contents) = contents {
@@ -2218,20 +2163,17 @@ fn endpoint_backfill_is_persisted_and_missing_names_do_not_end_sessions() {
         }
         let views = f.b.refresh_usage(&[], &nc()).unwrap();
         assert!(!views[0].ownership_verified);
-        let ledger: Value =
-            serde_json::from_str(&std::fs::read_to_string(&ledger_file).unwrap()).unwrap();
+        let ledger = read_json(&ledger_file);
         assert!(ledger[0]["endpoint"].is_null());
         assert!(ledger[0]["stopped"].is_null());
     }
     std::fs::write(&state_file, state).unwrap();
     assert!(f.b.runtimes(&nc()).unwrap().runtimes[0].managed);
-    let ledger: Value =
-        serde_json::from_str(&std::fs::read_to_string(&ledger_file).unwrap()).unwrap();
-    assert!(ledger[0]["endpoint"].is_string());
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    assert!(read_json(&ledger_file)[0]["endpoint"].is_string());
+    f.restart();
     std::fs::remove_file(&state_file).unwrap();
     assert!(f.b.refresh_usage(&[], &nc()).unwrap()[0].ownership_verified);
-    f.edit_server(|s| s["accounts"]["alice"]["assignments"] = json!({}));
+    f.clear_assignments("alice");
     assert_eq!(f.b.guard_poll(&nc()).unwrap().vanished.len(), 1);
 }
 
@@ -2240,18 +2182,12 @@ fn a_session_without_an_endpoint_ends_once_nothing_listed_could_be_it() {
     let mut f = fixture();
     let account = f.adopt_alice();
     f.provision("managed", Accelerator::T4);
-    let state_file = f.state_file(&account.id);
-    let ledger_file = f.cfg.local_dir.join("ledger.json");
-    let mut ledger: Value =
-        serde_json::from_str(&std::fs::read_to_string(&ledger_file).unwrap()).unwrap();
-    ledger[0]["endpoint"] = Value::Null;
-    std::fs::write(&ledger_file, ledger.to_string()).unwrap();
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    let (state_file, _, _) = f.drop_ledger_endpoint(&account.id);
     std::fs::remove_file(&state_file).unwrap();
 
     // Its runtime is still listed and unnamed, so it could be the session.
     assert!(!f.b.refresh_usage(&[], &nc()).unwrap()[0].ownership_verified);
-    f.edit_server(|s| s["accounts"]["alice"]["assignments"] = json!({}));
+    f.clear_assignments("alice");
     let report = f.b.guard_poll(&nc()).unwrap();
     assert_eq!(report.vanished.len(), 1);
     assert_eq!(report.vanished[0].name.as_deref(), Some("managed"));
@@ -2263,13 +2199,7 @@ fn a_stop_without_an_endpoint_suspects_an_orphan_and_releases_nothing() {
     let mut f = fixture();
     let account = f.adopt_alice();
     f.provision("managed", Accelerator::T4);
-    let state_file = f.state_file(&account.id);
-    let ledger_file = f.cfg.local_dir.join("ledger.json");
-    let mut ledger: Value =
-        serde_json::from_str(&std::fs::read_to_string(&ledger_file).unwrap()).unwrap();
-    ledger[0]["endpoint"] = Value::Null;
-    std::fs::write(&ledger_file, ledger.to_string()).unwrap();
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    let (state_file, _, _) = f.drop_ledger_endpoint(&account.id);
     std::fs::remove_file(&state_file).unwrap();
 
     let target = RuntimeRef {
@@ -2436,10 +2366,11 @@ fn switch_impact_lists_unmanaged_runtimes_via_the_helper() {
     let alice = f.adopt_alice();
     let bob = f.add_bob();
     f.provision("bob-t4", Accelerator::T4);
-    f.edit_server(|s| {
-        s["accounts"]["bob"]["assignments"]["browser-9"] =
-            json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"});
-    });
+    f.add_assignment(
+        "bob",
+        "browser-9",
+        json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"}),
+    );
     let impact = f.b.switch_impact(&alice.id).unwrap();
     assert_eq!(impact.from.as_ref(), Some(&bob.id));
     assert_eq!(impact.sessions_left_running.len(), 1);
@@ -2470,10 +2401,11 @@ fn switch_impact_never_reports_unlisted_runtimes_as_none() {
     );
 
     // Usage that shows the runtime does not stand in for the list either.
-    f.edit_server(|s| {
-        s["accounts"]["bob"]["assignments"]["browser-9"] =
-            json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"});
-    });
+    f.add_assignment(
+        "bob",
+        "browser-9",
+        json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"}),
+    );
     let usage = f.b.refresh_usage(&[], &nc()).unwrap();
     let bobs = usage.iter().find(|u| u.account == bob.id).unwrap();
     assert_eq!(bobs.unmanaged_runtimes, 1);
@@ -2595,15 +2527,7 @@ print("POLL " + result.strip())
 "#
         .to_owned(),
     );
-    let out = Host::Local
-        .run_program(
-            "python3",
-            &["-B".to_owned(), driver, launch, poll, kill],
-            &[("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())],
-            &nc(),
-            Some(Duration::from_secs(60)),
-        )
-        .unwrap();
+    let out = run_python(&[driver, launch, poll, kill]);
     assert!(out.success(), "{}\n{}", out.stdout, out.stderr);
     let line = out.stdout.lines().find(|l| l.starts_with("POLL ")).unwrap();
     assert!(!out.stdout.contains("sk-VMSECRET789"), "{}", out.stdout);
@@ -2687,21 +2611,12 @@ print("OK")
     )
     .unwrap();
     let s = |p: &Path| p.to_string_lossy().into_owned();
-    let out = Host::Local
-        .run_program(
-            "python3",
-            &[
-                "-B".to_owned(),
-                s(&driver),
-                s(&poll),
-                base,
-                vm::LOG_BACKLOG_READS.to_string(),
-            ],
-            &[("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())],
-            &nc(),
-            Some(Duration::from_secs(60)),
-        )
-        .unwrap();
+    let out = run_python(&[
+        s(&driver),
+        s(&poll),
+        base,
+        vm::LOG_BACKLOG_READS.to_string(),
+    ]);
     assert!(
         out.success() && out.stdout.contains("OK"),
         "{}\n{}",
@@ -2716,16 +2631,11 @@ fn worker_quant_fitting_matches_the_rust_vectors() {
     let worker = root.join("../../plugins/llama-cpp/worker.py");
     let vectors = root.join("tests/data/quant_fit_vectors.json");
     // -B / PYTHONDONTWRITEBYTECODE: never leave __pycache__ inside the repo.
-    let args = vec![
-        "-B".to_owned(),
+    let out = run_python(&[
         worker.to_string_lossy().into_owned(),
         "--fit-self-test".to_owned(),
         vectors.to_string_lossy().into_owned(),
-    ];
-    let env = vec![("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())];
-    let out = Host::Local
-        .run_program("python3", &args, &env, &nc(), Some(Duration::from_secs(60)))
-        .unwrap();
+    ]);
     assert!(out.success(), "{}\n{}", out.stdout, out.stderr);
     assert!(!out.stdout.contains("FAIL"), "{}", out.stdout);
 }
@@ -2735,15 +2645,10 @@ fn notebook_job_worker_passes_its_self_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let worker = root.join("../../plugins/notebook-job/worker.py");
     // Links, parameters and the run log; running cells needs a Jupyter kernel, which CI lacks.
-    let args = vec![
-        "-B".to_owned(),
+    let out = run_python(&[
         worker.to_string_lossy().into_owned(),
         "--self-test".to_owned(),
-    ];
-    let env = vec![("PYTHONDONTWRITEBYTECODE".to_owned(), "1".to_owned())];
-    let out = Host::Local
-        .run_program("python3", &args, &env, &nc(), Some(Duration::from_secs(60)))
-        .unwrap();
+    ]);
     assert!(
         out.success() && out.stdout.contains("OK"),
         "{}\n{}",
@@ -2912,23 +2817,22 @@ fn a_failed_cli_lookup_leaves_the_listing_and_is_tried_again_a_minute_later() {
     let mut f = fixture();
     let clock = Arc::new(ManualClock::fixed());
     f.cfg.clock = clock.clone();
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.restart();
     f.adopt_alice();
     f.cli_started("alice", "cli-1", "finetune", "2025-12-31T23:30:00+00:00");
     f.knob("helper_fails", json!(["cli-sessions"]));
-    let listed = |f: &Fixture| {
-        let rt = f.b.runtimes(&nc()).unwrap();
-        assert!(rt.errors.is_empty(), "{:?}", rt.errors);
-        rt.runtimes
-            .into_iter()
-            .find(|r| r.id.endpoint == "cli-1")
-            .unwrap()
-    };
-    assert_eq!(listed(&f).cli_session, None);
+    assert_eq!(f.runtime_by_endpoint("cli-1").cli_session, None);
     f.knob("helper_fails", json!([]));
-    assert_eq!(listed(&f).cli_session, None, "not again within a minute");
+    assert_eq!(
+        f.runtime_by_endpoint("cli-1").cli_session,
+        None,
+        "not again within a minute"
+    );
     clock.advance(Duration::from_secs(60));
-    assert_eq!(listed(&f).cli_session.unwrap().name, "finetune");
+    assert_eq!(
+        f.runtime_by_endpoint("cli-1").cli_session.unwrap().name,
+        "finetune"
+    );
     assert_eq!(f.cli_lookups().len(), 2);
 }
 
@@ -2944,12 +2848,7 @@ fn a_runtime_the_cli_started_before_its_account_was_adopted_runs_since_it_was_re
         "2025-12-31T23:30:00+00:00",
     );
     f.adopt_alice();
-    let rt = f.b.runtimes(&nc()).unwrap();
-    let cli = rt
-        .runtimes
-        .iter()
-        .find(|r| r.id.endpoint == "cli-1")
-        .unwrap();
+    let cli = f.runtime_by_endpoint("cli-1");
     assert!(!cli.managed);
     assert_eq!(cli.id.name.as_deref(), Some("training run"));
     assert_eq!(
@@ -3194,32 +3093,24 @@ fn refresh_usage_skips_assignments_for_accounts_without_live_sessions() {
     let f = fixture();
     let alice = f.adopt_alice();
     let bob = f.add_bob();
-    let assignment_calls = |state: &Path| -> Vec<Vec<String>> {
-        std::fs::read_to_string(state.join("helper_calls.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .filter(|c| c["op"] == "assignments")
-            .map(|c| serde_json::from_value(c["args"].clone()).unwrap())
-            .collect()
-    };
 
-    let before = assignment_calls(&f.state).len();
+    let before = f.helper_ops("assignments").len();
     let views = f.b.refresh_usage(&[], &nc()).unwrap();
     assert_eq!(views.len(), 2);
     assert!(views.iter().all(|v| v.ownership_verified));
     assert_eq!(
-        assignment_calls(&f.state).len(),
+        f.helper_ops("assignments").len(),
         before,
         "no live sessions means no assignments lookup"
     );
 
     // Provision a session on the active account (bob); alice still has none.
     f.provision("sess-bob", Accelerator::T4);
-    let before = assignment_calls(&f.state).len();
+    let before = f.helper_ops("assignments").len();
     let views = f.b.refresh_usage(&[], &nc()).unwrap();
     assert!(views.iter().all(|v| v.ownership_verified));
-    let new_calls = &assignment_calls(&f.state)[before..];
+    let all = f.helper_ops("assignments");
+    let new_calls = &all[before..];
     assert_eq!(new_calls.len(), 1);
     assert_eq!(new_calls[0], vec![bob.id.as_str().to_owned()]);
     assert!(!new_calls[0].iter().any(|a| a == alice.id.as_str()));
@@ -3233,7 +3124,7 @@ fn plugin_run_polls_immediately_then_backs_off_to_run_poll_interval() {
     let clock = Arc::new(ManualClock::fixed());
     f.cfg.clock = clock.clone();
     f.cfg.run_poll_interval = Duration::from_secs(10);
-    f.b = RealBackend::new(f.cfg.clone()).unwrap();
+    f.restart();
     f.adopt_alice();
 
     // 5-stage run (6 polls): waits 0 + 250ms + 500ms + 1s + 2s + 4s = 7.75s (vs 53s fixed).
@@ -3256,12 +3147,7 @@ fn plugin_run_polls_immediately_then_backs_off_to_run_poll_interval() {
 #[test]
 fn persistent_helper_reuses_worker_recovers_after_crash_and_preserves_parallel_order() {
     let f = fixture();
-    let tc = f.cfg.toolchain.as_ref().unwrap();
-    let helper = Helper::new(
-        f.cfg.host.clone(),
-        tc.helper_python.clone(),
-        f.cfg.base_env.clone(),
-    );
+    let helper = f.helper();
 
     // Seed three accounts in the fake keyring and server so multi-account ops exercise the
     // parallel path and a missing fourth account exercises per-account error isolation.
