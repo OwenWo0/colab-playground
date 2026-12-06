@@ -364,7 +364,7 @@ def cmd_exec(state_path, args):
         compile(code, "<cell>", "exec")
     except SyntaxError as exc:
         err("Traceback (most recent call last):\nSyntaxError: %s" % exc)
-        return 0
+        return 1
     result = simulate(code, env, s, ep, a)
     fc.save_server(s)
     if result is not None:
@@ -396,8 +396,8 @@ def cmd_stop(state_path, args):
     records = load_state(state_path)
     rec = records.get(session)
     if rec is None:
-        out("[colab] Session '%s' not found." % session)
-        return 0
+        err("[colab] Session '%s' not found." % session)
+        return 1
     out("[colab] Stopping session '%s'..." % session)
     # The real CLI drops the record last, after shutting the kernel down and releasing the
     # runtime over the network; `stop_hold` stretches that time for a test.
@@ -411,8 +411,8 @@ def cmd_stop(state_path, args):
     if rec["endpoint"] not in mine:
         del records[session]
         save_state(state_path, records)
-        out("[colab] Session '%s' not found." % session)
-        return 0
+        err("[colab] Session '%s' not found." % session)
+        return 1
     del mine[rec["endpoint"]]
     fc.save_server(s)
     del records[session]

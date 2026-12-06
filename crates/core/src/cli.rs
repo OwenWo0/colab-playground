@@ -1,9 +1,10 @@
 //! Typed wrapper over the `colab` CLI.
 //!
 //! Failures are classified by [`classify_failure`] from the CLI's own messages
-//! (see `google-colab-cli` sources), because exit codes are unreliable:
-//! `colab stop` of a missing session exits 0, and `colab exec` exits 0 even
-//! when the remote code raised.
+//! (see `google-colab-cli` sources), because exit codes differ across CLI
+//! versions: `colab stop` of a missing session exited 0 on stdout in 0.8.0 and
+//! exits 1 on stderr since 0.8.1, and `colab exec` exited 0 on remote Python
+//! exceptions in 0.8.0 and exits non-zero since 0.8.1.
 
 use std::time::Duration;
 
@@ -498,17 +499,7 @@ impl Cli {
         let stdin = StdinMode::Bytes(format!("{EXEC_PREAMBLE}{code}").into_bytes());
         let overall = Duration::from_secs(u64::from(timeout_secs.max(30)) * 4 + 120);
         let out = self.run(Some(state), &cmd, stdin, Some(overall), cancel, &mut |_| {})?;
-        // CLI-level failures (lost session, dropped connection, idle timeout)
-        // exit non-zero; exceptions raised by `code` itself exit 0, so their
-        // tracebacks are never misread as CLI failures.
-        if !out.success() {
-            return Err(classify_failure(&out));
-        }
-        Ok(ExecOutput {
-            result: find_result(&out.stdout),
-            stdout: out.stdout,
-            stderr: out.stderr,
-        })
+        parse_exec_output(out)
     }
 
     /// Like [`Cli::exec`] but requires the [`RESULT_MARKER`] line.
@@ -537,13 +528,7 @@ impl Cli {
             300,
             cancel,
         )?;
-        if out.success() && out.stdout.contains("Session terminated") {
-            Ok(StopOutcome::Terminated)
-        } else if out.success() && out.stdout.contains("not found") {
-            Ok(StopOutcome::NotFound)
-        } else {
-            Err(classify_failure(&out))
-        }
+        parse_stop_output(&out)
     }
 
     pub fn version(&self, cancel: &CancelToken) -> Result<String> {
@@ -590,6 +575,56 @@ impl Cli {
         let _ = fs.remove(&state, cancel);
         Ok(matches!(result?, StopOutcome::Terminated))
     }
+}
+
+/// Interprets `colab exec` output across CLI versions.
+///
+/// CLI-level failures (lost session, dropped connection, idle timeout, auth,
+/// bad arguments, local CLI crash) return `Err`. Since google-colab-cli 0.8.1,
+/// remote Python exceptions also exit non-zero with the kernel traceback on
+/// stderr; those return `Ok` with `stderr` intact so `Cli::exec` keeps the same
+/// contract on 0.8.0 and 0.8.1 and `Cli::exec_json` still reports a missing
+/// result as `ErrorKind::Parse`.
+fn parse_exec_output(out: ScriptOutput) -> Result<ExecOutput> {
+    if !out.success() {
+        let err = classify_failure(&out);
+        if err.kind != ErrorKind::Other || looks_like_cli_error(&out) {
+            return Err(err);
+        }
+    }
+    Ok(ExecOutput {
+        result: find_result(&out.stdout),
+        stdout: out.stdout,
+        stderr: out.stderr,
+    })
+}
+
+fn looks_like_cli_error(out: &ScriptOutput) -> bool {
+    out.code.is_none()
+        || out.stderr.trim().is_empty()
+        || out.stderr.contains("[colab]")
+        || out.stderr.contains("Usage: ")
+        || out.stderr.contains("colab_cli")
+        || out.stderr.contains("╰─")
+}
+
+/// Interprets `colab stop` output across CLI versions: 0.8.0 prints "not found"
+/// on stdout and exits 0; 0.8.1+ prints it on stderr and exits 1.
+fn parse_stop_output(out: &ScriptOutput) -> Result<StopOutcome> {
+    if out.success() && out.stdout.contains("Session terminated") {
+        Ok(StopOutcome::Terminated)
+    } else if (out.success() && out.stdout.contains("not found"))
+        || (!out.success() && out.code == Some(1) && session_not_found(out))
+    {
+        Ok(StopOutcome::NotFound)
+    } else {
+        Err(classify_failure(out))
+    }
+}
+
+fn session_not_found(out: &ScriptOutput) -> bool {
+    (out.stdout.contains("ession '") && out.stdout.contains("' not found"))
+        || (out.stderr.contains("ession '") && out.stderr.contains("' not found"))
 }
 
 #[cfg(test)]
@@ -896,5 +931,123 @@ Read timed out. (read timeout=120)";
         };
         assert_eq!(retries(&new).as_deref(), Some("0"));
         assert_eq!(retries(&CliCommand::Sessions), None);
+    }
+
+    #[test]
+    fn parse_stop_output_handles_both_0_8_0_and_0_8_1_not_found() {
+        assert_eq!(
+            parse_stop_output(&out(0, "[colab] Session terminated.\n", "")).unwrap(),
+            StopOutcome::Terminated
+        );
+        // 0.8.0: stdout + exit 0
+        assert_eq!(
+            parse_stop_output(&out(0, "[colab] Session 'a' not found.\n", "")).unwrap(),
+            StopOutcome::NotFound
+        );
+        // 0.8.1+: stderr + exit 1
+        assert_eq!(
+            parse_stop_output(&out(1, "", "[colab] Session 'a' not found.\n")).unwrap(),
+            StopOutcome::NotFound
+        );
+        // Missing binary (exit 127) must still be NotInstalled, never NotFound.
+        assert_eq!(
+            parse_stop_output(&out(127, "", "bash: colab: not found\n"))
+                .unwrap_err()
+                .kind,
+            ErrorKind::NotInstalled
+        );
+        assert_eq!(
+            parse_stop_output(&out(
+                1,
+                "",
+                "Could not read the OAuth token from the OS keyring"
+            ))
+            .unwrap_err()
+            .kind,
+            ErrorKind::KeyringUnavailable
+        );
+    }
+
+    #[test]
+    fn parse_exec_output_separates_remote_python_exceptions_from_cli_errors() {
+        let exec_out = |code: Option<i32>, stdout: &str, stderr: &str| ScriptOutput {
+            code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            killed: false,
+        };
+        // 0.8.0 remote exception (exit 0) and 0.8.1 remote exception (exit 1 / SystemExit 2)
+        let ok_080 = parse_exec_output(exec_out(
+            Some(0),
+            "",
+            "Traceback (most recent call last):\nZeroDivisionError: division by zero\n",
+        ))
+        .unwrap();
+        assert!(ok_080.result.is_none());
+
+        let ok_081 = parse_exec_output(exec_out(
+            Some(1),
+            "",
+            "Traceback (most recent call last):\nZeroDivisionError: division by zero\n",
+        ))
+        .unwrap();
+        assert!(ok_081.result.is_none());
+        assert!(ok_081.stderr.contains("ZeroDivisionError"));
+
+        let ok_sysexit = parse_exec_output(exec_out(
+            Some(2),
+            "",
+            "An exception has occurred, use %tb to see the full traceback.\n\nSystemExit: 2\n",
+        ))
+        .unwrap();
+        assert!(ok_sysexit.result.is_none());
+
+        // Known CLI-level failures stay Err with their specific ErrorKind.
+        assert_eq!(
+            parse_exec_output(exec_out(Some(1), "", "[colab] Session 's' not found.\n"))
+                .unwrap_err()
+                .kind,
+            ErrorKind::SessionGone
+        );
+        assert_eq!(
+            parse_exec_output(exec_out(
+                Some(1),
+                "",
+                "RuntimeError: Connection was lost.\n"
+            ))
+            .unwrap_err()
+            .kind,
+            ErrorKind::ConnectionLost
+        );
+        assert_eq!(
+            parse_exec_output(exec_out(
+                Some(1),
+                "",
+                "TimeoutError: Timeout waiting for output\n"
+            ))
+            .unwrap_err()
+            .kind,
+            ErrorKind::ExecTimeout
+        );
+
+        // Other CLI-level failures stay Err(Other): [colab] message, Typer usage,
+        // local colab_cli traceback, empty stderr, or signal kill.
+        for cli_err in [
+            exec_out(Some(2), "", "[colab] Invalid --env value 'bad'\n"),
+            exec_out(Some(2), "", "Usage: colab exec [OPTIONS]\n"),
+            exec_out(
+                Some(1),
+                "",
+                "File \".../colab_cli/commands/execution.py\", line 1\nRuntimeError: local\n",
+            ),
+            exec_out(Some(1), "", "╰──────────────────╯\nRuntimeError: local\n"),
+            exec_out(Some(1), "", ""),
+            exec_out(None, "", "Traceback (most recent call last):\n"),
+        ] {
+            assert_eq!(
+                parse_exec_output(cli_err).unwrap_err().kind,
+                ErrorKind::Other
+            );
+        }
     }
 }
