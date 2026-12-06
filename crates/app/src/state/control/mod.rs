@@ -11,7 +11,7 @@ use colab_playground_core::{
     Error,
     accounts::{AccountId, AccountsView},
     backend::{Runtime, RuntimeRef},
-    clock::{serde_dur, serde_secs},
+    clock::{serde_dur, serde_secs, unix_secs},
     guard::{Concern, GuardPolicy},
     sessions::Accelerator,
     tunnel::TunnelInfo,
@@ -19,6 +19,7 @@ use colab_playground_core::{
 };
 use gpui::{App, Context};
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::{
     control::{Code, Command, Response},
@@ -56,47 +57,6 @@ fn load_state<'a, T, U>(load: &'a Load<T>, ready: impl FnOnce(&'a T) -> U) -> Lo
 }
 
 #[derive(Serialize)]
-struct StatusAnswer<'a> {
-    #[serde(serialize_with = "serde_secs::option::serialize")]
-    now: Option<SystemTime>,
-    version: &'static str,
-    /// The backend could not be built; nothing else can load.
-    backend_error: Option<&'a Error>,
-    environment: LoadState<'a, Environment<'a>>,
-    accounts: LoadState<'a, AccountsSummary<'a>>,
-    runtimes: LoadState<'a, RuntimesSummary>,
-    usage: LoadState<'a, UsageTotal>,
-    activity: Vec<&'static str>,
-}
-
-#[derive(Serialize)]
-struct Environment<'a> {
-    cli_installed: bool,
-    cli_version: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct AccountsSummary<'a> {
-    saved: usize,
-    active: Option<ActiveAccount<'a>>,
-    /// The CLI is signed in to an account the app has not saved.
-    unadopted: bool,
-}
-
-#[derive(Serialize)]
-struct ActiveAccount<'a> {
-    id: &'a AccountId,
-    email: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct RuntimesSummary {
-    running: usize,
-    /// Accounts whose runtimes could not be listed: `running` does not count theirs.
-    unlisted_accounts: usize,
-}
-
-#[derive(Serialize)]
 struct AccountsAnswer<'a> {
     #[serde(serialize_with = "serde_secs::option::serialize")]
     now: Option<SystemTime>,
@@ -110,22 +70,10 @@ struct SessionsAnswer<'a> {
     #[serde(serialize_with = "serde_secs::option::serialize")]
     now: Option<SystemTime>,
     #[serde(flatten)]
-    listing: LoadState<'a, Listing<'a>>,
-    /// A listing is under way: what is shown may change when it is back.
+    listing: LoadState<'a, Value>,
     refreshing: bool,
-    /// The last cost-guard round failed, so no limit was checked then.
     guard_error: Option<&'a Error>,
-    /// Runtimes that ended while the app watched, newest first.
-    ended: Vec<EndedAnswer<'a>>,
-}
-
-#[derive(Serialize)]
-struct Listing<'a> {
-    #[serde(serialize_with = "serde_secs::option::serialize")]
-    listed_at: Option<SystemTime>,
-    runtimes: Vec<RuntimeAnswer<'a>>,
-    /// Accounts that could not be listed: their runtimes are unknown, not absent.
-    unlisted_accounts: Vec<UnlistedAccount<'a>>,
+    ended: Vec<Value>,
 }
 
 #[derive(Serialize)]
@@ -147,39 +95,17 @@ pub(super) struct RuntimeAnswer<'a> {
     estimated_spend_cu: Option<f64>,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     auto_stop_at: Option<SystemTime>,
-    /// When the runtime stops itself, also with the app closed. Its own time, not a flag on
-    /// `auto_stop_at`: the watchdog counts from its start, a little after the session's.
-    /// `None`: nothing on the runtime stops it, so the stop holds only while the app is open.
+    /// Separate from `auto_stop_at`: the watchdog counts from its own start; `None` means the stop
+    /// holds only while the app is open.
     #[serde(serialize_with = "serde_secs::option::serialize")]
     auto_stop_on_runtime_at: Option<SystemTime>,
-    /// When the app connected the user's Google Drive to it. `None` says only that the app did
-    /// not, not that nothing else did.
     #[serde(serialize_with = "serde_secs::option::serialize")]
     drive_connected_at: Option<SystemTime>,
     policy: Option<&'a GuardPolicy>,
     stopping: bool,
     warnings: &'a [Concern],
-    /// The cost guard tried to stop it and failed: it is still billing.
     stop_failure: Option<&'a Error>,
     tunnels: Vec<&'a TunnelInfo>,
-}
-
-#[derive(Serialize)]
-struct UnlistedAccount<'a> {
-    account: &'a AccountId,
-    email: Option<&'a str>,
-    error: &'a Error,
-}
-
-#[derive(Serialize)]
-struct EndedAnswer<'a> {
-    id: &'a RuntimeRef,
-    label: &'a str,
-    email: Option<&'a str>,
-    reason: &'static str,
-    concern: Option<&'a Concern>,
-    #[serde(serialize_with = "serde_secs::option::serialize")]
-    at: Option<SystemTime>,
 }
 
 #[derive(Serialize)]
@@ -187,26 +113,16 @@ struct UsageAnswer<'a> {
     #[serde(serialize_with = "serde_secs::option::serialize")]
     now: Option<SystemTime>,
     #[serde(flatten)]
-    usage: LoadState<'a, UsageReady<'a>>,
+    usage: LoadState<'a, Value>,
     refreshing: bool,
 }
 
-#[derive(Serialize)]
-struct UsageReady<'a> {
-    /// The last refresh failed as a whole.
-    error: Option<&'a Error>,
-    total: UsageTotal,
-    accounts: Vec<AccountUsageAnswer<'a>>,
-}
-
-/// Sums over the accounts whose usage is known; `null` while none is.
 #[derive(Serialize)]
 struct UsageTotal {
     balance_cu: Option<f64>,
     rate_cu_per_hour: Option<f64>,
     runtimes: Option<u32>,
     known_accounts: usize,
-    /// Accounts left out of the sums.
     unknown_accounts: usize,
     stale: bool,
 }
@@ -216,13 +132,10 @@ struct AccountUsageAnswer<'a> {
     account: &'a AccountId,
     email: Option<&'a str>,
     active: bool,
-    /// `null`: not known (not fetched yet, or every fetch failed).
     snapshot: Option<&'a UsageSnapshot>,
-    /// The window marks these values stale: a later fetch failed, or they are old.
     stale: Option<bool>,
     #[serde(serialize_with = "serde_dur::option::serialize")]
     eta_secs: Option<Duration>,
-    /// Runtimes on the account the app does not manage; `null` when that is not known.
     unmanaged_runtimes: Option<u32>,
     error: Option<&'a Error>,
     history: &'a [BalancePoint],
@@ -292,7 +205,7 @@ impl AppState {
             Ok(answer.expect("answers serialise to JSON"))
         };
         let data = match command {
-            Command::Status => read(serde_json::to_value(self.status_answer())),
+            Command::Status => Ok(self.status_answer()),
             Command::Accounts => read(serde_json::to_value(self.accounts_answer())),
             Command::Sessions => read(serde_json::to_value(self.sessions_answer())),
             Command::Usage => read(serde_json::to_value(self.usage_answer())),
@@ -318,31 +231,30 @@ impl AppState {
         }
     }
 
-    fn status_answer(&self) -> StatusAnswer<'_> {
-        let usage = load_state(&self.accounts, |_| self.usage_total());
-        StatusAnswer {
-            now: self.backend_now(),
-            version: env!("CARGO_PKG_VERSION"),
-            backend_error: self.backend_error(),
-            environment: load_state(&self.probe, |report| Environment {
-                cli_installed: report.colab.is_some(),
-                cli_version: report.colab_version.as_deref(),
-            }),
-            accounts: load_state(&self.accounts, |view| AccountsSummary {
-                saved: view.accounts.len(),
-                active: view.active_account().map(|account| ActiveAccount {
-                    id: &account.id,
-                    email: account.email.as_deref(),
-                }),
-                unadopted: view.unadopted,
-            }),
-            runtimes: load_state(&self.sessions.runtimes, |view| RuntimesSummary {
-                running: view.runtimes.len(),
-                unlisted_accounts: view.errors.len(),
-            }),
-            usage,
-            activity: self.activity(),
-        }
+    fn status_answer(&self) -> Value {
+        json!({
+            "now": self.backend_now().map(unix_secs),
+            "version": env!("CARGO_PKG_VERSION"),
+            "backend_error": self.backend_error(),
+            "environment": load_state(&self.probe, |r| json!({
+                "cli_installed": r.colab.is_some(),
+                "cli_version": r.colab_version.as_deref(),
+            })),
+            "accounts": load_state(&self.accounts, |view| json!({
+                "saved": view.accounts.len(),
+                "active": view.active_account().map(|a| json!({
+                    "id": &a.id,
+                    "email": a.email.as_deref(),
+                })),
+                "unadopted": view.unadopted,
+            })),
+            "runtimes": load_state(&self.sessions.runtimes, |view| json!({
+                "running": view.runtimes.len(),
+                "unlisted_accounts": view.errors.len(),
+            })),
+            "usage": load_state(&self.accounts, |_| self.usage_total()),
+            "activity": self.activity(),
+        })
     }
 
     /// What the app is busy with, in the user's terms.
@@ -378,22 +290,28 @@ impl AppState {
     }
 
     fn sessions_answer(&self) -> SessionsAnswer<'_> {
-        let listing = load_state(&self.sessions.runtimes, |view| Listing {
-            listed_at: self.sessions.now,
-            runtimes: view
+        let listing = load_state(&self.sessions.runtimes, |view| {
+            let runtimes: Vec<_> = view
                 .runtimes
                 .iter()
-                .map(|runtime| self.runtime_answer(runtime))
-                .collect(),
-            unlisted_accounts: view
+                .map(|r| self.runtime_answer(r))
+                .collect();
+            let unlisted_accounts: Vec<_> = view
                 .errors
                 .iter()
-                .map(|failed| UnlistedAccount {
-                    account: &failed.account,
-                    email: self.account_email(&failed.account),
-                    error: &failed.error,
+                .map(|f| {
+                    json!({
+                        "account": &f.account,
+                        "email": self.account_email(&f.account),
+                        "error": &f.error,
+                    })
                 })
-                .collect(),
+                .collect();
+            json!({
+                "listed_at": self.sessions.now.map(unix_secs),
+                "runtimes": runtimes,
+                "unlisted_accounts": unlisted_accounts,
+            })
         });
         SessionsAnswer {
             now: self.backend_now(),
@@ -411,14 +329,14 @@ impl AppState {
                         EndReason::Guard(concern) => ("guard", Some(concern)),
                         EndReason::Vanished => ("vanished", None),
                     };
-                    EndedAnswer {
-                        id: &ended.runtime,
-                        label: &ended.label,
-                        email: ended.email.as_deref(),
-                        reason,
-                        concern,
-                        at: ended.at,
-                    }
+                    json!({
+                        "id": &ended.runtime,
+                        "label": &ended.label,
+                        "email": ended.email.as_deref(),
+                        "reason": reason,
+                        "concern": concern,
+                        "at": ended.at.map(unix_secs),
+                    })
                 })
                 .collect(),
         }
@@ -493,30 +411,32 @@ impl AppState {
 
     fn usage_answer(&self) -> UsageAnswer<'_> {
         let now = self.usage_now();
-        let usage = load_state(&self.accounts, |view| UsageReady {
-            error: self.usage_error(),
-            total: self.usage_total(),
-            accounts: view
+        let usage = load_state(&self.accounts, |view| {
+            let accounts: Vec<_> = view
                 .accounts
                 .iter()
                 .map(|account| {
                     let usage = self.usage_for(&account.id);
-                    let snapshot = usage.and_then(|usage| usage.snapshot.as_ref());
+                    let snapshot = usage.and_then(|u| u.snapshot.as_ref());
                     AccountUsageAnswer {
                         account: &account.id,
                         email: account.email.as_deref(),
                         active: view.active.as_ref() == Some(&account.id),
                         snapshot,
-                        stale: snapshot.map(|snapshot| is_stale(snapshot, now)),
-                        eta_secs: usage.and_then(|usage| usage.eta),
-                        unmanaged_runtimes: usage.and_then(|usage| {
-                            usage.ownership_verified.then_some(usage.unmanaged_runtimes)
-                        }),
-                        error: usage.and_then(|usage| usage.last_error.as_ref()),
-                        history: usage.map_or(&[], |usage| usage.history.as_slice()),
+                        stale: snapshot.map(|s| is_stale(s, now)),
+                        eta_secs: usage.and_then(|u| u.eta),
+                        unmanaged_runtimes: usage
+                            .and_then(|u| u.ownership_verified.then_some(u.unmanaged_runtimes)),
+                        error: usage.and_then(|u| u.last_error.as_ref()),
+                        history: usage.map_or(&[], |u| u.history.as_slice()),
                     }
                 })
-                .collect(),
+                .collect();
+            json!({
+                "error": self.usage_error(),
+                "total": self.usage_total(),
+                "accounts": accounts,
+            })
         });
         UsageAnswer {
             now: self.backend_now(),

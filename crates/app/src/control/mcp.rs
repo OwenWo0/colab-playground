@@ -20,8 +20,8 @@ use colab_playground_core::backend::{BackendKind as Flavor, CodeLanguage};
 use serde_json::{Map, Value, json};
 
 use super::{
-    CancelArgs, CloseForwardArgs, Code, Command, ExecArgs, ExtendArgs, ForwardArgs, OperationArgs,
-    RefreshArgs, Response, SetAutoStopArgs, StartArgs, StopArgs, SwitchAccountArgs,
+    CancelArgs, CloseForwardArgs, Code, Command, ExecArgs, ForwardArgs, OperationArgs, RefreshArgs,
+    Response, RuntimeArgs, StartArgs, SwitchAccountArgs,
     ctl::{self, CtlError, FAILED, MISUSED},
     kind_name, state_dir,
 };
@@ -715,7 +715,7 @@ impl Tool {
             .filter(|param| param.required)
             .map(|param| param.name)
             .collect();
-        let annotations = match self.effect {
+        let mut annotations = match self.effect {
             Effect::Reads => json!({ "readOnlyHint": true, "openWorldHint": false }),
             // Not idempotent, not even a stop or a close: a runtime or a forward started since
             // can have the name or port that a repeated call names.
@@ -726,7 +726,6 @@ impl Tool {
                 "openWorldHint": true,
             }),
         };
-        let mut annotations = annotations;
         // Where clients of 2025-03-26 look for the title; later ones read the tool's own.
         annotations["title"] = self.title.into();
         json!({
@@ -847,6 +846,25 @@ impl Arguments {
 
     fn missing(&self, name: &str) -> String {
         format!("{} needs {name}", self.tool)
+    }
+
+    fn runtime_args(&mut self) -> Result<RuntimeArgs, String> {
+        Ok(RuntimeArgs {
+            runtime: self.required_text("runtime")?,
+            account: self.text("account")?,
+            yes: self.yes()?,
+        })
+    }
+
+    fn checked_number<T>(
+        &mut self,
+        name: &'static str,
+        check: impl FnOnce(&'static str, &str) -> Result<T, CtlError>,
+    ) -> Result<Option<T>, String> {
+        self.number(name)?
+            .map(|v| check(name, &v))
+            .transpose()
+            .map_err(shown)
     }
 }
 
@@ -975,14 +993,7 @@ the runtime is wiped. Without yes: true it stops nothing and answers with a prev
 would end. With yes: true it answers at once with an operation; follow it with get_operation.",
         effect: Effect::Ends,
         params: &[RUNTIME_PARAM, ACCOUNT_PARAM, YES_PARAM],
-        build: |arguments| {
-            Ok(Command::Stop(StopArgs {
-                runtime: arguments.required_text("runtime")?,
-                account: arguments.text("account")?,
-                yes: arguments.yes()?,
-            })
-            .into())
-        },
+        build: |arguments| Ok(Command::Stop(arguments.runtime_args()?).into()),
     },
     Tool {
         name: "extend_auto_stop",
@@ -994,14 +1005,7 @@ more time is left than one extension adds. Without yes: true it changes nothing 
 a preview.",
         effect: Effect::Adds,
         params: &[RUNTIME_PARAM, ACCOUNT_PARAM, YES_PARAM],
-        build: |arguments| {
-            Ok(Command::Extend(ExtendArgs {
-                runtime: arguments.required_text("runtime")?,
-                account: arguments.text("account")?,
-                yes: arguments.yes()?,
-            })
-            .into())
-        },
+        build: |arguments| Ok(Command::Extend(arguments.runtime_args()?).into()),
     },
     Tool {
         name: "forward_port",
@@ -1032,16 +1036,8 @@ up or has failed, or as cancelled when the forward is closed before that.",
         ],
         build: |arguments| {
             let runtime = arguments.required_text("runtime")?;
-            let remote_port = arguments
-                .number("port")?
-                .map(|value| ctl::check_runtime_port("port", &value))
-                .transpose()
-                .map_err(shown)?;
-            let local_port = arguments
-                .number("local_port")?
-                .map(|value| ctl::check_port("local_port", &value))
-                .transpose()
-                .map_err(shown)?;
+            let remote_port = arguments.checked_number("port", ctl::check_runtime_port)?;
+            let local_port = arguments.checked_number("local_port", ctl::check_port)?;
             let health_path = arguments.text("health")?;
             if let Some(path) = &health_path {
                 ctl::check_health("health", path).map_err(shown)?;
@@ -1090,14 +1086,7 @@ without one. Only for a runtime this app started; an auto-stop that is there is 
 extend_auto_stop. Without yes: true it changes nothing and answers with a preview.",
         effect: Effect::Adds,
         params: &[RUNTIME_PARAM, ACCOUNT_PARAM, YES_PARAM],
-        build: |arguments| {
-            Ok(Command::SetAutoStop(SetAutoStopArgs {
-                runtime: arguments.required_text("runtime")?,
-                account: arguments.text("account")?,
-                yes: arguments.yes()?,
-            })
-            .into())
-        },
+        build: |arguments| Ok(Command::SetAutoStop(arguments.runtime_args()?).into()),
     },
     Tool {
         name: "refresh",
