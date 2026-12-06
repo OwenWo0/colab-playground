@@ -1,6 +1,3 @@
-//! Hugging Face lookups for the `hf-model` input type: model search and GGUF
-//! file listing (host side, through an injected [`HttpClient`]).
-
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -14,11 +11,9 @@ pub const HF_BASE: &str = "https://huggingface.co";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HfModel {
-    /// Repo id (`owner/name`).
     pub id: String,
     pub downloads: u64,
     pub likes: u64,
-    /// Gated (needs an accepted licence and a token).
     pub gated: bool,
 }
 
@@ -71,7 +66,6 @@ pub fn parse_search(body: &[u8]) -> Result<Vec<HfModel>> {
         .collect())
 }
 
-/// LFS size preferred.
 pub fn parse_tree(body: &[u8]) -> Result<Vec<GgufFile>> {
     let v: Vec<serde_json::Value> = serde_json::from_slice(body)?;
     Ok(v.iter()
@@ -116,7 +110,6 @@ impl HfClient {
         Ok(resp.body)
     }
 
-    /// Searches GGUF models, most downloaded first.
     pub fn search(&self, query: &str, limit: u32) -> Result<Vec<HfModel>> {
         if query.trim().is_empty() {
             return Ok(Vec::new());

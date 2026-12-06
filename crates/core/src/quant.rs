@@ -1,62 +1,29 @@
-//! GGUF quantisation grouping and VRAM fitting.
-//!
-//! The same algorithm runs on the VM inside the bundled `llama-cpp` worker
-//! (`plugins/llama-cpp/worker.py`), which knows the real GPU and reads the
-//! model's GGUF header; here it powers UI previews ("80 GB → Q8_0"). Both
-//! implementations are checked against `tests/data/quant_fit_vectors.json`.
-//!
-//! Estimate = weights + mmproj + KV cache + overhead, where
-//! KV = bytes/token (f16) × KV-type factor × context, and
-//! overhead = 1024 MiB reserve + 512 MiB + 5 % of the weights (compute buffers).
-//! The budget is 97 % of the GPU memory.
-//!
-//! `auto` walks, in order: normal quants (Q4 and above) before low-bit ones;
-//! the requested context (or the model's maximum, halving down to 8192 when
-//! `ctx = 0`); quants from largest to smallest (full-precision F16/BF16/F32
-//! only if nothing else exists); KV `f16` then `q8_0` (when the KV type is
-//! `auto`). The first combination that fits wins.
-
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, ErrorKind, Result};
 
-/// Id of the bundled `llama-cpp` plugin's input for the context length (`plugins/llama-cpp`).
 pub const INPUT_CTX: &str = "ctx";
-/// Id of the bundled `llama-cpp` plugin's input for the quantisation.
 pub const INPUT_QUANT: &str = "quant";
-/// The quantisation that leaves the choice to the worker on the VM.
 pub const QUANT_AUTO: &str = "auto";
 
-/// MiB reserved for the CUDA context and driver.
 pub const RESERVE_MIB: f64 = 1024.0;
-/// Fixed part of the compute-buffer estimate.
 pub const COMPUTE_MIB: f64 = 512.0;
-/// Compute buffers as a fraction of the weights.
 pub const COMPUTE_FRACTION: f64 = 0.05;
-/// Fraction of GPU memory that may be planned.
 pub const BUDGET_FRACTION: f64 = 0.97;
-/// KV bytes per token when the GGUF header could not be read.
 pub const FALLBACK_KV_BYTES_PER_TOKEN: u64 = 128 * 1024;
-/// Context assumed when the model's maximum is unknown.
 pub const FALLBACK_CTX: u32 = 32_768;
-/// Smallest context the `ctx = 0` ladder goes down to.
 pub const MIN_AUTO_CTX: u32 = 8_192;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GgufFile {
     pub path: String,
-    /// Size in bytes.
     pub size: u64,
 }
 
-/// All files of one quantisation (several when sharded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GgufVariant {
-    /// Label such as `Q8_0`, `Q4_K_M`, `UD-Q4_K_XL`, `BF16`.
     pub quant: String,
-    /// File paths (sorted; first shard first).
     pub files: Vec<String>,
-    /// Total size in bytes.
     pub size: u64,
 }
 
@@ -65,7 +32,6 @@ impl GgufVariant {
         matches!(self.quant.as_str(), "F16" | "BF16" | "F32")
     }
 
-    /// Below 4 bits (Q3, Q2, IQ3, IQ2, IQ1, TQ).
     pub fn is_low_bit(&self) -> bool {
         let q = self.quant.trim_start_matches("UD-");
         ["Q3", "Q2", "Q1", "IQ3", "IQ2", "IQ1", "TQ"]
@@ -76,35 +42,15 @@ impl GgufVariant {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GgufListing {
-    /// Quantisations, largest first.
     pub variants: Vec<GgufVariant>,
-    /// Multimodal projector files.
     pub mmproj: Vec<GgufFile>,
 }
 
 impl GgufListing {
-    /// Finds a variant by label (case-insensitive).
     pub fn variant(&self, quant: &str) -> Option<&GgufVariant> {
         self.variants
             .iter()
             .find(|v| v.quant.eq_ignore_ascii_case(quant))
-    }
-
-    /// The preferred projector (f16 first, then bf16, then any).
-    pub fn preferred_mmproj(&self) -> Option<&GgufFile> {
-        let rank = |p: &str| {
-            let l = p.to_ascii_lowercase();
-            if l.contains("-f16") || l.contains("_f16") {
-                0
-            } else if l.contains("bf16") {
-                1
-            } else {
-                2
-            }
-        };
-        self.mmproj
-            .iter()
-            .min_by_key(|f| (rank(&f.path), f.path.clone()))
     }
 }
 
@@ -168,7 +114,6 @@ pub fn is_mmproj(path: &str) -> bool {
         .contains("mmproj")
 }
 
-/// Groups GGUF files into variants (largest first) and projectors.
 pub fn group(files: &[GgufFile]) -> GgufListing {
     let mut listing = GgufListing::default();
     let mut by_label: std::collections::BTreeMap<String, GgufVariant> = Default::default();
@@ -205,14 +150,11 @@ pub fn group(files: &[GgufFile]) -> GgufListing {
 #[serde(rename_all = "snake_case")]
 pub enum KvType {
     F16,
-    /// 8-bit blocks (34 bytes per 32 values).
     Q8_0,
-    /// 4-bit blocks (18 bytes per 32 values).
     Q4_0,
 }
 
 impl KvType {
-    /// Size relative to f16.
     pub fn factor(self) -> f64 {
         match self {
             KvType::F16 => 1.0,
@@ -221,7 +163,6 @@ impl KvType {
         }
     }
 
-    /// llama.cpp `--cache-type-k/v` value.
     pub fn as_str(self) -> &'static str {
         match self {
             KvType::F16 => "f16",
@@ -242,17 +183,11 @@ impl KvType {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FitInput {
-    /// Total GPU memory in MiB.
     pub vram_mib: u32,
-    /// Requested context; 0 = model maximum (with the halving ladder).
     pub ctx: u32,
-    /// The model's maximum context (`<arch>.context_length`), if known.
     pub model_ctx: Option<u32>,
-    /// KV bytes per token at f16, if known from the GGUF header.
     pub kv_bytes_per_token: Option<u64>,
-    /// Projector size in bytes (0 if none).
     pub mmproj_bytes: u64,
-    /// Fixed KV type, or `None` for auto (f16, then q8_0).
     pub kv: Option<KvType>,
 }
 
@@ -260,19 +195,13 @@ pub struct FitInput {
 pub struct FitChoice {
     pub quant: String,
     pub kv: KvType,
-    /// Context to pass to llama.cpp.
     pub ctx: u32,
-    /// Estimated footprint in MiB.
     pub estimate_mib: u32,
-    /// Planning budget in MiB.
     pub budget_mib: u32,
-    /// The context was reduced from the model maximum.
     pub ctx_reduced: bool,
-    /// The KV cache was quantised to fit.
     pub kv_reduced: bool,
 }
 
-/// Estimated footprint in MiB.
 pub fn estimate_mib(
     weights: u64,
     mmproj: u64,
@@ -333,7 +262,6 @@ fn try_fit(v: &GgufVariant, input: &FitInput, ctx: u32, max_ctx: u32) -> Option<
     None
 }
 
-/// Picks the best quantisation that fits (`quant = auto`).
 pub fn fit_auto(listing: &GgufListing, input: &FitInput) -> Result<FitChoice> {
     let quantised: Vec<&GgufVariant> = listing
         .variants
@@ -362,8 +290,6 @@ pub fn fit_auto(listing: &GgufListing, input: &FitInput) -> Result<FitChoice> {
         .detail("no quantisation fits this GPU"))
 }
 
-/// Checks a fixed quantisation; on failure the error lists those that would fit
-/// (param `fitting`, comma-separated).
 pub fn fit_fixed(listing: &GgufListing, quant: &str, input: &FitInput) -> Result<FitChoice> {
     let Some(v) = listing.variant(quant) else {
         let available: Vec<&str> = listing.variants.iter().map(|v| v.quant.as_str()).collect();
@@ -476,7 +402,7 @@ mod tests {
         assert_eq!(l.variants[0].size, 27 * GIB);
         assert_eq!(l.variants[0].files.len(), 2);
         assert!(l.variants[0].files[0].contains("00001"));
-        assert_eq!(l.preferred_mmproj().unwrap().path, "mmproj-M-f16.gguf");
+        assert_eq!(l.mmproj.len(), 2);
     }
 
     #[derive(Deserialize)]
@@ -496,7 +422,6 @@ mod tests {
         ctx: u32,
     }
 
-    /// Shared with `worker.py --fit-self-test`.
     #[test]
     fn shared_fit_vectors() {
         let vectors: Vec<Vector> =

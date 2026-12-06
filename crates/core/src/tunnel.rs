@@ -1,20 +1,3 @@
-//! Port forwarding over `colab ssh --proxy-mode`.
-//!
-//! `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>` with the CLI as
-//! `ProxyCommand` (given on the command line; `~/.ssh/config` is neither read
-//! nor edited). A runtime allows a single `colab ssh` connection (HTTP 429),
-//! so the tunnel owns it and everything else uses `colab exec`.
-//!
-//! **Cost trap:** `colab ssh --proxy-mode -s NAME` *creates* a runtime when
-//! `NAME` is not in its state file. Before every (re)connect the tunnel checks
-//! that the session is still recorded in the account's state file and fails
-//! with `SessionGone` otherwise. The CLI looks the name up only after it has
-//! started, so a record dropped in between gets past the check. The CLI
-//! therefore runs under `assets/proxy_guard.py`, which takes away its only way
-//! to allocate a runtime. The app's own stops also close the session's tunnels
-//! and keep new ones from opening until `colab stop` is done
-//! ([`TunnelManager::close_for_stop`]).
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
@@ -38,14 +21,10 @@ use crate::sessions::validate_session_name;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelSpec {
-    /// Account owning the session (must be active while the tunnel runs).
     pub account: AccountId,
     pub session: String,
-    /// Local port on `127.0.0.1`.
     pub local_port: u16,
-    /// Port on the VM (never 8080).
     pub remote_port: u16,
-    /// Optional HTTP health path probed through the tunnel (e.g. `/health`).
     pub health_path: Option<String>,
 }
 
@@ -65,8 +44,6 @@ impl TunnelSpec {
     }
 }
 
-/// The path goes into an HTTP request line as it is, which a space or a control character would
-/// end early.
 pub fn validate_health_path(path: &str) -> Result<()> {
     if !path.starts_with('/') || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(Error::invalid("health_path", "must start with '/'"));
@@ -82,17 +59,8 @@ pub struct TunnelId(pub u64);
 pub enum TunnelState {
     Starting,
     Up,
-    Reconnecting {
-        /// Reconnect attempt (1-based).
-        attempt: u32,
-        /// Delay before it in seconds.
-        delay_secs: u64,
-    },
-    /// Gave up (`SshBusy`, `PortInUse`, `SessionGone`, `AuthRequired`, …).
-    Failed {
-        error: Error,
-    },
-    /// Closed by the user (or because its account was switched away).
+    Reconnecting { attempt: u32, delay_secs: u64 },
+    Failed { error: Error },
     Stopped,
 }
 
@@ -107,42 +75,23 @@ pub struct TunnelInfo {
     pub id: TunnelId,
     pub spec: TunnelSpec,
     pub state: TunnelState,
-    /// Last health probe result (`None` before the first probe or without a health path).
     pub healthy: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum TunnelEvent {
-    State {
-        id: TunnelId,
-        state: TunnelState,
-    },
-    Health {
-        id: TunnelId,
-        /// It answered with a status below 500.
-        healthy: bool,
-    },
+    State { id: TunnelId, state: TunnelState },
+    Health { id: TunnelId, healthy: bool },
 }
 
-/// Runs `colab ssh --proxy-mode` with the CLI unable to allocate a runtime.
 const PROXY_GUARD_PY: &str = include_str!("../assets/proxy_guard.py");
 
-/// What [`PROXY_GUARD_PY`] prints when it has kept the CLI from creating a runtime, and when it
-/// cannot run this CLI that way.
 const PROXY_REFUSED: &str = "[colab-playground] refused to create a runtime";
 const PROXY_UNSUPPORTED: &str = "[colab-playground] unsupported colab CLI";
 
-/// The `python -c` program that runs a script that follows it base64-encoded ([`PROXY_GUARD_PY`],
-/// and `crate::drive`'s). Neither holds a quote, backslash, `%` or newline: OpenSSH splits the
-/// `-o` value by quoting rules of its own and expands `%` tokens in it, and then the user's shell,
-/// which can be fish, runs it.
 pub(crate) const PYTHON_LOADER: &str = "import sys,base64;exec(base64.b64decode(sys.argv.pop(1)))";
 
-/// `colab --config <state> ssh --proxy-mode -s <name>` under [`PROXY_GUARD_PY`], run by `python`
-/// (the CLI's interpreter), as a shell string for OpenSSH's `ProxyCommand` (which expands `%`
-/// tokens in it, then always runs it through a shell). `-P` keeps the working directory out of
-/// the module path, as running the `colab` script does.
 pub fn proxy_command(python: &str, state_file: &HostPath, session: &str) -> String {
     format!(
         "{} -P -c {} {} --config {} ssh --proxy-mode -s {}",
@@ -189,7 +138,6 @@ pub fn ssh_args(python: &str, state_file: &HostPath, spec: &TunnelSpec) -> Resul
     Ok(args)
 }
 
-/// Creates `~/.ssh/id_ed25519` only if neither it nor `id_ecdsa` has a public key.
 pub const ENSURE_KEY_SCRIPT: &str = r#"[ -f "$HOME/.ssh/id_ed25519.pub" ] && exit 0
 [ -f "$HOME/.ssh/id_ecdsa.pub" ] && exit 0
 command -v ssh-keygen >/dev/null 2>&1 || exit 4
@@ -228,7 +176,6 @@ __cpg_rc=$?
 { kill -KILL "$__cpg_mon"; wait "$__cpg_mon"; } 2>/dev/null
 exit "$__cpg_rc""#;
 
-/// Maps ssh / ProxyCommand output to a failure kind (`None` = transient).
 pub fn classify_ssh_output(stderr: &str, code: Option<i32>) -> Option<ErrorKind> {
     let has = |s: &str| stderr.contains(s);
     if has("(HTTP 429)") {
@@ -257,12 +204,10 @@ pub fn classify_ssh_output(stderr: &str, code: Option<i32>) -> Option<ErrorKind>
     }
 }
 
-/// Reconnect delay: 1, 2, 4, 8, 16, 30, 30… seconds.
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.saturating_sub(1).min(5)).min(Duration::from_secs(30))
 }
 
-/// True when the CLI state file (JSON object keyed by session name) records `session`.
 pub fn state_has_session(state_json: &str, session: &str) -> bool {
     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(state_json)
         .map(|m| m.contains_key(session))
@@ -272,10 +217,8 @@ pub fn state_has_session(state_json: &str, session: &str) -> bool {
 #[derive(Clone)]
 pub struct TunnelCtx {
     pub host: Host,
-    /// The CLI's interpreter, which runs the ProxyCommand.
     pub python: String,
     pub base_env: Vec<(String, String)>,
-    /// The owning account's state file.
     pub state_file: HostPath,
     pub clock: Arc<dyn Clock>,
 }
@@ -528,10 +471,6 @@ fn run(ctx: TunnelCtx, spec: TunnelSpec, stop: CancelToken, shared: Arc<Shared>)
     }
 }
 
-/// Kills the job, then closes its stdin. In the other order, EOF on stdin has RUN_SSH's monitor
-/// send `ssh` SIGTERM, and an `ssh` that has not connected yet dies of it without hanging up its
-/// ProxyCommand. The job can then end before `kill` looks, so the group is never signalled and
-/// the ProxyCommand goes on to look the session up.
 fn end_job(child: &mut HostChild) {
     child.kill();
     child.close_stdin();
@@ -554,9 +493,6 @@ impl Entry {
         (i.spec.account.clone(), i.spec.session.clone())
     }
 
-    /// Returns once the thread has ended, with no ProxyCommand of the tunnel left running: on a
-    /// cancel `run` kills the job's process group, which holds it, and an `ssh` that ended on its
-    /// own has hung it up.
     fn close(mut self) {
         self.stop.cancel();
         if let Some(t) = self.thread.take() {
@@ -573,7 +509,6 @@ struct Tunnels {
 }
 
 impl Tunnels {
-    /// Drops `key`'s record once no stop is at it and none of its tunnels is closing.
     fn tidy(&mut self, key: &(AccountId, String)) {
         if self
             .ending
@@ -585,28 +520,19 @@ impl Tunnels {
     }
 }
 
-/// A session whose tunnels are ending.
 #[derive(Default)]
 struct Ending {
-    /// Stops at it (a guard stop and the user's can overlap); its tunnels are refused while there
-    /// is one.
     stops: usize,
-    /// Its tunnels taken out of `open` and not closed yet, by a stop or by hand. A stop waits for
-    /// all of them: any one may still be starting a ProxyCommand.
     closing: usize,
 }
 
-/// Owns tunnel threads. Dropping it closes every tunnel.
 #[derive(Default)]
 pub struct TunnelManager {
     next: AtomicU64,
     tunnels: Mutex<Tunnels>,
-    /// Notified when tunnels taken out of `open` have been closed.
     closed: Condvar,
 }
 
-/// Keeps a session's tunnels from opening while a stop is at it; see
-/// [`TunnelManager::close_for_stop`].
 #[must_use = "tunnels can open again as soon as the guard is dropped"]
 pub struct StopGuard<'a> {
     manager: &'a TunnelManager,
@@ -689,7 +615,6 @@ impl TunnelManager {
         Ok(id)
     }
 
-    /// Closing does not stop billing.
     pub fn close(&self, id: TunnelId) -> Result<()> {
         let (entry, key) = {
             let mut tunnels = self.tunnels.lock().unwrap_or_else(|e| e.into_inner());
@@ -705,10 +630,6 @@ impl TunnelManager {
         Ok(())
     }
 
-    /// Closes `session`'s tunnels, waits for any other close of one of them to finish, and
-    /// refuses new ones until the guard is dropped. A stop holds it while `colab stop` runs,
-    /// which drops the session's record only at its end: a tunnel that passed its check before
-    /// that would have `--proxy-mode` create a runtime under the name once the record is gone.
     pub fn close_for_stop(&self, account: &AccountId, session: &str) -> StopGuard<'_> {
         let key = (account.clone(), session.to_owned());
         let taken: Vec<Entry> = {
@@ -742,7 +663,6 @@ impl TunnelManager {
         StopGuard { manager: self, key }
     }
 
-    /// Records that `count` of `key`'s tunnels taken out of `open` are closed.
     fn closed_some(&self, key: &(AccountId, String), count: usize) -> MutexGuard<'_, Tunnels> {
         let mut tunnels = self.tunnels.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ending) = tunnels.ending.get_mut(key) {
@@ -753,7 +673,6 @@ impl TunnelManager {
         tunnels
     }
 
-    /// Snapshots of all tunnels (including failed ones until closed).
     pub fn list(&self) -> Vec<TunnelInfo> {
         self.tunnels
             .lock()
@@ -941,8 +860,6 @@ mod tests {
         }
     }
 
-    /// Adds a tunnel whose thread only waits to be cancelled and ends `linger` after it; the
-    /// flag tells when it ended.
     fn add_idle_tunnel(
         m: &TunnelManager,
         id: u64,

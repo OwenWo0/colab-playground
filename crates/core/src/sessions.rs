@@ -1,10 +1,3 @@
-//! Session types and the app-side session ledger.
-//!
-//! The Colab CLI knows which runtimes exist; the ledger remembers what the app
-//! itself provisioned (start time, guard policy, probed hardware, watchdog
-//! deadline, integrated spend, why it was stopped) so the UI can show uptime,
-//! estimated spend and time to auto-stop.
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -17,32 +10,23 @@ use crate::guard::{Concern, GuardPolicy, SpendMeter};
 use crate::plugins::ResolvedEndpoint;
 use crate::usage::RateReading;
 
-/// Hardware that can be requested from `colab new`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Accelerator {
     #[default]
     None,
-    /// NVIDIA T4 (16 GB).
     T4,
-    /// NVIDIA L4 (24 GB).
     L4,
-    /// NVIDIA G4 (RTX PRO 6000 class).
     G4,
-    /// NVIDIA A100 — Colab assigns 40 GB or 80 GB; it cannot be requested.
     A100,
-    /// NVIDIA H100 (80 GB).
     H100,
-    /// TPU v5e-1.
     #[serde(rename = "V5E1")]
     TpuV5e1,
-    /// TPU v6e-1.
     #[serde(rename = "V6E1")]
     TpuV6e1,
 }
 
 impl Accelerator {
-    /// Every accelerator, in UI order.
     pub const ALL: [Accelerator; 8] = [
         Accelerator::None,
         Accelerator::T4,
@@ -54,7 +38,6 @@ impl Accelerator {
         Accelerator::TpuV6e1,
     ];
 
-    /// The CLI's accelerator value (`NONE`, `A100`, `V5E1`, …).
     pub fn as_str(self) -> &'static str {
         match self {
             Accelerator::None => "NONE",
@@ -68,7 +51,6 @@ impl Accelerator {
         }
     }
 
-    /// Parses the `Hardware:` label of `colab sessions` (`CPU` means none).
     pub fn from_label(label: &str) -> Option<Accelerator> {
         let l = label.trim().to_ascii_uppercase();
         if l == "CPU" {
@@ -77,7 +59,6 @@ impl Accelerator {
         Accelerator::ALL.into_iter().find(|a| a.as_str() == l)
     }
 
-    /// Flags for `colab new` (validated locally; never pass unknown values).
     pub fn new_flags(self) -> Vec<String> {
         match self {
             Accelerator::None => vec![],
@@ -102,8 +83,6 @@ impl Accelerator {
         matches!(self, Accelerator::TpuV5e1 | Accelerator::TpuV6e1)
     }
 
-    /// False for accelerators with a single machine shape: Colab ignores `--high-mem` for L4 and
-    /// the TPUs, and fails a G4 or H100 request that has it.
     pub fn supports_high_mem(self) -> bool {
         !matches!(
             self,
@@ -115,8 +94,6 @@ impl Accelerator {
         )
     }
 
-    /// GPU memory sizes (GiB) Colab hands out for an accelerator: an A100 is 40 or 80 GB, and
-    /// which one cannot be requested. Empty for hardware without a GPU.
     pub fn vram_choices_gib(self) -> &'static [u32] {
         match self {
             Accelerator::T4 => &[15],
@@ -128,8 +105,6 @@ impl Accelerator {
         }
     }
 
-    /// Which of [`Accelerator::vram_choices_gib`] a card is whose `nvidia-smi` total is
-    /// `vram_mib`: the total is near the size, not always at it.
     pub fn vram_choice_gib(self, vram_mib: u32) -> Option<u32> {
         self.vram_choices_gib()
             .iter()
@@ -138,11 +113,8 @@ impl Accelerator {
     }
 }
 
-/// GPU memory is reported in MiB and sold in GiB.
 pub const MIB_PER_GIB: u32 = 1024;
 
-/// Validates a session name: 1–63 chars of `[A-Za-z0-9._-]`, starting
-/// alphanumeric. Names end up in state files and ssh `ProxyCommand`s.
 pub fn validate_session_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 63
@@ -160,22 +132,14 @@ pub fn validate_session_name(name: &str) -> Result<()> {
     }
 }
 
-/// One line of `colab sessions` output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerSession {
-    /// Local name, `None` for `[?]` (an assignment without local state, e.g.
-    /// created in the browser or by another account's state file).
     pub name: Option<String>,
     pub endpoint: String,
-    /// `Hardware:` label as printed (`CPU`, `A100`, …).
     pub hardware: String,
-    /// Parsed accelerator, when recognised.
     pub accelerator: Option<Accelerator>,
-    /// `Shape:` label (`Standard` / `High-RAM`).
     pub shape: String,
-    /// `Variant:` label (`DEFAULT` / `GPU` / `TPU`).
     pub variant: String,
-    /// `Status:` label when present.
     pub status: Option<String>,
 }
 
@@ -189,67 +153,45 @@ impl ServerSession {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StopReason {
     User,
-    Guard {
-        concern: Concern,
-    },
-    /// Provisioning rejected or cancelled this runtime.
+    Guard { concern: Concern },
     Provision,
-    /// It disappeared (VM watchdog, Colab idle reclaim, or stopped elsewhere).
     Vanished,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StopRecord {
-    /// When the app noticed or performed the stop.
     #[serde(with = "serde_secs")]
     pub at: SystemTime,
     pub reason: StopReason,
 }
 
-/// What the app knows about the VM-side watchdog of a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WatchdogInfo {
-    /// Absolute deadline (local clock) the watchdog was given, if any. Empty
-    /// when a start of the watchdog failed, because nothing on the runtime
-    /// enforces a deadline then.
     #[serde(default, with = "serde_secs::option")]
     pub deadline: Option<SystemTime>,
     #[serde(default, with = "crate::clock::serde_dur::option")]
     pub idle_timeout: Option<Duration>,
     #[serde(default)]
     pub cancelled: bool,
-    /// The stop is armed on the runtime: the last reply from the VM (start,
-    /// extend, cancel or status) showed the watchdog running, not cancelled
-    /// and able to release the runtime. Only then is the runtime released at
-    /// `deadline` (or when idle) while the app is closed. A watchdog that
-    /// exits later still reads as armed until the next reply. `false` when not
-    /// confirmed, which includes entries saved before this field existed.
     #[serde(default)]
     pub armed: bool,
 }
 
 impl WatchdogInfo {
-    /// The deadline the runtime itself enforces: `deadline` while the
-    /// watchdog is armed and not cancelled.
     pub fn enforced_deadline(&self) -> Option<SystemTime> {
         self.deadline.filter(|_| self.armed && !self.cancelled)
     }
 }
 
-/// What a runtime with this hardware burned when it was last measured.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct HardwareRate {
     pub accelerator: Accelerator,
-    /// False where the accelerator has a single machine shape.
     pub high_mem: bool,
-    /// The card's memory (GiB) where the accelerator comes in several sizes: Colab picks the
-    /// size, and the rate differs between them.
     pub vram_gib: Option<u32>,
     pub reading: RateReading,
 }
 
 impl HardwareRate {
-    /// Whether a runtime requested with these options can get this hardware.
     pub fn matches(&self, accelerator: Accelerator, high_mem: bool) -> bool {
         self.accelerator == accelerator
             && self.high_mem == (high_mem && accelerator.supports_high_mem())
@@ -261,76 +203,78 @@ impl HardwareRate {
     }
 }
 
-/// A session the app provisioned (persisted in the ledger).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackedSession {
     pub name: String,
     pub account: AccountId,
-    /// Server endpoint, once known.
     #[serde(default)]
     pub endpoint: Option<String>,
     pub accelerator: Accelerator,
     pub high_mem: bool,
     #[serde(default)]
     pub gpu: Option<String>,
-    /// Probed GPU memory in MiB.
     #[serde(default)]
     pub vram_mib: Option<u32>,
     pub policy: GuardPolicy,
-    /// Spend integration (its `started_at` is the session start).
     pub spend: SpendMeter,
-    /// VM watchdog state, if one was started.
     #[serde(default)]
     pub watchdog: Option<WatchdogInfo>,
     #[serde(default)]
     pub stopped: Option<StopRecord>,
-    /// The account's burn rate at the last reading where this session was
-    /// the account's only runtime: what its hardware burns, not an estimate.
     #[serde(default)]
     pub measured_rate: Option<RateReading>,
-    /// When the app connected the user's Google Drive to it, which stays connected until the
-    /// runtime stops. `None` says only that the app did not.
     #[serde(default, with = "serde_secs::option")]
     pub drive_connected_at: Option<SystemTime>,
-    /// The latest plugin run started on it, while that run may still be running or serving:
-    /// what the app needs to follow the run again after it restarts.
     #[serde(default)]
     pub run: Option<RunRecord>,
 }
 
-/// A plugin run the app started on a session. Nothing secret: the inputs are not kept, only
-/// the ports the endpoints were given from them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunRecord {
     pub plugin: String,
-    /// Run id (the run directory's name on the VM).
     pub run_id: String,
     #[serde(with = "serde_secs")]
     pub started_at: SystemTime,
-    /// The endpoints, with their ports resolved from the inputs.
     pub endpoints: Vec<ResolvedEndpoint>,
-    /// The run provisioned the session: it stops the session when cancelled, and when it
-    /// fails if `stop_on_failure`.
     pub provisioned: bool,
     pub stop_on_failure: bool,
-    /// The run was given secrets, which only the runtime's kernel keeps for hiding them in
-    /// what the run's polls print.
     pub secrets: bool,
 }
 
 impl TrackedSession {
+    pub(crate) fn from_provision(
+        account: AccountId,
+        endpoint: Option<String>,
+        spec: &crate::provision::ProvisionSpec,
+        outcome: &crate::provision::ProvisionOutcome,
+    ) -> Self {
+        Self {
+            name: outcome.name.clone(),
+            account,
+            endpoint,
+            accelerator: spec.accelerator,
+            high_mem: spec.high_mem,
+            gpu: outcome.hardware.gpu.clone(),
+            vram_mib: outcome.hardware.vram_mib,
+            policy: spec.guard.clone(),
+            spend: SpendMeter::new(outcome.started_at),
+            watchdog: outcome.watchdog.clone(),
+            stopped: None,
+            measured_rate: None,
+            drive_connected_at: None,
+            run: None,
+        }
+    }
+
     pub fn started_at(&self) -> SystemTime {
         self.spend.started_at
     }
 
-    /// Uptime at `now` (frozen at the stop time once stopped).
     pub fn uptime(&self, now: SystemTime) -> Duration {
         let end = self.stopped.as_ref().map(|s| s.at).unwrap_or(now);
         end.duration_since(self.started_at()).unwrap_or_default()
     }
 
-    /// Its measured rate, as what its hardware burns. `None` before it was measured, and for an
-    /// accelerator that comes in several sizes when the probe did not tell which one it got.
     pub fn hardware_rate(&self) -> Option<HardwareRate> {
         let reading = self.measured_rate?;
         let vram_gib = match self.accelerator.vram_choices_gib() {
@@ -345,8 +289,6 @@ impl TrackedSession {
         })
     }
 
-    /// Earliest of the app-side runtime limit and the deadline the runtime's
-    /// watchdog enforces.
     pub fn auto_stop_at(&self) -> Option<SystemTime> {
         let app = self.policy.max_runtime.map(|d| self.started_at() + d);
         let vm = self
@@ -360,12 +302,10 @@ impl TrackedSession {
     }
 }
 
-/// Persistent list of tracked sessions (`<data>/ledger.json`).
 #[derive(Debug)]
 pub struct Ledger {
     path: Option<PathBuf>,
     entries: Vec<TrackedSession>,
-    /// The entries differ from the file: [`Ledger::save_changes`] writes them.
     unsaved: bool,
 }
 
@@ -384,7 +324,6 @@ impl Ledger {
         })
     }
 
-    /// A ledger that is never written to disk.
     pub fn in_memory() -> Ledger {
         Ledger {
             path: None,
@@ -393,13 +332,10 @@ impl Ledger {
         }
     }
 
-    /// All entries, oldest first.
     pub fn entries(&self) -> &[TrackedSession] {
         &self.entries
     }
 
-    /// The latest rate measured for each hardware, over running and stopped
-    /// sessions of every account.
     pub fn measured_rates(&self) -> Vec<HardwareRate> {
         let mut latest: Vec<HardwareRate> = Vec::new();
         for rate in self
@@ -431,7 +367,6 @@ impl Ledger {
         self.all_live().filter(move |e| &e.account == account)
     }
 
-    /// The live (not stopped) entry for `account`/`name`.
     pub fn live(&self, account: &AccountId, name: &str) -> Option<&TrackedSession> {
         self.live_of(account).rev().find(|e| e.name == name)
     }
@@ -449,7 +384,6 @@ impl Ledger {
             .find(|e| &e.account == account && e.name == name && e.stopped.is_none())
     }
 
-    /// Adds an entry (replacing a live one with the same key).
     pub fn upsert(&mut self, entry: TrackedSession) -> Result<()> {
         if let Some(e) = self.live_mut(&entry.account.clone(), &entry.name.clone()) {
             *e = entry;
@@ -473,9 +407,6 @@ impl Ledger {
         Ok(found)
     }
 
-    /// [`Ledger::update`] without the write, for a round that changes several entries:
-    /// it ends with [`Ledger::save_changes`] and so writes the ledger once, or not at all
-    /// when `f` left every entry as it was.
     pub fn change(
         &mut self,
         account: &AccountId,
@@ -492,7 +423,6 @@ impl Ledger {
         true
     }
 
-    /// Writes the ledger if a [`Ledger::change`], or a write that failed, is waiting for it.
     pub fn save_changes(&mut self) -> Result<()> {
         if self.unsaved { self.save() } else { Ok(()) }
     }
@@ -509,7 +439,6 @@ impl Ledger {
         })
     }
 
-    /// Applies a listing of `account`'s runtimes to its live entries: see [`reconcile`].
     pub fn reconcile(
         &mut self,
         account: &AccountId,
@@ -531,8 +460,6 @@ impl Ledger {
         outcome
     }
 
-    /// Keeps at most 200 stopped entries, the one holding a hardware's latest
-    /// measured rate among them however old it is.
     fn trim(&mut self) {
         let stopped = self.entries.iter().filter(|e| e.stopped.is_some()).count();
         if stopped > 200 {
@@ -550,7 +477,6 @@ impl Ledger {
         }
     }
 
-    /// Writes the ledger (atomic replace).
     pub fn save(&mut self) -> Result<()> {
         // A write that fails leaves the entries unsaved, whoever asked for it.
         self.unsaved = true;
@@ -565,24 +491,13 @@ impl Ledger {
     }
 }
 
-/// What a listing of one account's runtimes says about its live sessions.
 #[derive(Debug, Default, PartialEq)]
 pub struct Reconciliation {
-    /// Sessions that had no endpoint and whose runtime the listing confirms: (name, endpoint).
     pub confirmed: Vec<(String, String)>,
-    /// Sessions whose runtime has ended: (name, endpoint), the endpoint empty when it was
-    /// never known.
     pub vanished: Vec<(String, String)>,
-    /// A session without an endpoint is left, and a listed runtime no session claims could
-    /// be its own.
     pub unsettled: bool,
 }
 
-/// Pure: depends only on its arguments.
-///
-/// `live` are the account's live entries, of which only the `judged` ones can be confirmed
-/// or end; `listed` are the endpoints of its runtimes; `names` pairs an endpoint with the
-/// session name recorded for it, and may be out of date.
 pub fn reconcile(
     live: &[TrackedSession],
     judged: impl Fn(&TrackedSession) -> bool,

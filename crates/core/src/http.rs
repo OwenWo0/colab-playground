@@ -1,5 +1,3 @@
-//! HTTP access, behind a trait so tests and the mock never touch the network.
-
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -10,28 +8,18 @@ use crate::error::{Error, ErrorKind, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
-    /// Body bytes (capped by the client).
     pub body: Vec<u8>,
 }
 
-/// A response whose body is read as it arrives.
 pub struct HttpStream {
     pub status: u16,
-    /// `Content-Length`, when the server sent one.
     pub length: Option<u64>,
     pub body: Box<dyn Read + Send>,
 }
 
-/// Blocking HTTP GET.
 pub trait HttpClient: Send + Sync {
-    /// GETs `url` with extra headers. Non-2xx statuses are returned, not errors.
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse>;
 
-    /// GETs `url` for a download too large to hold in memory or to fetch within [`get`]'s
-    /// time limit: the body is read as it arrives, with no overall limit on size or time (each
-    /// read still times out). The default reads the whole body through [`get`].
-    ///
-    /// [`get`]: HttpClient::get
     fn get_stream(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpStream> {
         let response = self.get(url, headers)?;
         Ok(HttpStream {
@@ -55,8 +43,6 @@ impl HttpClient for NoHttp {
 #[derive(Debug, Clone)]
 pub struct UreqClient {
     agent: ureq::Agent,
-    /// For [`HttpClient::get_stream`]: no overall timeout, since a large file on a slow line
-    /// takes minutes; a stalled connection still fails at the per-read timeout.
     download: ureq::Agent,
 }
 
@@ -143,7 +129,6 @@ pub fn default_client() -> Arc<dyn HttpClient> {
     }
 }
 
-/// GETs `http://127.0.0.1:<port><path>` and returns the status code.
 pub fn local_http_status(port: u16, path: &str, timeout: Duration) -> Result<u16> {
     if !path.starts_with('/') || path.chars().any(|c| c.is_control() || c == ' ') {
         return Err(Error::invalid(
@@ -188,14 +173,6 @@ fn addr_bound(addr: SocketAddr) -> bool {
     }
 }
 
-/// A forward is opened as `http://localhost:<port>`, and `localhost` can resolve to `[::1]`,
-/// where another program may be listening while `127.0.0.1:<port>` is still free to bind.
-/// A bind also finds a socket that is bound but not accepting. On Windows it does not collide
-/// with a listener on the wildcard address, so the connects stay.
-///
-/// The connects come first. A bind test opens a listening socket, and a child process that
-/// another thread starts at that moment holds a copy of it until its `exec`: a connect made
-/// after the bind test would reach that copy and report a free port as taken.
 pub fn local_port_in_use(port: u16, timeout: Duration) -> bool {
     let v4 = SocketAddr::from(([127, 0, 0, 1], port));
     let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
@@ -218,7 +195,6 @@ fn parse_status_line(bytes: &[u8]) -> Result<u16> {
     }
 }
 
-/// Percent-encodes a query component (RFC 3986 unreserved characters kept).
 pub fn encode_query(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {

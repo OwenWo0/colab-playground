@@ -1,6 +1,3 @@
-//! Plugin runs: starting a plugin on a runtime, following it until it ends, and scrubbing its
-//! secrets from the Colab CLI's history as a best effort (a failure is a warning in the run log).
-
 use std::time::Duration;
 
 use crate::accounts::AccountId;
@@ -16,11 +13,6 @@ use crate::vm::{self, RunState, RunStatus};
 
 use super::RealBackend;
 
-/// First wait after the initial immediate poll; doubles on each subsequent poll up to
-/// `RealConfig::run_poll_interval` so quick runs and reattaches finish without sitting
-/// through a fixed delay, while long runs still settle at the steady-state poll interval
-/// (each poll is a `colab exec` cell on the runtime's single kernel and appends to the CLI's
-/// local history and log).
 const INITIAL_POLL_WAIT: Duration = Duration::from_millis(250);
 
 struct PollBackoff {
@@ -56,9 +48,6 @@ impl PollBackoff {
 }
 
 impl RealBackend {
-    /// Best effort: removes `secrets` from the CLI's history file for
-    /// `session` (the CLI appends every executed cell there, including the
-    /// prelude built from `--env`). Never fails a run; callers only warn.
     pub fn redact_cli_history(
         &self,
         session: &str,
@@ -75,9 +64,6 @@ impl RealBackend {
             .history_redact(session, secrets, &CancelToken::new())
     }
 
-    /// Connects the user's Google Drive to `session` ([`drive::Connection`]) and returns the
-    /// folder holding the user's files. The ledger records it from the moment Colab may have the
-    /// consent, even when the run ends before the mount.
     pub(super) fn connect_drive(
         &self,
         account: &AccountId,
@@ -116,8 +102,6 @@ impl RealBackend {
         Ok(folder)
     }
 
-    /// [`RealBackend::redact_cli_history`], reporting a failure as a warning
-    /// line in the run log (never fatal).
     pub(super) fn scrub_history(
         &self,
         session: &str,
@@ -134,8 +118,6 @@ impl RealBackend {
         }
     }
 
-    /// Runs the plugin on `session`, then scrubs the CLI history once more,
-    /// however the run ended (ready, failed, cancelled or error).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_on(
         &self,
@@ -216,7 +198,6 @@ impl RealBackend {
         )
     }
 
-    /// Drops the record of the run `run_id` from its session: the run is over.
     pub(super) fn forget_run(&self, account: &AccountId, session: &str, run_id: &str) {
         let mut st = self.inner.st();
         st.ledger.change(account, session, |e| {
@@ -227,7 +208,6 @@ impl RealBackend {
         let _ = st.ledger.save_changes();
     }
 
-    /// Polls a started run until it is ready, fails, or is cancelled.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn follow(
         &self,
@@ -403,8 +383,6 @@ impl RealBackend {
     }
 }
 
-/// The run itself ended without being ready: it failed, or it was cancelled. Any other error is
-/// one of reaching the runtime, which says nothing about the run.
 pub(super) fn ends_run(error: &Error) -> bool {
     matches!(
         error.kind,

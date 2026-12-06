@@ -1,5 +1,3 @@
-//! The steps of the provisioning loop ([`ProvisionOps`]) on the simulated world.
-
 use crate::accounts::AccountId;
 use crate::allocations::AllocationGate;
 use crate::cli::StopOutcome;
@@ -14,7 +12,6 @@ use super::{ALLOCATION_HANG, MRuntime, MockBackend, UNAVAILABLE_ANSWER, mock_gpu
 pub(super) struct MockOps<'a> {
     pub(super) m: &'a MockBackend,
     pub(super) account: AccountId,
-    /// Watchdog starts are restarts (`MockFailures::watchdog_restart_fails` applies).
     pub(super) restart: bool,
 }
 

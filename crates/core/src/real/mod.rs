@@ -1,14 +1,3 @@
-//! The real backend: composes host, CLI, helper, provisioning, guard,
-//! tunnels and plugins.
-//!
-//! Locking model: one *credential slot lock*. CLI operations (`sessions`,
-//! `new`, `exec`, `stop`, tunnels) depend on which account is in the CLI's
-//! single credential slot, so they take it shared and check that their
-//! account is the active one (`AccountNotActive` otherwise). Switching,
-//! adopting and adding accounts take it exclusively. Helper operations that
-//! use saved (vault) credentials — usage, listing and releasing runtimes of any
-//! account — need no lock.
-
 mod backend;
 mod login;
 mod provisioning;
@@ -47,26 +36,17 @@ use slot::{ReadGuard, SlotLock, slot_read};
 #[derive(Clone)]
 pub struct RealConfig {
     pub host: Host,
-    /// `colab` and its interpreter. `None`: discovered on first use (real
-    /// app only; tests always pass explicit paths).
     pub toolchain: Option<Toolchain>,
-    /// App-side data directory.
     pub local_dir: PathBuf,
-    /// Host-side data directory. `None`: `${XDG_DATA_HOME:-~/.local/share}/colab-playground`
-    /// on the host, resolved on first use.
     pub host_dir: Option<HostPath>,
-    /// Environment added to every host script (tests isolate `HOME` here).
     pub base_env: Vec<(String, String)>,
     pub clock: Arc<dyn Clock>,
-    /// HTTP client for Hugging Face.
     pub http: Arc<dyn HttpClient>,
     pub defaults: Defaults,
     pub run_poll_interval: Duration,
 }
 
 impl RealConfig {
-    /// A configuration for the real app: `Host::detect()`, the OS data
-    /// directory, lazy toolchain discovery.
     pub fn for_app(defaults: Defaults) -> Result<RealConfig> {
         let local_dir = crate::paths::default_local_data_dir()
             .ok_or_else(|| Error::new(ErrorKind::Io).detail("no data directory"))?;
@@ -89,13 +69,10 @@ struct State {
     ledger: Ledger,
     plugins: PluginStore,
     usage: BTreeMap<AccountId, AccountUsage>,
-    /// Listed runtimes this app did not start, looked up in the Colab CLI's own records.
     outside: outside::Lookups,
     defaults: Defaults,
     active: Option<AccountId>,
     active_known: bool,
-    /// Names of the starts under way, which hold a place under the session limit and a name the
-    /// CLI records only once it has the runtime.
     starting: Vec<String>,
     toolchain: Option<Toolchain>,
     helper: Option<(String, Helper)>,
@@ -109,9 +86,7 @@ struct Inner {
     state: Mutex<State>,
     tunnels: TunnelManager,
     login_active: AtomicBool,
-    /// Keeps WSL up between commands, so its keyring stays unlocked (see [`HostKeepalive`]).
     keepalive: HostKeepalive,
-    /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: drive::Consents,
 }
 
@@ -138,8 +113,6 @@ mkdir -p -- "$(dirname -- "$1")" && cp -- "$src" "$1""#;
 const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl RealBackend {
-    /// Loads app-side files and removes what an earlier run left in the plugin staging
-    /// directory; spawns nothing.
     pub fn new(cfg: RealConfig) -> Result<RealBackend> {
         std::fs::create_dir_all(&cfg.local_dir)?;
         let probe_layout = DataLayout::new(cfg.local_dir.clone(), HostPath::new("/"));
@@ -270,7 +243,6 @@ impl Inner {
         self.st().accounts.ids()
     }
 
-    /// The active account, asking the helper once if unknown.
     fn active(&self, cancel: &CancelToken) -> Result<Option<AccountId>> {
         if self.st().active_known {
             return Ok(self.st().active.clone());
@@ -282,7 +254,6 @@ impl Inner {
         Ok(st.active.clone())
     }
 
-    /// Takes the slot shared and checks that `account` is active.
     fn cli_for(
         &self,
         account: &AccountId,
@@ -355,7 +326,6 @@ impl Inner {
         })
     }
 
-    /// Saves the slot's credential as an account (exclusive slot must be held).
     fn adopt_locked(&self, cancel: &CancelToken) -> Result<Account> {
         let helper = self.helper()?;
         let known = self.known();
@@ -427,7 +397,6 @@ impl Inner {
         let _ = self.st().ledger.mark_stopped(account, name, now, reason);
     }
 
-    /// Names recorded in an account's state file, by endpoint.
     fn state_names(
         &self,
         account: &AccountId,
@@ -451,10 +420,6 @@ impl Inner {
         )
     }
 
-    /// Looks up in the Colab CLI's own records the listed runtimes this app did not start
-    /// (`outside`, every listed account's), those due for it. Runs without the state lock, as
-    /// it waits for the helper, and a failure only leaves them to the next lookup: the listing
-    /// stands without what it would add. A cancel is passed on.
     fn look_up_cli_sessions(
         &self,
         outside: &[(AccountId, Vec<String>)],
@@ -640,8 +605,6 @@ impl Inner {
         Ok(())
     }
 
-    /// A measured rate is left unsaved: the caller's round ends with
-    /// [`Ledger::save_changes`].
     fn record_usage(
         &self,
         results: Vec<(AccountId, Result<crate::usage::Usage>)>,
@@ -696,10 +659,7 @@ impl RealBackend {
         runtime_from_time_left: impl FnOnce(Duration) -> Result<Duration>,
         cancel: &CancelToken,
     ) -> Result<Extension> {
-        let name = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let name = crate::backend::target_name(target)?;
         let (_g, cli, state) = self.inner.cli_for(&target.account, cancel)?;
         // The VM decides: a running watchdog only gets the new deadline; one
         // that is not running (cancelled, exited, never started) is started

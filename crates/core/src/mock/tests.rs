@@ -591,12 +591,9 @@ fn cli_missing_install_and_failures() {
     assert!(v.accounts.is_empty() && v.active.is_none());
 }
 
-/// How long [`HeldRetry`] holds on its own, and how long the test waits for an event in
-/// that time: well inside it, so nothing sent after the hold can be taken for one.
 const HELD_AT_MOST: Duration = Duration::from_secs(60);
 const TOLD_WITHIN: Duration = Duration::from_secs(10);
 
-/// A clock that holds the wait before a retry until the test lets it go.
 struct HeldRetry {
     inner: ManualClock,
     held: Duration,

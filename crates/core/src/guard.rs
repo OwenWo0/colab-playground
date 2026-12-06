@@ -1,24 +1,3 @@
-//! App-side cost guard.
-//!
-//! The VM-side watchdog (see [`crate::watchdog`]) is the safety net that
-//! survives the app; this module is the second layer that runs while the app
-//! is open. Every usage poll charges each session's [`SpendMeter`] with the
-//! session's *estimated* rate (see [`crate::usage::RateAttribution`]) and then
-//! calls the pure [`evaluate`] function.
-//!
-//! Rules (all thresholds are inclusive):
-//!
-//! * **Runtime** — `elapsed >= max_runtime` stops; `>= 80 %` warns.
-//! * **Spend** — `spend >= max_spend_cu` stops; `>= 80 %` warns. Spend is the
-//!   integral of the session's estimated rate over time. Poll gaps are filled
-//!   with the last known rate (marked `estimated`), never with zero. If no rate
-//!   was ever observed the spend is unknown and the guard warns instead of
-//!   assuming it is zero.
-//! * **Balance floor** — the balance projected to `now` (last balance minus
-//!   burn since that sample) `<= min_balance_cu` stops; within 25 % above the
-//!   floor (i.e. the floor is at least 80 % of the balance) warns. Missing,
-//!   stale (a later fetch failed) or old (> 5 min) usage warns.
-
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -28,20 +7,16 @@ use crate::usage::UsageSnapshot;
 
 pub const WARN_FRACTION: f64 = 0.8;
 
-/// Usage older than this is considered stale for the balance floor.
 pub const USAGE_STALE_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GuardPolicy {
-    /// Absolute runtime limit (VM watchdog deadline and app-side stop).
     #[serde(default, with = "serde_dur::option")]
     pub max_runtime: Option<Duration>,
     #[serde(default)]
     pub max_spend_cu: Option<f64>,
-    /// Stop every session of the account when its balance falls to this.
     #[serde(default)]
     pub min_balance_cu: Option<f64>,
-    /// VM-side idle rule: no plugin heartbeat and an idle GPU for this long.
     #[serde(default, with = "serde_dur::option")]
     pub idle_timeout: Option<Duration>,
 }
@@ -62,7 +37,6 @@ impl GuardPolicy {
         }
     }
 
-    /// True when the VM-side watchdog has something to enforce.
     pub fn needs_watchdog(&self) -> bool {
         self.max_runtime.is_some() || self.idle_timeout.is_some()
     }
@@ -70,20 +44,14 @@ impl GuardPolicy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpendMeter {
-    /// When the session started (integration origin).
     #[serde(with = "serde_secs")]
     pub started_at: SystemTime,
-    /// Compute units attributed so far (meaningful only if `rate_known`).
     pub spend_cu: f64,
-    /// Whether any burn rate has ever been observed for this session.
     pub rate_known: bool,
-    /// True if part of `spend_cu` was extrapolated over poll gaps.
     pub estimated: bool,
     #[serde(with = "serde_secs")]
     pub integrated_to: SystemTime,
-    /// Last observed per-session rate (CU/h), used to fill gaps.
     pub last_share_cu_per_hour: Option<f64>,
-    /// When usage was last successfully observed.
     #[serde(default, with = "serde_secs::option")]
     pub last_observed: Option<SystemTime>,
 }
@@ -101,13 +69,6 @@ impl SpendMeter {
         }
     }
 
-    /// Charges the interval since the last record at `rate_cu_per_hour` (this
-    /// session's estimated rate). `None` means this reading has no rate for the
-    /// session (the poll failed, or its share is not known yet): the interval
-    /// is charged at the last known rate and the meter becomes `estimated`;
-    /// with no rate known at all the gap stays open (and `rate_known` false) so
-    /// a later reading charges it — callers must treat that as unknown, never
-    /// as zero spend.
     pub fn record(&mut self, now: SystemTime, rate_cu_per_hour: Option<f64>) {
         let dt_h = now
             .duration_since(self.integrated_to)
@@ -142,11 +103,8 @@ impl SpendMeter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Limit {
-    /// `max_runtime` (values in seconds).
     Runtime,
-    /// `max_spend_cu` (values in compute units).
     Spend,
-    /// `min_balance_cu` (values in compute units; lower is worse).
     Balance,
 }
 
@@ -155,15 +113,11 @@ pub enum Limit {
 pub enum Concern {
     Limit {
         limit: Limit,
-        /// Current value (seconds or compute units).
         current: f64,
         threshold: f64,
-        /// Spend includes extrapolated intervals.
         estimated: bool,
     },
-    /// Usage could not be determined, so a limit cannot be verified.
     UsageUnknown {
-        /// The limit that cannot be checked.
         limit: Limit,
     },
 }
@@ -172,13 +126,10 @@ pub enum Concern {
 #[serde(tag = "decision", content = "concerns", rename_all = "snake_case")]
 pub enum Decision {
     Ok,
-    /// At least one limit is at 80 % or usage is unknown.
     Warn(Vec<Concern>),
-    /// A limit is reached: stop the session.
     Stop(Concern),
 }
 
-/// Pure: depends only on its arguments.
 pub fn evaluate(
     policy: &GuardPolicy,
     now: SystemTime,

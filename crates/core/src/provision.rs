@@ -1,34 +1,3 @@
-//! Hardware targeting with retry.
-//!
-//! Colab picks the concrete machine (an A100 may be 40 GB or 80 GB), so the
-//! loop is: `new` → probe hardware via `colab exec` → keep it if it meets the
-//! spec, otherwise `stop`, wait, retry. The loop is written against
-//! [`ProvisionOps`] so the real backend and the mock share it exactly.
-//!
-//! Safety properties:
-//!
-//! * A cancelled `colab new` is killed: Colab may never answer it, and the
-//!   CLI then waits two minutes before giving up. The request may still
-//!   allocate a VM (recorded by name if the CLI got the reply just before the
-//!   kill, or a `[?]` assignment otherwise), so the account is checked right
-//!   away (unless another start's request is open) and again after
-//!   [`KILL_SETTLE`], and whatever appeared by then is stopped or reaped. A
-//!   cancellation that lands after `new` returned stops its VM.
-//! * After a failed `new`, any VM it allocated anyway is stopped (by name) or
-//!   reaped (by endpoint, for `[?]` assignments that appeared during it). A
-//!   `new` that timed out or got no answer gets the same two looks as a kill.
-//!   The account is listed before every request, so a runtime opened elsewhere
-//!   (in the browser, another tool) while provisioning waits is never taken for
-//!   one a request got.
-//! * A request Colab answers with "no free machine" got nothing: there is
-//!   nothing to clean up, and it is not an attempt. The same attempt asks again
-//!   while the wait stays within `max_wait`, so no VM is billed while it waits.
-//! * Every stop is confirmed with `colab sessions`; an unverifiable release is
-//!   reported as [`ErrorKind::OrphanSuspected`] instead of being ignored.
-//! * `NotEntitled` (and auth/installation problems) abort immediately.
-//! * Starts run side by side, but a failed one looks for what it left only
-//!   while no other start's request is open ([`AllocationGate`]).
-
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
@@ -43,25 +12,15 @@ use crate::sessions::{
     Accelerator, MIB_PER_GIB, ServerSession, WatchdogInfo, validate_session_name,
 };
 
-/// Hard cap on attempts (a safety limit, not a user default).
 pub const MAX_ATTEMPTS_CAP: u32 = 8;
 
 pub const WATCHDOG_ATTEMPTS: u32 = 3;
 
-/// How long provisioning waits after killing `colab new` before it checks the
-/// account a second time for a VM that request allocated anyway. An answered
-/// request takes about 3 s; the CLI itself waits 10 s before re-checking a
-/// request that got no answer.
 pub const KILL_SETTLE: Duration = Duration::from_secs(10);
 
-/// Caps how many sessions the app keeps on one account, so a retry loop can
-/// never fan out into many billed VMs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionLimit {
-    /// `max_concurrent_sessions` (user-editable, default 2).
     pub max_concurrent: u32,
-    /// Names of the other starts of this app under way. Each holds a place
-    /// until its runtime is listed under its name, and then counts as that.
     pub starting: Vec<String>,
 }
 
@@ -76,37 +35,25 @@ impl Default for SessionLimit {
 pub enum OnExhausted {
     #[default]
     StopAndFail,
-    /// Keep the last VM even though it is below spec.
     KeepLast,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProvisionSpec {
-    /// Session name (must not exist yet).
     pub name: String,
     pub accelerator: Accelerator,
-    /// Request the high-RAM shape.
     pub high_mem: bool,
-    /// Minimum GPU memory, e.g. `Some(70_000)` to insist on an 80 GB A100.
     pub min_vram_mib: Option<u32>,
-    /// Attempts (pre-filled from `Defaults`, clamped to 1..=8).
     pub max_attempts: u32,
-    /// Wait between attempts, and between requests while waiting for a free machine
-    /// (pre-filled from `Defaults`).
     #[serde(with = "serde_dur")]
     pub retry_delay: Duration,
-    /// How long to keep asking while Colab has no free machine with the accelerator
-    /// (pre-filled from `Defaults`; zero fails on the first such answer). No request goes
-    /// out after it; the answer to the last one can come about 30 s later.
     #[serde(default, with = "serde_dur")]
     pub max_wait: Duration,
     pub on_exhausted: OnExhausted,
-    /// Cost limits; also configures the VM watchdog.
     pub guard: GuardPolicy,
 }
 
 impl ProvisionSpec {
-    /// A spec for `name` on `accelerator`, everything else from `defaults`.
     pub fn new(
         name: impl Into<String>,
         accelerator: Accelerator,
@@ -129,7 +76,6 @@ impl ProvisionSpec {
         Ok(())
     }
 
-    /// `max_attempts` clamped to `1..=MAX_ATTEMPTS_CAP`.
     pub fn attempts(&self) -> u32 {
         self.max_attempts.clamp(1, MAX_ATTEMPTS_CAP)
     }
@@ -138,9 +84,6 @@ impl ProvisionSpec {
         self.min_vram_mib.filter(|m| *m > 0)
     }
 
-    /// The GPU memory sizes (GiB) a runtime started with this spec can end up with: those that
-    /// meet the minimum, or all of them when the last attempt keeps a smaller one, or when none
-    /// meets it (each attempt runs on what it got until it is given back).
     pub fn possible_vram_gib(&self) -> Vec<u32> {
         let sizes = self.accelerator.vram_choices_gib();
         let meet: Vec<u32> = sizes
@@ -158,40 +101,28 @@ impl ProvisionSpec {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hardware {
-    /// GPU name from `nvidia-smi` (`None` on CPU/TPU or if probing failed).
     pub gpu: Option<String>,
-    /// Total GPU memory in MiB.
     pub vram_mib: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ProvisionEvent {
-    /// `colab new` is running.
     Allocating {
-        /// 1-based attempt.
         attempt: u32,
         max_attempts: u32,
     },
-    /// Until this (or `AllocationFailed`) arrives, Colab has not answered the
-    /// request; the hardware probe comes after it.
     Allocated {
-        /// Attempt.
         attempt: u32,
     },
-    /// `colab new` failed (retryable unless followed by `Failed`).
     AllocationFailed {
         attempt: u32,
         error: Error,
     },
-    /// Colab answered that it has no free machine with `accelerator`, so the request got
-    /// nothing. The same attempt asks again after the retry delay.
     WaitingForCapacity {
         attempt: u32,
         accelerator: Accelerator,
-        /// Requests Colab answered this way so far.
         refused: u32,
-        /// Since the first of them was sent.
         #[serde(with = "serde_dur")]
         waited: Duration,
         #[serde(with = "serde_dur")]
@@ -208,34 +139,24 @@ pub enum ProvisionEvent {
         vram_mib: Option<u32>,
         min_vram_mib: u32,
     },
-    /// A VM is being stopped (rejected, cancelled, or cleanup).
     Releasing {
         attempt: u32,
     },
-    /// `colab new` was killed by a cancel: checking whether the request
-    /// allocated a VM anyway (any found is reported as `OrphanDetected`).
     Reconciling {
-        /// Attempt.
         attempt: u32,
     },
-    /// An unnamed assignment appeared after a failed `new`.
     OrphanDetected {
         endpoint: String,
         released: bool,
     },
     Retrying {
-        /// The upcoming attempt.
         attempt: u32,
-        /// Delay in seconds.
         delay_secs: u64,
     },
     WatchdogStarted {
-        /// Its deadline (local clock), if any.
         #[serde(with = "crate::clock::serde_secs::option")]
         deadline: Option<SystemTime>,
     },
-    /// The VM watchdog could not be started; the session is only protected
-    /// by the app-side guard while the app runs.
     WatchdogFailed {
         error: Error,
     },
@@ -243,7 +164,6 @@ pub enum ProvisionEvent {
         name: String,
         gpu: Option<String>,
         vram_mib: Option<u32>,
-        /// Kept although below spec (`OnExhausted::KeepLast`).
         below_spec: bool,
     },
     Failed {
@@ -256,20 +176,14 @@ pub struct ProvisionOutcome {
     pub name: String,
     pub hardware: Hardware,
     pub attempts: u32,
-    /// Kept although below spec.
     pub below_spec: bool,
-    /// Watchdog state (`None` if not started or failed).
     pub watchdog: Option<WatchdogInfo>,
-    /// When the kept VM was allocated.
     #[serde(with = "crate::clock::serde_secs")]
     pub started_at: SystemTime,
 }
 
-/// The side effects [`provision`] needs.
 pub trait ProvisionOps {
-    /// `colab sessions` for the active account.
     fn sessions(&self, cancel: &CancelToken) -> Result<Vec<ServerSession>>;
-    /// `colab new`.
     fn create(
         &self,
         name: &str,
@@ -277,11 +191,8 @@ pub trait ProvisionOps {
         high_mem: bool,
         cancel: &CancelToken,
     ) -> Result<()>;
-    /// Probe GPU name and memory with `colab exec`.
     fn probe(&self, name: &str, cancel: &CancelToken) -> Result<Hardware>;
-    /// `colab stop`.
     fn stop(&self, name: &str, cancel: &CancelToken) -> Result<StopOutcome>;
-    /// Release an unnamed assignment by endpoint; `Ok(true)` if released.
     fn reap(&self, endpoint: &str, cancel: &CancelToken) -> Result<bool>;
     fn start_watchdog(
         &self,
@@ -289,7 +200,6 @@ pub trait ProvisionOps {
         policy: &GuardPolicy,
         cancel: &CancelToken,
     ) -> Result<Option<WatchdogInfo>>;
-    /// Shared by every start of the backend.
     fn gate(&self) -> &AllocationGate;
 }
 
@@ -307,11 +217,6 @@ fn aborts_immediately(kind: ErrorKind) -> bool {
     )
 }
 
-/// Starts the VM watchdog of `name` for `policy`, up to [`WATCHDOG_ATTEMPTS`]
-/// times; returns the last error when every attempt failed. Provisioning
-/// starts it this way, and so does setting an auto-stop on a runtime whose
-/// watchdog is not running. Not cancellable, so the caller always gets the
-/// start's own reply, the only word on whether the runtime has its stop.
 pub fn start_watchdog(
     ops: &dyn ProvisionOps,
     name: &str,
@@ -328,7 +233,6 @@ pub fn start_watchdog(
     Err(last)
 }
 
-/// Stops `name` and confirms it is gone from `colab sessions`.
 pub fn release(ops: &dyn ProvisionOps, name: &str) -> Result<()> {
     let nc = CancelToken::new();
     let mut last_err = None;
@@ -355,13 +259,6 @@ pub fn release(ops: &dyn ProvisionOps, name: &str) -> Result<()> {
         ))
 }
 
-/// Cleans up after a failed `colab new`: stops a VM recorded under `name` and
-/// reaps `[?]` assignments that were not present before.
-///
-/// Another start's runtime is unnamed while its request is open, so this
-/// waits until none is ([`AllocationGate`]). What may be this start's is
-/// decided before the wait: a runtime that turned up only during it, as one
-/// opened in the browser does, is never taken for a leftover.
 fn cleanup_failed_create(
     ops: &dyn ProvisionOps,
     name: &str,
@@ -383,19 +280,12 @@ fn cleanup_failed_create(
     release_leftovers(&alone, ops, name, before, &mine, events)
 }
 
-/// Which of the unnamed runtimes that were not listed before the request a
-/// cleanup takes for what the request got.
 enum Mine {
-    /// Every one: no other start's request was open.
     All,
-    /// Those listed before the cleanup waited for the open requests.
     Listed(BTreeSet<String>),
-    /// None, as that listing failed: each one is reported instead.
     Unknown(Error),
 }
 
-/// Stops a VM recorded under `name` and reaps the unnamed runtimes that were
-/// not listed before and are `mine`.
 fn release_leftovers(
     _alone: &Cleanup<'_>,
     ops: &dyn ProvisionOps,
@@ -434,8 +324,6 @@ fn release_leftovers(
     Ok(())
 }
 
-/// Asked twice, as a cleanup that cannot list the account stops nothing, not
-/// even a runtime recorded under the start's name.
 fn listed_for_cleanup(ops: &dyn ProvisionOps) -> Result<Vec<ServerSession>> {
     let nc = CancelToken::new();
     ops.sessions(&nc)
@@ -453,15 +341,6 @@ fn new_unnamed(list: &[ServerSession], before: &BTreeSet<String>) -> BTreeSet<St
         .collect()
 }
 
-/// Cleans up after a `colab new` whose request was abandoned without an answer
-/// (killed by a cancel or at its time limit, or given up by the CLI). The
-/// request may still get a VM up to [`KILL_SETTLE`] later, so the account is
-/// looked at right away and again then; what turns up after that is not this
-/// request's. While another start's request is open the first look is skipped:
-/// nothing could be released before that request returns, and waiting for it
-/// first would move the second look past the wait, where a runtime opened in
-/// the browser meanwhile would be taken for this request's. Neither the wait
-/// nor the looks can be cancelled.
 fn cleanup_killed_create(
     ops: &dyn ProvisionOps,
     name: &str,
@@ -476,14 +355,6 @@ fn cleanup_killed_create(
     cleanup_failed_create(ops, name, before, events)
 }
 
-/// Runs the provisioning loop. Emits every step through `events`; also emits
-/// `Failed` before returning an error (except for cancellation).
-///
-/// Named sessions already on the account plus the other starts in
-/// `limit.starting` must stay below `limit.max_concurrent`, otherwise
-/// `SessionLimitReached` is returned before anything is created. (`[?]`
-/// runtimes the app did not create do not count; a rejected VM is released
-/// before the next attempt.)
 pub fn provision(
     ops: &dyn ProvisionOps,
     spec: &ProvisionSpec,
@@ -764,7 +635,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::mpsc;
 
-    /// Scripted fake: each `create` pops a behaviour.
     #[derive(Default)]
     struct Fake {
         creates: RefCell<VecDeque<std::result::Result<u32, ErrorKind>>>,
@@ -773,22 +643,13 @@ mod tests {
         log: RefCell<Vec<String>>,
         stop_fails: bool,
         cancel_on_probe: Option<CancelToken>,
-        /// The probe finds no session under the name, as when the CLI lost its record of it.
         probe_gone: bool,
-        /// The user cancels while `colab new` waits for Colab, and the host kills it.
         cancel_on_create: Option<CancelToken>,
-        /// The Nth `sessions` call (1-based) is the first to list an unnamed VM that a
-        /// killed `colab new` got after all.
         orphan_on_listing: Option<usize>,
         vram: RefCell<Option<u32>>,
-        /// The next N watchdog starts fail.
         watchdog_failures: RefCell<u32>,
-        /// The user cancels as Colab answers that no machine is free.
         cancel_on_refusal: Option<CancelToken>,
-        /// The Nth `sessions` call (1-based) is the first to list another start's runtime
-        /// under the name being started.
         taken_on_listing: Option<usize>,
-        /// Every `sessions` call moves this clock on by this much.
         slow_listing: Option<(ManualClock, Duration)>,
         gate: AllocationGate,
     }
@@ -912,16 +773,11 @@ mod tests {
         }
     }
 
-    /// What a start does in [`a_start_fails_beside_another`].
     enum Role {
-        /// Gets a runtime that stays unnamed until `record` says the CLI may record it.
         Gets {
             assigned: mpsc::Sender<()>,
             record: mpsc::Receiver<()>,
         },
-        /// Says it is asking, then fails with `kind` once `other` says the other start has
-        /// its runtime. With `recorded`, the CLI recorded a runtime under its name first, as
-        /// when Colab answered just before the kill.
         Fails {
             kind: ErrorKind,
             recorded: bool,
@@ -930,15 +786,12 @@ mod tests {
         },
     }
 
-    /// One start on an account that other starts of the same app share.
     struct Racer<'a> {
         role: Role,
         live: &'a std::sync::Mutex<Vec<ServerSession>>,
         reaped: &'a std::sync::Mutex<Vec<String>>,
         gate: &'a AllocationGate,
-        /// Told after each listing.
         listed: Option<mpsc::Sender<()>>,
-        /// These listings (1-based) fail.
         broken_listings: &'a [usize],
         listings: std::cell::Cell<usize>,
     }
@@ -1014,8 +867,6 @@ mod tests {
         }
     }
 
-    /// A VM that an abandoned request got after all turns up while the start waits out
-    /// [`KILL_SETTLE`].
     struct LateVm<'a> {
         clock: ManualClock,
         live: &'a std::sync::Mutex<Vec<ServerSession>>,
@@ -1033,9 +884,6 @@ mod tests {
         }
     }
 
-    /// Also covers a runtime opened in the browser while the failed start waits for the other
-    /// start's request: it is not one it may have left. A request abandoned without an answer
-    /// gets a second look, which still finds the VM it got by then.
     #[test]
     fn a_failed_start_never_takes_another_starts_runtime_for_its_own() {
         for kind in [ErrorKind::Other, ErrorKind::Cancelled, ErrorKind::Timeout] {
@@ -1060,9 +908,6 @@ mod tests {
         }
     }
 
-    /// The listing before the wait only narrows what may be the failed start's. When it
-    /// fails, the runtime recorded under the start's name is still stopped after the wait,
-    /// and the unnamed one that turned up is reported instead of taken.
     #[test]
     fn a_failed_listing_before_the_wait_still_stops_the_named_runtime() {
         // Listing 1 is the check before asking, 2 and 3 the look before the wait.
@@ -1081,8 +926,6 @@ mod tests {
         );
     }
 
-    /// A cancelled start whose listing after the wait fails once still stops the runtime
-    /// recorded under its name and releases the VM its request got.
     #[test]
     fn a_listing_that_fails_once_is_asked_again() {
         // Listing 1 is the check before asking, 2 the look before the wait, 3 the one after.
@@ -1096,19 +939,13 @@ mod tests {
         );
     }
 
-    /// What became of a start that failed while another start's request was open.
     struct Race {
         failed: Error,
-        /// Reaped while the other start's request was still open.
         reaped_meanwhile: Vec<String>,
         reaped: Vec<String>,
-        /// What runs on the account in the end, as `name@endpoint` (`?` when unnamed).
         left: Vec<String>,
     }
 
-    /// A start fails with `kind` while another start's request is open. Once the failed
-    /// start has listed the account, a runtime is opened in the browser; a VM that a request
-    /// abandoned without an answer got turns up while it waits out [`KILL_SETTLE`].
     fn a_start_fails_beside_another(
         kind: ErrorKind,
         recorded: bool,

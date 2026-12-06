@@ -1,36 +1,19 @@
-//! Putting a checked download in place of the running copy.
-//!
-//! The download is unpacked into a staging folder next to what it replaces, on the same file
-//! system, so the step that changes the installed files is a rename. Everything that can fail
-//! for other reasons happens before it, and a failed swap is undone, so a failure leaves the old
-//! version in place and runnable (if even the undo fails, the error says where the old version
-//! is). The functions take paths only: each platform's strategy is compiled and tested on every
-//! operating system.
-
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, ErrorKind, Result};
 
-/// Start of a staging folder's name; the rest is 16 hex digits.
 pub const STAGING_PREFIX: &str = ".colab-playground-update-";
 
-/// The name of the program inside the Linux archive's folder.
 pub const LINUX_PROGRAM: &str = "colab-playground";
 
-/// Files beside the Linux program that an update refreshes where they already exist.
 const LINUX_DOCS: [&str; 2] = ["LICENSE", "README.md"];
 
-/// Ends the name of the file beside a staging folder that its update keeps locked while it
-/// uses the folder. Beside it, not in it: Windows cannot rename a folder with a file in it open.
 const LOCK_SUFFIX: &str = ".lock";
 
-/// Marks a staging folder whose swap finished: the old version in it was replaced. Without it,
-/// that version may be the only copy (the undo failed, or the app stopped in the middle).
 const REPLACED_FILE: &str = "replaced";
 
-/// Where a swap moves the running program (Windows) or bundle (macOS) in the staging folder.
 const PREVIOUS_EXE: &str = "previous.exe";
 const PREVIOUS_APP: &str = "previous.app";
 
@@ -42,18 +25,11 @@ fn bad_archive(detail: impl Into<String>) -> Error {
     Error::new(ErrorKind::Parse).detail(detail)
 }
 
-/// A staging folder an update is using. The lock file beside it is locked before the folder
-/// exists and stays locked until this is dropped, or the process ends, so [`remove_leftovers`]
-/// in any copy of the app (two can run from the same folder) never finds the folder unlocked
-/// while its update needs it.
 pub struct Staging {
     path: PathBuf,
     _lock: Held,
 }
 
-/// A locked lock file, unlocked when dropped. Closing the file is not enough: the lock holds
-/// while any copy of the handle is open, and a child process that is being started has one
-/// until it runs its program.
 struct Held(File);
 
 impl Drop for Held {
@@ -67,13 +43,10 @@ impl Staging {
         &self.path
     }
 
-    /// Done with the folder, which stays: it is a leftover from now on.
     pub fn release(self) -> PathBuf {
         self.path
     }
 
-    /// Deletes the folder, then its lock file, the lock still held. A folder that stays keeps
-    /// its lock file.
     pub fn remove(self) {
         if fs::remove_dir_all(&self.path).is_ok() {
             let _ = fs::remove_file(lock_path(&self.path));
@@ -87,7 +60,6 @@ fn lock_path(stage: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// A new, empty staging folder in `folder`, held for this update.
 pub fn create_staging(folder: &Path) -> Result<Staging> {
     let path = folder.join(format!("{STAGING_PREFIX}{}", crate::accounts::nonce()));
     let lock = lock_path(&path);
@@ -106,14 +78,6 @@ pub fn is_staging_name(name: &str) -> bool {
         .is_some_and(|rest| rest.len() == 16 && rest.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Removes the staging folders earlier updates left in `folder` with their lock files, the
-/// replaced version among them, and nothing else: a folder that may hold the only copy of an old
-/// version stays until that version has been moved out. Returns how many could not be removed
-/// yet: one an update still uses (in this copy of the app or another) or whose lock cannot be
-/// taken, or one holding a program that is still exiting (Windows cannot delete it yet).
-///
-/// A lock file without its folder is left: it may belong to an update that has locked it and is
-/// about to make the folder. Only a crash in that moment leaves one for good.
 pub fn remove_leftovers(folder: &Path) -> usize {
     let Ok(entries) = fs::read_dir(folder) else {
         return 0;
@@ -145,8 +109,6 @@ pub fn remove_leftovers(folder: &Path) -> usize {
     left
 }
 
-/// Whether `stage` holds an old version that a swap moved there without finishing (see
-/// [`REPLACED_FILE`]).
 fn may_hold_only_copy(stage: &Path) -> bool {
     !stage.join(REPLACED_FILE).is_file()
         && [PREVIOUS_EXE, PREVIOUS_APP]
@@ -154,17 +116,12 @@ fn may_hold_only_copy(stage: &Path) -> bool {
             .any(|name| stage.join(name).exists())
 }
 
-/// Locks `stage` for cleanup, or `None`: while an update holds it (see [`Staging`]), and
-/// whenever the lock cannot be taken for another reason, the folder is left as it is.
 fn claim(stage: &Path) -> Option<Held> {
     let file = File::open(lock_path(stage)).ok()?;
     file.try_lock().ok()?;
     Some(Held(file))
 }
 
-/// Moves `target` to `aside`, then `new` to where `target` was. When the second move fails the
-/// first is undone; if even that fails, the error names where the old version is
-/// (`previous`), and the caller must keep it.
 fn swap_aside(target: &Path, new: &Path, aside: &Path) -> Result<()> {
     fs::rename(target, aside).map_err(|e| io_error(e, target))?;
     if let Err(error) = fs::rename(new, target) {
@@ -182,16 +139,10 @@ fn swap_aside(target: &Path, new: &Path, aside: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Windows: a running program cannot be overwritten or deleted, but it can be renamed. Moves
-/// the running `exe` into `stage` and `new` to where it was; the old file is deleted on the
-/// next start ([`remove_leftovers`]).
 pub fn swap_exe(exe: &Path, new: &Path, stage: &Path) -> Result<()> {
     swap_aside(exe, new, &stage.join(PREVIOUS_EXE))
 }
 
-/// Linux: unpacks the program, and the documents beside it, from the release archive into
-/// `stage`; returns the program, ready to run. Only those exact entries are read, so no entry
-/// can write anywhere else.
 pub fn unpack_linux(archive: &Path, root: &str, stage: &Path) -> Result<PathBuf> {
     let file = File::open(archive).map_err(|e| io_error(e, archive))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
@@ -233,11 +184,6 @@ pub fn unpack_linux(archive: &Path, root: &str, stage: &Path) -> Result<PathBuf>
     Ok(program)
 }
 
-/// Linux: renames `new` over `binary`. A rename within a folder is atomic: the path always
-/// names a whole program, old or new, and the running process keeps its own file. Then the
-/// documents unpacked beside `new` replace the ones beside `binary`, only where those exist (a
-/// program moved out of its folder gets no files added next to it). A document that cannot be
-/// replaced keeps its old text: the program is what matters.
 pub fn swap_binary(binary: &Path, new: &Path) -> Result<()> {
     fs::rename(new, binary).map_err(|e| io_error(e, binary))?;
     if let (Some(from), Some(to)) = (new.parent(), binary.parent()) {
@@ -251,8 +197,6 @@ pub fn swap_binary(binary: &Path, new: &Path) -> Result<()> {
     Ok(())
 }
 
-/// macOS: the bundle that unpacking the release archive into `unpacked` produced, the one
-/// `.app` in `<root>`.
 pub fn find_bundle(unpacked: &Path, root: &str) -> Result<PathBuf> {
     let folder = unpacked.join(root);
     let apps: Vec<PathBuf> = fs::read_dir(&folder)
@@ -275,8 +219,6 @@ pub fn find_bundle(unpacked: &Path, root: &str) -> Result<PathBuf> {
     }
 }
 
-/// macOS: moves the running bundle `app` into `stage` and `new` to where it was. The old
-/// bundle is deleted on the next start ([`remove_leftovers`]), not while it still runs.
 pub fn swap_bundle(app: &Path, new: &Path, stage: &Path) -> Result<()> {
     swap_aside(app, new, &stage.join(PREVIOUS_APP))
 }
@@ -287,7 +229,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// A release archive as the workflow builds it, plus `extra` entries.
     pub(crate) fn linux_archive(root: &str, program: &[u8], extra: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),

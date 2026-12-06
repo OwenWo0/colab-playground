@@ -1,5 +1,3 @@
-//! The steps of the provisioning loop ([`ProvisionOps`]) through the Colab CLI and the helper.
-
 use crate::accounts::AccountId;
 use crate::allocations::AllocationGate;
 use crate::cli::{Cli, StopOutcome};

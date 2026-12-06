@@ -1,6 +1,3 @@
-//! Plugin runs on the simulated world: their stages and how they end, giving back a runtime the
-//! run provisioned.
-
 use std::collections::BTreeMap;
 
 use crate::accounts::AccountId;
@@ -15,8 +12,6 @@ use crate::vm::{RunState, RunStatus};
 use super::{LLAMA_CPP, MockBackend, mock_listing};
 
 impl MockBackend {
-    /// The stages of a run, one step each, then its end: what a run that is followed reports
-    /// (`values`: the inputs, when the run was started now).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn simulate_run(
         &self,
@@ -116,8 +111,6 @@ impl MockBackend {
         })
     }
 
-    /// After a run was followed, like the real backend: one that failed or was cancelled is
-    /// forgotten, and the session it provisioned is stopped where the run says so.
     pub(super) fn end_run(
         &self,
         account: &AccountId,
@@ -142,7 +135,6 @@ impl MockBackend {
         }
     }
 
-    /// Stops `session`, which a run provisioned, as the run gives it back.
     pub(super) fn give_back(&self, account: &AccountId, session: &str) {
         let endpoint = self
             .w()

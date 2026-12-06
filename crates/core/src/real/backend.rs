@@ -1,5 +1,3 @@
-//! [`Backend`] through the Colab CLI, the helper and the host.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -10,7 +8,6 @@ use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
 use crate::error::{Error, ErrorKind, Result};
-use crate::guard::{Decision, SpendMeter, evaluate};
 use crate::hf::{HfClient, HfModel};
 use crate::host::{ConfiguredProbe, Host, Line, LineAction, ProbeReport, ScriptRequest, tail};
 use crate::plugins::{
@@ -255,16 +252,11 @@ impl Backend for RealBackend {
     }
 
     fn remove_account(&self, id: &AccountId, cancel: &CancelToken) -> Result<()> {
-        if self.inner.active(cancel)?.as_ref() == Some(id) {
-            return Err(Error::invalid(
-                "account",
-                "switch to another account before removing this one",
-            ));
-        }
-        if !self.inner.live_names(id).is_empty() {
-            return Err(Error::invalid("account", "stop its sessions first")
-                .next(crate::error::NextStep::StopASession));
-        }
+        check_removable_account(
+            self.inner.active(cancel)?.as_ref(),
+            id,
+            !self.inner.live_names(id).is_empty(),
+        )?;
         let _g = slot_write(&self.inner.slot, SLOT_TIMEOUT)?;
         self.inner
             .helper()?
@@ -486,22 +478,12 @@ impl Backend for RealBackend {
             .into_iter()
             .find(|(_, n)| n == &outcome.name)
             .map(|(e, _)| e);
-        self.inner.st().ledger.upsert(TrackedSession {
-            name: outcome.name.clone(),
-            account,
-            endpoint,
-            accelerator: spec.accelerator,
-            high_mem: spec.high_mem,
-            gpu: outcome.hardware.gpu.clone(),
-            vram_mib: outcome.hardware.vram_mib,
-            policy: spec.guard.clone(),
-            spend: SpendMeter::new(outcome.started_at),
-            watchdog: outcome.watchdog.clone(),
-            stopped: None,
-            measured_rate: None,
-            drive_connected_at: None,
-            run: None,
-        })?;
+        self.inner
+            .st()
+            .ledger
+            .upsert(TrackedSession::from_provision(
+                account, endpoint, &spec, &outcome,
+            ))?;
         Ok(outcome)
     }
 
@@ -551,10 +533,7 @@ impl Backend for RealBackend {
     }
 
     fn cancel_auto_stop(&self, target: &RuntimeRef, cancel: &CancelToken) -> Result<()> {
-        let name = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let name = target_name(target)?;
         let (_g, cli, state) = self.inner.cli_for(&target.account, cancel)?;
         let v = cli.exec_json(&state, &name, &[], &watchdog::cancel_snippet(), 60, cancel)?;
         let reply = watchdog::parse_reply(&v, self.inner.now())?;
@@ -628,47 +607,24 @@ impl Backend for RealBackend {
                     u.and_then(|u| u.attribution.rate_of(&e.name)),
                 )
             };
-            let rate = if fresh.contains(&e.account) {
-                rate
-            } else {
-                None
-            };
-            let mut meter = e.spend.clone();
-            meter.record(now, rate);
-            self.inner
-                .st()
-                .ledger
-                .change(&e.account, &e.name, |x| x.spend = meter.clone());
-            let decision = evaluate(&e.policy, now, snapshot.as_ref(), &meter);
-            let target = RuntimeRef {
-                account: e.account.clone(),
-                endpoint: e.endpoint.clone().unwrap_or_default(),
-                name: Some(e.name.clone()),
-            };
-            let (mut stopped, mut error) = (false, None);
-            if let Decision::Stop(concern) = &decision {
-                // A stop can take long and the app can quit before it returns: what the
-                // round read is saved first.
-                let _ = self.inner.st().ledger.save_changes();
-                match self.inner.stop(
-                    &target,
-                    &StopOptions {
-                        reason: StopReason::Guard {
-                            concern: concern.clone(),
-                        },
-                    },
-                    cancel,
-                ) {
-                    Ok(()) => stopped = true,
-                    Err(err) => error = Some(err),
-                }
-            }
-            report.decisions.push(GuardDecision {
-                session: target,
-                decision,
-                stopped,
-                error,
-            });
+            let rate = fresh.contains(&e.account).then_some(rate).flatten();
+            report.decisions.push(evaluate_guard_session(
+                &e,
+                now,
+                snapshot.as_ref(),
+                rate,
+                |meter| {
+                    self.inner
+                        .st()
+                        .ledger
+                        .change(&e.account, &e.name, |x| x.spend = meter);
+                },
+                |target, reason| {
+                    // A stop can take long and the app can quit before it returns: save first.
+                    let _ = self.inner.st().ledger.save_changes();
+                    self.inner.stop(target, &StopOptions { reason }, cancel)
+                },
+            ));
         }
         let _ = self.inner.st().ledger.save_changes();
         report.usage = self.inner.usage_views();
@@ -702,15 +658,9 @@ impl Backend for RealBackend {
 
     fn plugin_run_template(&self, plugin: &str) -> Result<PluginRunSpec> {
         let st = self.inner.st();
-        let info = st
-            .plugins
-            .list()
-            .into_iter()
-            .find(|p| p.manifest.id == plugin)
-            .ok_or_else(|| Error::new(ErrorKind::PluginNotFound).with("plugin", plugin))?;
         let mut taken = st.ledger.names();
         taken.extend(st.starting.iter().cloned());
-        Ok(run_template(&info, &st.defaults, &taken))
+        st.plugins.run_template(plugin, &st.defaults, &taken)
     }
 
     fn inspect_plugin_folder(&self, path: &Path) -> Result<PluginPreview> {
@@ -765,12 +715,9 @@ impl Backend for RealBackend {
         code: &str,
         cancel: &CancelToken,
     ) -> Result<CodeRun> {
-        let session = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let session = target_name(target)?;
         let (_g, cli, state) = self.inner.cli_for(&target.account, cancel)?;
-        let id = format!("code-{}", &crate::accounts::nonce()[..8]);
+        let id = make_run_id("code");
         let env = [(vm::ENV_RUN_ID.to_owned(), id.clone())];
         let snippet = vm::code_launch_snippet(language, code.as_bytes());
         let started = cli.exec_json(&state, &session, &env, &snippet, 120, cancel)?;
@@ -822,18 +769,7 @@ impl Backend for RealBackend {
         events: Events<PluginRunEvent>,
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome> {
-        let (plugin, enabled) = {
-            let st = self.inner.st();
-            let p = st.plugins.get(&spec.plugin).cloned().ok_or_else(|| {
-                Error::new(ErrorKind::PluginNotFound).with("plugin", &spec.plugin)
-            })?;
-            (p, st.plugins.enabled(&spec.plugin))
-        };
-        if !enabled {
-            return Err(
-                Error::invalid("plugin", "the plugin is disabled").with("plugin", &spec.plugin)
-            );
-        }
+        let plugin = self.inner.st().plugins.enabled_plugin(&spec.plugin)?;
         let manifest = &plugin.manifest;
         let resolved = resolve_inputs(manifest, &spec.inputs)?;
         let endpoints = resolve_endpoints(manifest, &resolved.values)?;
@@ -865,18 +801,7 @@ impl Backend for RealBackend {
             .ok_or_else(|| Error::new(ErrorKind::NoActiveAccount))?;
         let (session, provisioned) = match &spec.target {
             RunTarget::Existing { name } => (name.clone(), false),
-            RunTarget::Provision(p) => {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let ev = events.clone();
-                let fwd = std::thread::spawn(move || {
-                    for e in rx {
-                        let _ = ev.send(PluginRunEvent::Provision(e));
-                    }
-                });
-                let r = self.provision(p.clone(), tx, cancel);
-                let _ = fwd.join();
-                (r?.name, true)
-            }
+            RunTarget::Provision(p) => (provision_for_run(self, p.clone(), &events, cancel)?, true),
         };
         let target = |inner: &Inner| -> RuntimeRef {
             let endpoint = inner
@@ -899,7 +824,7 @@ impl Backend for RealBackend {
         };
         let record = RunRecord {
             plugin: manifest.id.clone(),
-            run_id: format!("{}-{}", manifest.id, &crate::accounts::nonce()[..8]),
+            run_id: make_run_id(&manifest.id),
             started_at: self.inner.now(),
             endpoints,
             provisioned,
@@ -936,10 +861,7 @@ impl Backend for RealBackend {
         events: Events<PluginRunEvent>,
         cancel: &CancelToken,
     ) -> Result<PluginRunOutcome> {
-        let session = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let session = target_name(target)?;
         let (record, saved) = {
             let st = self.inner.st();
             let record = st
@@ -1132,5 +1054,4 @@ impl Backend for RealBackend {
 
 const LEFTOVER_TRIES: u32 = 20;
 const LEFTOVER_RETRY: Duration = Duration::from_millis(500);
-/// How long `open` may take to hand the new version to Launch Services.
 const LAUNCHER_TIMEOUT: Duration = Duration::from_secs(60);

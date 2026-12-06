@@ -1,41 +1,3 @@
-//! Where commands run.
-//!
-//! [`Host`] is the single seam through which this crate spawns processes. It
-//! runs POSIX scripts either on the local machine ([`Host::Local`], unix only)
-//! or inside WSL ([`Host::Wsl`], Windows only), plus direct program launches on
-//! the local machine ([`Host::run_program`], used for `git`).
-//!
-//! # Script transport
-//!
-//! A script is never interpolated into a command line.
-//!
-//! On [`Host::Local`] (unix), `bash` is launched directly with `execve`
-//! (`bash -c <script> bash <arg>...`, or `-lc` when [`ScriptRequest::login_shell`]
-//! is set), with the environment applied to the process and `process_group(0)`
-//! isolating the job so it can be killed as a group.
-//!
-//! Under [`Host::Wsl`] (Windows), every invocation is
-//!
-//! ```text
-//! bash -lc 'eval "$(printf %s "$1" | { base64 -d 2>/dev/null || base64 -D; })"' bash <b64 bootstrap> <b64 script> <job> <n-env> <b64 KEY=VALUE>... <b64 arg>...
-//! ```
-//!
-//! The fixed bootstrap decodes the script, exports the environment, restores
-//! the positional arguments and evaluates the script. Only the short fixed
-//! `-lc` string, the fixed `$0` and base64 text (`[A-Za-z0-9+/=]`) cross the
-//! Windows → WSL command line, so quoting cannot corrupt anything. Large
-//! payloads (Python helpers, plugin scripts) travel on stdin. Under WSL the
-//! environment is passed positionally (the Windows process environment does
-//! not reach WSL).
-//!
-//! # Process trees
-//!
-//! Scripts run in their own process group (`process_group(0)` locally; job
-//! control in the bootstrap under WSL, which reports the group id on stderr).
-//! Killing a [`HostChild`] (explicitly, on cancellation, or on drop) sends
-//! `SIGTERM` and then `SIGKILL` to the whole group *on the host*, which also
-//! works for processes inside WSL where killing `wsl.exe` alone would not.
-
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -53,17 +15,10 @@ use crate::error::{Error, ErrorKind, Result};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Host {
-    /// The local machine (POSIX shell). Script execution is unsupported on Windows.
     Local,
-    /// A WSL distribution (Windows only). `None` means the default distribution.
-    Wsl {
-        /// Distribution name passed to `wsl.exe -d`.
-        distro: Option<String>,
-    },
+    Wsl { distro: Option<String> },
 }
 
-/// The operating system of the computer the app runs on, where an update decides what to
-/// replace and how (the app on the other side of `Host::Wsl` is still a Windows program).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     Windows,
@@ -85,8 +40,6 @@ impl Platform {
     }
 }
 
-/// The target triple of the release download built for this system and processor, if the
-/// release workflow builds one.
 pub fn release_target() -> Option<&'static str> {
     if cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")) {
         Some("x86_64-pc-windows-msvc")
@@ -103,9 +56,6 @@ pub fn release_target() -> Option<&'static str> {
     }
 }
 
-/// The running program's file. On unix, its real path, so a link to it is never mistaken for
-/// the file; on Windows as reported, since resolving would add the `\\?\` prefix to every path
-/// shown.
 pub fn current_program() -> std::io::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     if cfg!(unix) {
@@ -115,36 +65,21 @@ pub fn current_program() -> std::io::Result<std::path::PathBuf> {
     }
 }
 
-/// Makes the file at `path` executable (`rwxr-xr-x`). Only unix has the bit; elsewhere this
-/// does nothing.
 #[cfg(unix)]
 pub fn make_executable(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
-/// Makes the file at `path` executable (`rwxr-xr-x`). Only unix has the bit; elsewhere this
-/// does nothing.
 #[cfg(not(unix))]
 pub fn make_executable(_: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The `bash -lc` string shared by every invocation; see the module docs.
-/// (`base64 -D` is the spelling of older macOS releases.)
 pub const BOOTSTRAP: &str = r#"eval "$(printf %s "$1" | { base64 -d 2>/dev/null || base64 -D; })""#;
 
-/// `$0` of every script. Bash starts its own messages with it
-/// (`bash: line 3: x: command not found`), so it is a short name, as in the
-/// usual `sh -c '…' sh`, and not one of the encoded arguments.
 const SCRIPT_NAME: &str = "bash";
 
-/// Decoder run by [`BOOTSTRAP`]. Positional layout after `$0`:
-/// `$1` this decoder (b64), `$2` script (b64), `$3` job flag, `$4` env count,
-/// then env pairs and args (b64).
-///
-/// `wait` drops its stderr: bash reports the finished job there (`[1]+  Done …`, `Exit 7`, or
-/// the signal that killed it), and the exit status already says how it ended.
 const BOOT_BODY: &str = r#"__cpg_d() { printf '%s' "$1" | { base64 -d 2>/dev/null || base64 -D; } && printf x; }
 __cpg_s=$(__cpg_d "$2") || exit 125
 __cpg_s=${__cpg_s%x}
@@ -176,7 +111,6 @@ fi
 eval "$__cpg_s"
 "#;
 
-/// Kills a process group on the host: `$1` is the group id.
 const KILL_SCRIPT: &str = r#"kill -TERM -- "-$1" 2>/dev/null || exit 0
 i=0
 while kill -0 -- "-$1" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
@@ -184,41 +118,27 @@ kill -KILL -- "-$1" 2>/dev/null
 exit 0
 "#;
 
-/// Prefix of the stderr line carrying the job's process group id.
 const PGID_MARKER: &str = "\u{1e}CPG-PGID ";
 
-/// Conservative Windows command-line budget (the hard limit is 32 767 UTF-16 units).
 pub const MAX_WSL_COMMAND_LINE: usize = 30_000;
 
-/// Windows `CREATE_NO_WINDOW` process creation flag.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum StdinMode {
-    /// `/dev/null` (the default). An unexpected prompt reads EOF instead of hanging.
     #[default]
     Null,
-    /// These bytes, then EOF.
     Bytes(Vec<u8>),
-    /// Kept open for [`HostChild::write_stdin`].
     Pipe,
 }
 
-/// A POSIX script plus everything it receives. Values are never interpolated
-/// into the script text; read them from `"$1"`… or the environment.
 #[derive(Debug, Clone, Default)]
 pub struct ScriptRequest {
-    /// Script source (bash).
     pub script: String,
-    /// Positional arguments (`$1`…).
     pub args: Vec<String>,
-    /// Extra environment variables. Keys must match `^[A-Za-z_][A-Za-z0-9_]*$`.
     pub env: Vec<(String, String)>,
     pub stdin: StdinMode,
-    /// Kill the script after this long ([`Host::run`] returns `Timeout`).
     pub timeout: Option<Duration>,
-    /// Start `bash` as a login shell (`-lc`) on [`Host::Local`] so profile-managed
-    /// `PATH` entries are visible (used by probe and CLI install).
     pub login_shell: bool,
 }
 
@@ -270,52 +190,39 @@ pub enum Stream {
     Stderr,
 }
 
-/// One line of output (without the trailing newline, lossily UTF-8 decoded).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     pub stream: Stream,
-    /// Text without `\n` / `\r\n`.
     pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineAction {
     Continue,
-    /// Kill the process tree now (e.g. an unexpected interactive prompt).
     Kill,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScriptOutput {
-    /// Exit code, `None` if terminated by a signal.
     pub code: Option<i32>,
-    /// All stdout lines joined with `\n`.
     pub stdout: String,
-    /// All stderr lines joined with `\n` (the internal job marker removed).
     pub stderr: String,
-    /// True when a line callback requested a kill.
     pub killed: bool,
 }
 
 impl ScriptOutput {
-    /// Exit code 0 and not killed.
     pub fn success(&self) -> bool {
         self.code == Some(0) && !self.killed
     }
 }
 
-/// A fully specified process launch, computed without spawning anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub program: String,
     pub args: Vec<String>,
-    /// Environment variables set on the spawned process itself.
     pub env: Vec<(String, String)>,
-    /// Inherited environment variables removed on the spawned process before `env` is applied.
     pub env_remove: Vec<String>,
-    /// Whether to pass `CREATE_NO_WINDOW` (Windows).
     pub no_window: bool,
-    /// Put the spawned process in its own process group (unix).
     pub process_group: bool,
 }
 
@@ -325,8 +232,6 @@ pub fn is_env_key(key: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// Quotes `s` for a POSIX shell (single quotes). Used only where a tool insists
-/// on a shell string, such as OpenSSH's `ProxyCommand`.
 pub fn shell_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
@@ -349,10 +254,6 @@ fn validate_env_keys(env: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-/// Encodes the `bash` argument vector (everything after `bash`).
-///
-/// With `positional_env` the environment travels as base64 arguments decoded by
-/// the bootstrap (needed for WSL); otherwise the caller sets it on the process.
 pub(crate) fn encode_bash_args(
     req: &ScriptRequest,
     job: bool,
@@ -379,7 +280,6 @@ pub(crate) fn encode_bash_args(
     Ok(args)
 }
 
-/// Approximate length of a Windows command line for `program` + `args`.
 fn command_line_len(program: &str, args: &[String]) -> usize {
     program.len()
         + args
@@ -401,10 +301,6 @@ impl Host {
         matches!(self, Host::Local) && !cfg!(windows)
     }
 
-    /// Computes how a script would be launched, without spawning anything.
-    ///
-    /// `job` runs the script in its own process group (always used by
-    /// [`Host::run`] and [`Host::spawn`]).
     pub fn invocation(&self, req: &ScriptRequest, job: bool) -> Result<Invocation> {
         match self {
             Host::Local => {
@@ -467,11 +363,6 @@ impl Host {
         }
     }
 
-    /// Runs a script to completion, streaming lines to `on_line`.
-    ///
-    /// Cancellation and `req.timeout` kill the whole process tree and return
-    /// `Cancelled` / `Timeout`. A [`LineAction::Kill`] from the callback kills
-    /// the tree and returns the output so far with `killed = true`.
     pub fn run(
         &self,
         req: ScriptRequest,
@@ -487,7 +378,6 @@ impl Host {
         self.run(req, cancel, &mut |_| LineAction::Continue)
     }
 
-    /// The returned handle kills the process tree when dropped.
     pub fn spawn(&self, req: ScriptRequest) -> Result<HostChild> {
         if matches!(self, Host::Wsl { .. }) && !cfg!(windows) {
             return Err(
@@ -546,8 +436,6 @@ impl Host {
         ))
     }
 
-    /// Runs `program` directly (no shell) on the local machine. Only valid for
-    /// [`Host::Local`] (on any OS); used for `git clone` of plugins.
     pub fn run_program(
         &self,
         program: &str,
@@ -579,9 +467,6 @@ impl Host {
         collect(&mut child, timeout, cancel, &mut |_| LineAction::Continue)
     }
 
-    /// Starts `program` on the local machine and leaves it running on its own: nothing is
-    /// piped, nothing waits for it and nothing kills it, so it outlives this process. Only
-    /// valid for [`Host::Local`]; used to start the app again after an update.
     pub fn launch_detached(&self, program: &std::path::Path, args: &[String]) -> Result<()> {
         if *self != Host::Local {
             return Err(Error::new(ErrorKind::Unsupported)
@@ -607,8 +492,6 @@ impl Host {
             .map_err(|e| Error::from(e).with("program", program.display()))
     }
 
-    /// Reports what is available on this host. Spawns real processes; never
-    /// call it from tests.
     pub fn probe(&self) -> ProbeReport {
         self.probe_cancel(&CancelToken::new()).unwrap_or_default()
     }
@@ -632,9 +515,6 @@ impl Host {
         Ok(report)
     }
 
-    /// Probes host tools alongside a configured `colab` toolchain in one host
-    /// script, skipping PATH `colab` discovery and combining resolution,
-    /// `colab version`, and the `keyring` import check.
     pub(crate) fn probe_with_toolchain(
         &self,
         configured: &Toolchain,
@@ -651,11 +531,13 @@ impl Host {
         if configured.needs_resolution() && !configured.colab.starts_with('/') {
             return Err(colab_path_error(&configured.colab, "not_absolute", None));
         }
-        let mut req = ScriptRequest::new(with_shebang_python(PROBE_CONFIGURED_SCRIPT))
-            .arg(&configured.colab)
-            .arg(&configured.helper_python)
-            .login_shell()
-            .timeout(Duration::from_secs(60));
+        let mut req = ScriptRequest::new(format!(
+            "{SHEBANG_PYTHON}{PROBE_CONFIGURED_HEAD}{RESOLVE_BODY}{PROBE_CONFIGURED_TAIL}"
+        ))
+        .arg(&configured.colab)
+        .arg(&configured.helper_python)
+        .login_shell()
+        .timeout(Duration::from_secs(60));
         req.env = env.to_vec();
         let out = self.run_quiet(req, cancel)?;
         report.apply_probe_output(&out.stdout);
@@ -767,9 +649,6 @@ fn parse_wsl_distros(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-/// Shell function for the scripts below: prints the interpreter that runs the entry script
-/// `$1`, read from its shebang, or the `python` next to it for the `#!/bin/sh` launcher that
-/// `uv` and pip write. Prints nothing when the script names none.
 const SHEBANG_PYTHON: &str = r#"shebang_python() {
   l1=$(head -n 1 -- "$1" 2>/dev/null)
   l2=$(sed -n 2p -- "$1" 2>/dev/null)
@@ -784,11 +663,6 @@ fn with_shebang_python(script: &str) -> String {
     format!("{SHEBANG_PYTHON}{script}")
 }
 
-/// Probe script: prints `CPG key=value` lines.
-///
-/// `uv` installs `colab` (and its own installer puts `uv`) in `~/.local/bin`, but only the
-/// user's own shell profile adds it to `PATH`. On macOS that profile is zsh's, which `bash -l`
-/// never reads, so the directory is appended here; anything earlier on `PATH` still wins.
 const PROBE_SCRIPT: &str = r#"PATH="$PATH:$HOME/.local/bin"
 for t in bash ssh ssh-keygen git uv python3 colab; do
   p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
@@ -811,10 +685,17 @@ fi
 printf 'CPG home=%s\n' "$HOME"
 "#;
 
-/// Combined probe script when a `colab` toolchain is configured: probes host
-/// tools without touching any `colab` on PATH, optionally resolves
-/// `helper_python` from `$1`, runs `"$1" version`, and checks `import keyring`.
-const PROBE_CONFIGURED_SCRIPT: &str = r#"orig_path=$PATH
+const RESOLVE_BODY: &str = r#"[ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
+r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
+[ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
+[ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
+py=$(shebang_python "$r")
+case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
+[ -x "$py" ] || { printf 'CPG interpreter=%s\nCPG reason=interpreter_missing\n' "$py"; exit 0; }
+printf 'CPG helper_python=%s\n' "$py"
+"#;
+
+const PROBE_CONFIGURED_HEAD: &str = r#"orig_path=$PATH
 PATH="$PATH:$HOME/.local/bin"
 for t in bash ssh ssh-keygen git uv python3; do
   p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
@@ -825,15 +706,9 @@ printf 'CPG home=%s\n' "$HOME"
 c=$1
 py=$2
 if [ -z "$py" ]; then
-  [ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
-  r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
-  [ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
-  [ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
-  py=$(shebang_python "$r")
-  case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
-  [ -x "$py" ] || { printf 'CPG interpreter=%s\nCPG reason=interpreter_missing\n' "$py"; exit 0; }
-  printf 'CPG helper_python=%s\n' "$py"
-fi
+"#;
+
+const PROBE_CONFIGURED_TAIL: &str = r#"fi
 "$py" -c 'import keyring' >/dev/null 2>&1 &
 kr_pid=$!
 v_out=$("$c" version 2>&1)
@@ -851,33 +726,24 @@ fi
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeReport {
-    /// `wsl.exe` answered (Windows only).
     pub wsl_installed: bool,
-    /// Installed WSL distributions (default first, as `wsl -l -q` lists them).
     pub wsl_distros: Vec<String>,
-    /// Paths of tools found on the host `PATH` (login shell).
     pub bash: Option<String>,
     pub ssh: Option<String>,
     pub ssh_keygen: Option<String>,
-    /// `git` path (on the host; plugin clones use the local `git`).
     pub git: Option<String>,
     pub uv: Option<String>,
     pub python3: Option<String>,
     pub colab: Option<String>,
     pub colab_version: Option<String>,
-    /// Interpreter of the `colab` entry script (runs the account helper).
     pub helper_python: Option<String>,
-    /// The helper interpreter can `import keyring`.
     pub keyring_ok: bool,
-    /// `~/.ssh/id_ed25519.pub` or `id_ecdsa.pub` exists.
     pub ssh_key_present: bool,
     pub home: Option<String>,
-    /// Problems encountered while probing (log text).
     pub errors: Vec<String>,
 }
 
 impl ProbeReport {
-    /// Parses `CPG key=value` lines produced by the probe script.
     pub fn apply_probe_output(&mut self, stdout: &str) {
         for line in stdout.lines() {
             let Some(rest) = line.strip_prefix("CPG ") else {
@@ -906,7 +772,6 @@ impl ProbeReport {
         }
     }
 
-    /// The toolchain, when both paths were found.
     pub fn toolchain(&self) -> Option<Toolchain> {
         Some(Toolchain {
             colab: self.colab.clone()?,
@@ -915,38 +780,13 @@ impl ProbeReport {
     }
 }
 
-/// Paths (as seen by the host shell) of the `colab` executable and the Python
-/// interpreter that runs it (and therefore has its `keyring` and `google-auth`).
-///
-/// An empty `helper_python` (see [`Toolchain::from_colab_path`]) means "derive
-/// it from the shebang of `colab`"; the real backend does so on first use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Toolchain {
-    /// Absolute path of `colab`.
     pub colab: String,
-    /// Absolute path of the CLI's Python interpreter (empty: derive it).
     pub helper_python: String,
 }
 
-/// Validates a `colab` path on the host and derives its interpreter. Prints
-/// `CPG key=value` lines; `reason=` explains a failure.
-const RESOLVE_SCRIPT: &str = r#"c=$1
-[ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
-r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
-[ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
-[ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
-py=$(shebang_python "$r")
-case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
-[ -x "$py" ] || { printf 'CPG interpreter=%s
-CPG reason=interpreter_missing
-' "$py"; exit 0; }
-printf 'CPG helper_python=%s
-' "$py"
-"#;
-
 impl Toolchain {
-    /// A toolchain from an overridden `colab` path only; the interpreter is
-    /// derived from its shebang on first use ([`Toolchain::resolve`]).
     pub fn from_colab_path(colab: impl Into<String>) -> Toolchain {
         Toolchain {
             colab: colab.into(),
@@ -958,13 +798,6 @@ impl Toolchain {
         self.helper_python.is_empty()
     }
 
-    /// Checks `colab` on the host (absolute, exists, executable, a Python
-    /// entry script) and fills in `helper_python` from its shebang (also the
-    /// `uv` / pip `#!/bin/sh` launcher form). Runs no Python. Spawns a host
-    /// script: real mode only. Failures are `InvalidInput` with
-    /// `field = "colab_path"`, `value`, and `reason`: `not_absolute`,
-    /// `not_found`, `not_a_file`, `not_executable`, `no_python_shebang`, or
-    /// `interpreter_missing` (with `interpreter`).
     pub fn resolve(
         &self,
         host: &Host,
@@ -977,7 +810,7 @@ impl Toolchain {
         if !self.colab.starts_with('/') {
             return Err(colab_path_error(&self.colab, "not_absolute", None));
         }
-        let mut req = ScriptRequest::new(with_shebang_python(RESOLVE_SCRIPT))
+        let mut req = ScriptRequest::new(format!("{SHEBANG_PYTHON}c=$1\n{RESOLVE_BODY}"))
             .arg(&self.colab)
             .login_shell()
             .timeout(Duration::from_secs(60));
@@ -1049,9 +882,6 @@ struct LoginEnvDelta {
     unset: Vec<String>,
 }
 
-/// Login-profile environment changes cached once per process, so local `bash -c`
-/// commands still see `PATH`, `XDG_DATA_HOME`, proxies, and `unset`s from profile
-/// files without re-sourcing the profile on every spawn.
 #[cfg(unix)]
 fn local_login_env_delta() -> &'static LoginEnvDelta {
     use std::collections::HashMap;
@@ -1223,7 +1053,6 @@ fn exit_status_code(status: std::process::ExitStatus, direct: bool) -> Option<i3
     None
 }
 
-/// A running script. Dropping it kills the whole process tree.
 pub struct HostChild {
     host: Host,
     child: Child,
@@ -1244,7 +1073,6 @@ impl std::fmt::Debug for HostChild {
 }
 
 impl HostChild {
-    /// `wsl` marks output that passes through `wsl.exe`, which may be UTF-16LE.
     fn start(
         host: Host,
         mut child: Child,
@@ -1271,13 +1099,10 @@ impl HostChild {
         }
     }
 
-    /// Waits up to `timeout` for the next output line. `Err(Disconnected)`
-    /// means both streams are closed.
     pub fn recv_line(&self, timeout: Duration) -> std::result::Result<Line, RecvTimeoutError> {
         self.lines.recv_timeout(timeout)
     }
 
-    /// Writes to stdin (only with [`StdinMode::Pipe`]).
     pub fn write_stdin(&mut self, data: &[u8]) -> Result<()> {
         match self.stdin.as_mut() {
             Some(pipe) => {
@@ -1289,17 +1114,14 @@ impl HostChild {
         }
     }
 
-    /// Closes stdin (EOF for the script).
     pub fn close_stdin(&mut self) {
         self.stdin = None;
     }
 
-    /// Takes ownership of the stdin pipe (only with [`StdinMode::Pipe`]).
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
         self.stdin.take()
     }
 
-    /// Returns the exit code if the process has exited (`Some(None)` = signal).
     pub fn try_wait(&mut self) -> Option<Option<i32>> {
         if self.exit.is_none()
             && let Ok(Some(status)) = self.child.try_wait()
@@ -1322,8 +1144,6 @@ impl HostChild {
         code
     }
 
-    /// The job's process group id, waiting up to `limit` for the wrapper to report it. The job
-    /// runs in a group of its own, so a kill that came before the report would miss it.
     fn await_pgid(&mut self, limit: Duration) -> Option<u32> {
         let deadline = Instant::now() + limit;
         loop {
@@ -1337,7 +1157,6 @@ impl HostChild {
         }
     }
 
-    /// Kills the process tree (idempotent).
     pub fn kill(&mut self) {
         if self.try_wait().is_some() {
             return;
@@ -1385,10 +1204,6 @@ impl Drop for HostChild {
     }
 }
 
-/// `wsl.exe` writes its own messages (usage, errors, `-l`) in UTF-16LE whenever it
-/// ignores `WSL_UTF8`: the inbox stub on Windows without WSL and older WSL builds do.
-/// Linux programs behind it write UTF-8, which never contains NUL, so a NUL in a
-/// high-byte position of the first bytes marks a UTF-16LE stream.
 struct LineDecoder {
     utf16: Option<bool>,
     pending: Vec<u8>,
@@ -1438,8 +1253,6 @@ impl LineDecoder {
     }
 }
 
-/// `None` until the first line break. wsl.exe's UTF-16LE messages contain ASCII (or end
-/// in `0D 00 0A 00`), so a NUL in a high-byte position shows up by then.
 fn detect_utf16(p: &[u8]) -> Option<bool> {
     if p.starts_with(&[0xff, 0xfe]) || p.iter().skip(1).step_by(2).any(|&b| b == 0) {
         return Some(true);
@@ -1464,7 +1277,6 @@ fn decode_line(bytes: &[u8], utf16: bool) -> String {
     text
 }
 
-/// `$1`: how long to wait for the session bus socket, in tenths of a second.
 const KEEPALIVE_SCRIPT: &str = r#"case ${DBUS_SESSION_BUS_ADDRESS-} in
 unix:path=*)
   sock=${DBUS_SESSION_BUS_ADDRESS#unix:path=}
@@ -1476,31 +1288,12 @@ esac
 printf '%s\n' __CPG_KEEPALIVE_READY__
 cat >/dev/null"#;
 
-/// Also printed when the wait for the bus runs out: a missing bus must not block the app.
 const KEEPALIVE_READY: &str = "__CPG_KEEPALIVE_READY__";
 
 const KEEPALIVE_BUS_WAIT_TENTHS: u32 = 100;
 
-/// The bus wait plus starting WSL itself.
 const KEEPALIVE_READY_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Keeps a WSL distribution running while it is held.
-///
-/// WSL stops a distribution shortly after its last command ends, and the user's
-/// keyring daemon stops with it. The next command starts a new daemon whose
-/// keyring is locked again, so background polls would ask for the keyring
-/// password again and again. One idle process, open between commands,
-/// keeps the distribution (and the unlocked keyring) up. It reads stdin until
-/// EOF: dropping the keepalive closes that pipe, and so does the app exiting
-/// for any reason, so it never outlives the app.
-///
-/// A freshly started distribution also brings its D-Bus session bus up a moment
-/// after the first command runs, and the keyring is reached through that bus: a
-/// command started before it finds no keyring at all. So each start of the idle
-/// process first waits for the bus, and [`HostKeepalive::ensure`] returns only
-/// then.
-///
-/// A no-op on [`Host::Local`], which nothing stops between commands.
 #[derive(Debug)]
 pub struct HostKeepalive {
     host: Host,
@@ -1508,7 +1301,6 @@ pub struct HostKeepalive {
 }
 
 impl HostKeepalive {
-    /// Spawns nothing until [`HostKeepalive::ensure`].
     pub fn new(host: Host) -> HostKeepalive {
         HostKeepalive {
             host,
@@ -1516,9 +1308,6 @@ impl HostKeepalive {
         }
     }
 
-    /// Restarts the process if it ended (after `wsl --shutdown`, for example). After
-    /// a start it returns only once the session bus is up, and callers that arrive
-    /// meanwhile wait for the same start.
     pub fn ensure(&self) {
         if !matches!(self.host, Host::Wsl { .. }) {
             return;
@@ -1685,7 +1474,6 @@ fn collect(
     Ok(out)
 }
 
-/// Last `max` bytes of `s` (on a char boundary), for error details.
 pub fn tail(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.trim().to_owned();
@@ -2047,7 +1835,6 @@ mod tests {
         assert_eq!(tail("ééé", 3), "é");
     }
 
-    /// Runs the exact WSL encoding (positional env) through a local bash.
     #[cfg(unix)]
     #[test]
     fn bootstrap_round_trips_args_env_stdin_and_exit_code() {
@@ -2097,8 +1884,6 @@ mod tests {
         assert!(!out.stderr.contains("__cpg"), "{}", out.stderr);
     }
 
-    /// A job ended by a signal leaves only its exit status (128 + the signal), with no report
-    /// from bash about it.
     #[cfg(unix)]
     #[test]
     fn a_job_killed_by_a_signal_leaves_only_its_exit_status() {
@@ -2108,8 +1893,6 @@ mod tests {
         assert!(!out.stderr.contains("__cpg"), "{}", out.stderr);
     }
 
-    /// Bash's own messages reach error details, so they must not start with
-    /// the encoded decoder.
     #[cfg(unix)]
     #[test]
     fn a_missing_command_is_reported_under_a_short_name() {
@@ -2154,8 +1937,6 @@ mod tests {
         assert!(inv.no_window);
     }
 
-    /// The keepalive script through the real bootstrap: ready at once without a
-    /// bus address, then up until stdin closes.
     #[cfg(unix)]
     #[test]
     fn keepalive_script_ends_at_stdin_eof() {

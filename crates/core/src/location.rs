@@ -1,19 +1,9 @@
-//! Where a runtime runs.
-//!
-//! Colab picks the place, and neither the CLI nor the API reports it, but the host of a
-//! runtime's proxy URL names its Google Cloud region (`8080-…-b.us-west1.prod.r.colab.dev`).
-//! Colab does not document that host, so a host without a label shaped like a region leaves
-//! the region unknown rather than wrong.
-
-/// The Google Cloud region a runtime proxy host names, such as `us-west1`.
 pub fn region_of_host(host: &str) -> Option<String> {
     host.split('.')
         .find(|label| is_region(label))
         .map(str::to_owned)
 }
 
-/// An area, a dash, a direction and a number: `us-west1`, `europe-west10`,
-/// `northamerica-northeast2`. A zone (`us-west1-b`) or a port-and-endpoint label is not one.
 fn is_region(label: &str) -> bool {
     let Some((area, rest)) = label.split_once('-') else {
         return false;
@@ -26,7 +16,6 @@ fn is_region(label: &str) -> bool {
         && number.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// A country or territory with a Google Cloud region, named as Google's region list names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Country {
     Australia,
@@ -60,8 +49,6 @@ pub enum Country {
     UnitedStates,
 }
 
-/// Where a region is, from Google's list of Compute Engine regions (43 regions, read on
-/// 2026-11-27). A region opened since then is `None`, and its name is shown on its own.
 pub fn country_of_region(region: &str) -> Option<Country> {
     use Country::*;
     Some(match region {

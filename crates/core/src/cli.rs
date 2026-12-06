@@ -1,10 +1,3 @@
-//! Typed wrapper over the `colab` CLI.
-//!
-//! Failures are classified by [`classify_failure`] from the CLI's own messages
-//! (see `google-colab-cli` sources), because exit codes are unreliable:
-//! `colab stop` of a missing session exits 0, and `colab exec` exits 0 even
-//! when the remote code raised.
-
 use std::time::Duration;
 
 use crate::clock::CancelToken;
@@ -16,52 +9,35 @@ use crate::paths::HostPath;
 use crate::sessions::{Accelerator, ServerSession, validate_session_name};
 use crate::usage::Usage;
 
-/// Prefix of the single JSON result line printed by remote snippets.
 pub const RESULT_MARKER: &str = "__CPG_RESULT__ ";
 
-/// First line of every `colab exec` payload. If the CLI unexpectedly starts
-/// its OAuth prompt, `input()` consumes this harmless line instead of code.
 pub const EXEC_PREAMBLE: &str = "# colab-playground\n";
 
-/// The CLI prints this on stderr right before reading an authorisation code.
 pub const AUTH_PROMPT_MARKER: &str = "To authorize colab-cli";
 
-/// VM port used by Colab itself; never forward or bind it.
 pub const RESERVED_VM_PORT: u16 = 8080;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
-    /// `colab sessions`.
     Sessions,
-    /// `colab usage`.
     Usage,
-    /// `colab new -s NAME [--gpu G|--tpu T] [--high-mem]`.
     New {
         name: String,
         accelerator: Accelerator,
-        /// Request the high-RAM shape (ignored where unsupported).
         high_mem: bool,
     },
-    /// `colab exec -s NAME --timeout S [--env K=V]...` (code on stdin).
     Exec {
         name: String,
-        /// Environment for the remote kernel.
         env: Vec<(String, String)>,
-        /// Idle timeout in seconds (0 = none).
         timeout_secs: u32,
     },
-    /// `colab stop -s NAME`.
     Stop {
-        /// Session name.
         name: String,
     },
-    /// `colab version`.
     Version,
-    /// `colab whoami` (triggers login when no credential exists).
     Whoami,
 }
 
-/// Builds the argument vector (without the program) for `cmd`.
 pub fn build_argv(state_file: Option<&HostPath>, cmd: &CliCommand) -> Result<Vec<String>> {
     let mut argv = Vec::new();
     if let Some(state) = state_file {
@@ -120,8 +96,6 @@ pub fn build_argv(state_file: Option<&HostPath>, cmd: &CliCommand) -> Result<Vec
     Ok(argv)
 }
 
-/// Parses `colab sessions` output. Lines that are not session lines (banners,
-/// "Pruned N stale local session(s).", "No active sessions…") are ignored.
 pub fn parse_sessions(stdout: &str) -> Vec<ServerSession> {
     stdout.lines().filter_map(parse_session_line).collect()
 }
@@ -199,7 +173,6 @@ pub fn parse_usage(stdout: &str) -> Result<Usage> {
     }
 }
 
-/// Extracts the JSON value printed after [`RESULT_MARKER`] (last one wins).
 pub fn find_result(stdout: &str) -> Option<serde_json::Value> {
     stdout
         .lines()
@@ -263,13 +236,6 @@ pub fn classify_failure(out: &ScriptOutput) -> Error {
     e
 }
 
-/// Whether `colab new` died of the `requests` read timeout: Colab never
-/// answered the assignment request within about two minutes. google-colab-cli
-/// 0.8.0 prints uncaught exceptions as a rich traceback that wraps long lines,
-/// so this matches the exception line's start (`ReadTimeout: …`, or
-/// `requests.exceptions.ReadTimeout: …` in a plain traceback), never the
-/// message after it. Later releases print `[colab] Allocation request for …
-/// timed out.` instead.
 fn allocation_read_timed_out(stderr: &str) -> bool {
     stderr.lines().any(|line| {
         let line = line.trim_start();
@@ -279,10 +245,6 @@ fn allocation_read_timed_out(stderr: &str) -> bool {
     })
 }
 
-/// Colab's answer to `colab new` when it has no free machine with the accelerator (HTTP 503,
-/// about 30 s after the request), as one line. google-colab-cli 0.8.0 lets that error escape
-/// as a wrapped traceback whose exception line starts `ColabRequestError:` and ends with the
-/// reason; later releases print `[colab] Backend returned HTTP 503 while allocating …`.
 fn allocation_unavailable(stderr: &str) -> Option<String> {
     if let Some(line) = stderr
         .lines()
@@ -315,34 +277,26 @@ fn allocation_unavailable(stderr: &str) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
-    /// "Session terminated."
     Terminated,
-    /// The CLI had no local record (it prints "not found" and exits 0).
     NotFound,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ExecOutput {
     pub stdout: String,
-    /// Remote stderr (tracebacks land here).
     pub stderr: String,
-    /// The value after [`RESULT_MARKER`], if printed.
     pub result: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Cli {
     pub host: Host,
-    /// Absolute path of `colab` on the host.
     pub colab: String,
-    /// Environment added to every invocation (tests isolate `HOME` here).
     pub base_env: Vec<(String, String)>,
 }
 
 const RUN_COLAB: &str = r#"exec "$CPG_COLAB" "$@""#;
 
-/// How many more times `colab new` sends a request Colab answered with HTTP 502, 503 or 504,
-/// or never answered (google-colab-cli's `Client.assign`).
 const ASSIGN_RETRIES_ENV: &str = "COLAB_CLI_ASSIGN_RETRIES";
 
 impl Cli {
@@ -367,9 +321,6 @@ impl Cli {
         Ok(req)
     }
 
-    /// Runs `cmd`. An unexpected OAuth prompt kills the process and yields
-    /// `AuthRequired` (or `KeyringUnavailable` if the keyring could not be read).
-    /// Non-zero exits are *not* turned into errors here.
     pub fn run(
         &self,
         state: Option<&HostPath>,
@@ -437,8 +388,6 @@ impl Cli {
         parse_usage(&out.stdout)
     }
 
-    /// `colab new`. Never pass a name that already exists: the CLI silently
-    /// overwrites the local record and orphans the previous VM.
     pub fn new_session(
         &self,
         state: &HostPath,
@@ -476,11 +425,6 @@ impl Cli {
         }
     }
 
-    /// `colab exec` with `code` on stdin (prefixed by [`EXEC_PREAMBLE`]).
-    ///
-    /// Fails only for CLI-level problems (session gone, connection lost, idle
-    /// timeout, auth); a Python exception in `code` returns `Ok` with the
-    /// traceback in `stderr` and no `result`.
     pub fn exec(
         &self,
         state: &HostPath,
@@ -511,7 +455,6 @@ impl Cli {
         })
     }
 
-    /// Like [`Cli::exec`] but requires the [`RESULT_MARKER`] line.
     pub fn exec_json(
         &self,
         state: &HostPath,
@@ -551,13 +494,6 @@ impl Cli {
         parse_version_output(&out)
     }
 
-    /// Releases an assignment that has no local record, by endpoint.
-    ///
-    /// Writes a throw-away state file holding a placeholder record for the
-    /// endpoint (no token expiry, so the CLI refreshes it from the server's
-    /// assignment list) and runs `colab stop` on it. Returns `true` when the
-    /// CLI reported "Session terminated"; `false` means the endpoint is not
-    /// assigned to the active account.
     pub fn reap_endpoint(
         &self,
         scratch: &HostPath,
@@ -794,8 +730,6 @@ A new version of colab-cli is available
         );
     }
 
-    /// How google-colab-cli 0.8.0 (Typer with rich) prints the read timeout that ends a
-    /// `colab new` Colab never answered: the message wraps, the exception line starts it.
     const RICH_READ_TIMEOUT: &str = "\
 │ ❱ 303 │   │   │   │   raise                                                  │
 │   304 │   │   │   delay = backoff * (2**attempt)                             │
@@ -832,9 +766,6 @@ Read timed out. (read timeout=120)";
         );
     }
 
-    /// How google-colab-cli 0.8.0 ended a `colab new --gpu G4` with one request
-    /// (`COLAB_CLI_ASSIGN_RETRIES=0`) on 2026-12-05: Colab's HTTP 503 escapes as a traceback,
-    /// and the exception line wraps at 80 columns, after a space and inside the URL.
     const RICH_UNAVAILABLE: &str = concat!(
         "│ ❱ 238 │   │   │   raise ColabRequestError(                                   │\n",
         "│   239 │   │   │   │   f\"Failed to issue request {method} {endpoint}:         │\n",

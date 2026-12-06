@@ -1,11 +1,3 @@
-//! What the app finds out about runtimes it did not start, and when it looks.
-//!
-//! A runtime a user started with the Colab CLI has a record in the CLI's default state file,
-//! with the name `colab` commands know it by, and a `session_created` line in that session's
-//! history. The account helper reads both (`cli-sessions`), so the tokens in the state file stay
-//! in its process. A runtime opened in the browser has neither, and nothing else tells when Colab
-//! assigned it ([COLAB_NOTES.md](../../../docs/COLAB_NOTES.md#the-runtimes-jupyter-server)).
-
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
@@ -13,32 +5,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::AccountId;
 
-/// How long after a runtime is first listed it is looked up again while its record or its
-/// start is missing: the listing can show a runtime before the CLI that asked for it has written
-/// them, which `colab new` does only once the runtime is ready (the record first, then the
-/// history line), and an allocation can take about ten minutes before it gives up.
 const LOOKUP_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-/// The least time between two lookups of one runtime.
 const LOOKUP_RETRY: Duration = Duration::from_secs(60);
 
-/// The longest name from the CLI the app shows: it becomes a card's title.
 const MAX_NAME_CHARS: usize = 128;
 
-/// A runtime's record in the Colab CLI's default state file, for one a user started with the
-/// CLI rather than with this app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliSession {
-    /// The name `colab` commands without `--config` know it by.
     pub name: String,
-    /// When the CLI reported it ready, a little after Colab assigned it.
     #[serde(default, with = "crate::clock::serde_secs::option")]
     pub created_at: Option<SystemTime>,
 }
 
-/// The sessions in a `cli-sessions` answer by endpoint: only endpoints that were asked about,
-/// names that can be shown on one line, and times after the epoch. `colab new -s` takes any
-/// string as a name, so this app's own rule for session names does not apply.
 pub(crate) fn parse_cli_sessions(
     v: &serde_json::Value,
     asked: &[String],
@@ -74,8 +53,6 @@ pub(crate) fn parse_cli_sessions(
     found
 }
 
-/// The runtimes the app lists but did not start, when each was looked up in the Colab CLI's
-/// records, and what was found.
 #[derive(Debug, Default)]
 pub struct Lookups {
     entries: BTreeMap<(AccountId, String), Lookup>,
@@ -83,17 +60,12 @@ pub struct Lookups {
 
 #[derive(Debug)]
 struct Lookup {
-    /// When the app first listed the runtime.
     listed: SystemTime,
-    /// When it was last looked up.
     tried: Option<SystemTime>,
     found: Option<CliSession>,
 }
 
 impl Lookups {
-    /// Keeps `account`'s runtimes in `listed`, forgets its others, and returns the ones to look
-    /// up now: found without a start or not at all, first listed within the lookup window, and
-    /// not looked up in the last minute.
     pub fn due(&mut self, account: &AccountId, listed: &[String], now: SystemTime) -> Vec<String> {
         self.entries
             .retain(|(owner, endpoint), _| owner != account || listed.contains(endpoint));
@@ -122,9 +94,6 @@ impl Lookups {
         due
     }
 
-    /// Records that `asked` was looked up at `now` and what was found (nothing when the
-    /// lookup failed), keeping what an earlier lookup found. A time after `now` is left out: it
-    /// cannot be when the runtime started.
     pub fn record(
         &mut self,
         account: &AccountId,
@@ -147,7 +116,6 @@ impl Lookups {
         }
     }
 
-    /// The CLI's record of one listed runtime, once found.
     pub fn found(&self, account: &AccountId, endpoint: &str) -> Option<&CliSession> {
         self.entries
             .get(&(account.clone(), endpoint.to_owned()))?
@@ -156,7 +124,6 @@ impl Lookups {
     }
 }
 
-/// Time from `earlier` to `now`, zero if the clock went back.
 fn since(earlier: SystemTime, now: SystemTime) -> Duration {
     now.duration_since(earlier).unwrap_or_default()
 }

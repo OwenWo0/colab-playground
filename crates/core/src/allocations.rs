@@ -1,12 +1,3 @@
-//! Starts that ask Colab for a runtime at the same time.
-//!
-//! A runtime that a start got is listed without a name (`[?]`) until that start's `colab new`
-//! returns: the CLI records it only once it has the runtime. A start whose `colab new` failed
-//! releases the unnamed runtimes that turned up while it asked, as they may be what its request
-//! got after all. Were another start's request open then, its runtime would look the same. So a
-//! start looks for what it left only while no request is open, and waits for the open ones to
-//! return. The requests themselves run side by side.
-
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -14,12 +5,8 @@ use crate::clock::CancelToken;
 use crate::error::{Error, Result};
 use crate::provision::SessionLimit;
 
-/// How often a request that waits for a cleanup looks whether it was cancelled.
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
-/// The session limit of a start of `name` while the starts named in `starting` are under way,
-/// or why it cannot begin: the CLI records a name only once it has the runtime, and a second
-/// record under that name would leave the first runtime without one.
 pub fn starting_limit(
     starting: &[String],
     limit: SessionLimit,
@@ -34,12 +21,10 @@ pub fn starting_limit(
     })
 }
 
-/// Why a start of `name` cannot begin while another start of that name is under way.
 pub fn being_started(name: &str) -> Error {
     Error::invalid("name", "a session with this name is being started already").with("value", name)
 }
 
-/// One per backend: starts run only on the active account, which does not change while one runs.
 #[derive(Default)]
 pub struct AllocationGate {
     state: Mutex<GateState>,
@@ -50,20 +35,14 @@ pub struct AllocationGate {
 struct GateState {
     open: u32,
     cleaning: bool,
-    /// Cleanups waiting for the open requests to return. New requests wait behind them, so a
-    /// start that keeps asking cannot hold another start's cleanup off.
     waiting: u32,
 }
 
-/// A request for a runtime that is open.
 pub struct OpenRequest<'a>(&'a AllocationGate);
 
-/// A failed start looking for what its request left, with no request open.
 pub struct Cleanup<'a>(&'a AllocationGate);
 
 impl AllocationGate {
-    /// Opens a request once no cleanup runs or waits. Cancelled while it waits, nothing was asked
-    /// yet, so nothing is left to look for.
     pub fn open(&self, cancel: &CancelToken) -> Result<OpenRequest<'_>> {
         let mut state = self.lock();
         while state.cleaning || state.waiting > 0 {
@@ -78,7 +57,6 @@ impl AllocationGate {
         Ok(OpenRequest(self))
     }
 
-    /// A cleanup right away, when no request is open and no other cleanup runs.
     pub fn try_clean_up(&self) -> Option<Cleanup<'_>> {
         let mut state = self.lock();
         if state.cleaning || state.open > 0 {
@@ -88,8 +66,6 @@ impl AllocationGate {
         Some(Cleanup(self))
     }
 
-    /// Waits until no request is open and no other cleanup runs. It cannot be cancelled: what a
-    /// failed request left bills until it is found.
     pub fn clean_up(&self) -> Cleanup<'_> {
         let mut state = self.lock();
         state.waiting += 1;
@@ -129,7 +105,6 @@ mod tests {
     use crate::clock::CancelToken;
     use crate::error::ErrorKind;
 
-    /// Long enough for a thread that should be waiting to have got past the gate if it could.
     const BLOCKED_FOR: Duration = Duration::from_millis(300);
     const TOLD_WITHIN: Duration = Duration::from_secs(10);
 
@@ -143,7 +118,6 @@ mod tests {
         drop((first, second));
     }
 
-    /// Until `ready` holds for the gate's state (another thread is about to get there).
     fn until(gate: &AllocationGate, ready: impl Fn(&super::GateState) -> bool) {
         let deadline = std::time::Instant::now() + TOLD_WITHIN;
         while !ready(&gate.lock()) {

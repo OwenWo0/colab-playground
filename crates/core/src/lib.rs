@@ -1,8 +1,3 @@
-//! Colab Playground core: everything except the GUI.
-//!
-//! All process spawning goes through [`host::Host`]. Errors are
-//! machine-readable ([`error::Error`]); no user-facing prose is produced here.
-
 pub mod accounts;
 pub mod allocations;
 pub mod backend;
