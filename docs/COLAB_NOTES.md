@@ -195,6 +195,11 @@ when changing either.
 
 ## `colab ssh`
 
+- **Minimum CLI version 0.8.1:** since 2026-12-02, Colab runtimes reject
+  `/colab/ssh` WebSocket upgrades carrying an `Origin` header with **HTTP 403**.
+  CLI 0.8.0 sends `Origin` by default and fails on every fresh runtime; 0.8.1
+  passes `suppress_origin=True` (upstream #325). The app warns when the
+  installed CLI is below `0.8.1` and offers an in-app upgrade (`--upgrade`).
 - A runtime allows **one** concurrent `colab ssh` connection; a second gets
   **HTTP 429** ("Already-active SSH session"). Background status polling over
   ssh once blocked the tunnel (and vice versa). The tunnel owns the ssh slot;

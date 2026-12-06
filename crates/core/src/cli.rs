@@ -209,6 +209,37 @@ pub fn find_result(stdout: &str) -> Option<serde_json::Value> {
         .and_then(|j| serde_json::from_str(j.trim()).ok())
 }
 
+/// Minimum `google-colab-cli` version whose `/colab/ssh` upgrade works against
+/// current Colab runtimes (0.8.1 suppresses the `Origin` header, which Colab
+/// rejects with HTTP 403 since 2026-12-02).
+pub const MIN_CLI_VERSION: &str = "0.8.1";
+
+/// Returns `true` when `installed` parses as a `major.minor[.patch]` version
+/// older than [`MIN_CLI_VERSION`]. Unparseable strings return `false` so a
+/// custom or unknown build is never falsely flagged.
+pub fn cli_version_below_min(installed: &str) -> bool {
+    parse_version_tuple(installed)
+        .zip(parse_version_tuple(MIN_CLI_VERSION))
+        .is_some_and(|(cur, min)| cur < min)
+}
+
+fn parse_version_tuple(version: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = version.trim().trim_start_matches('v');
+    let mut parts = trimmed.split('.');
+    let major = leading_digits(parts.next()?)?;
+    let minor = leading_digits(parts.next()?)?;
+    let patch = parts.next().and_then(leading_digits).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+fn leading_digits(part: &str) -> Option<u64> {
+    let digits = part.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    part[..digits].parse().ok()
+}
+
 pub fn parse_version_output(out: &ScriptOutput) -> Result<String> {
     if !out.success() {
         return Err(classify_failure(out));
@@ -1047,6 +1078,33 @@ Read timed out. (read timeout=120)";
             assert_eq!(
                 parse_exec_output(cli_err).unwrap_err().kind,
                 ErrorKind::Other
+            );
+        }
+    }
+
+    #[test]
+    fn cli_version_below_min_checks_semver_prefix() {
+        for old in ["0.8.0", "0.8.0-fake", "0.7.9", "v0.8.0", "0.8"] {
+            assert!(
+                cli_version_below_min(old),
+                "{old} should be below {MIN_CLI_VERSION}"
+            );
+        }
+        for ok in [
+            "0.8.1",
+            "0.8.1-fake",
+            "0.8.1.post1",
+            "0.8.2",
+            "0.9.0",
+            "0.10.0",
+            "1.0.0",
+            "v0.8.1",
+            "unknown",
+            "",
+        ] {
+            assert!(
+                !cli_version_below_min(ok),
+                "{ok} should not be flagged as below {MIN_CLI_VERSION}"
             );
         }
     }

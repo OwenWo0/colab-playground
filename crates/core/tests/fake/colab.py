@@ -499,7 +499,7 @@ def main():
         return 2
     cmd, args = argv[0], argv[1:]
     if cmd == "version":
-        out("Version: 0.8.0-fake")
+        out("Version: 0.8.1-fake")
         return 0
     handlers = {"sessions": cmd_sessions, "usage": cmd_usage, "new": cmd_new, "exec": cmd_exec,
                 "stop": cmd_stop, "whoami": cmd_whoami, "ssh": cmd_ssh, "drivemount": cmd_drivemount}
