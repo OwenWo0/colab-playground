@@ -154,6 +154,7 @@ fn closing_at_launch_when_the_listing_fails_keeps_the_prompt(cx: &mut TestAppCon
 fn cancelling_at_launch_while_checking_keeps_the_app_open(cx: &mut TestAppContext) {
     let launch = Launch::new(cx, Options::scenario(MockScenario::single()));
     close_at_launch(cx, &launch.state);
+    // Cancel before the check is done.
     launch.state.update(cx, |s, cx| s.close_overlay(cx));
     cx.run_until_parked();
     launch.state.read_with(cx, |s, _| {

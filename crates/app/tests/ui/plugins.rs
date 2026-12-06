@@ -289,16 +289,17 @@ fn quick_deploy_runs_to_a_ready_endpoint(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     open_deploy_form(&mut app);
 
+    // Search, pick a result, see which quantisation fits.
     app.fill(|i| i.hf_query.clone(), "qwen3");
     app.click("hf-search");
-    assert!(app.shown(&hf_result_selector(REPO)));
+    assert!(app.shown(&hf_result_selector(REPO)), "search results");
     app.click(&hf_result_selector(REPO));
     assert_eq!(
         app.read(|s, _| s.run_form()?.hf.repo.clone()).as_deref(),
         Some(REPO)
     );
-    assert!(app.shown("quant-preview 40960"));
-    assert!(app.shown("quant-preview 81920"));
+    assert!(app.shown("quant-preview 40960"), "an A100 can be 40 GB…");
+    assert!(app.shown("quant-preview 81920"), "…or 80 GB");
 
     app.click(RUN_START);
     let outcome = ready_run(&mut app);
@@ -334,6 +335,7 @@ fn a_deployment_left_running_comes_back_after_a_restart(cx: &mut TestAppContext)
             .any(|t| t.contains("Reconnected to") && t.contains(LEFT_RUNNING_SESSION))
     );
 
+    // Its endpoint is forwarded again and has its card on the run view.
     let endpoint = &outcome.endpoints[0];
     assert_eq!(
         forwards(&mut app),
@@ -343,6 +345,7 @@ fn a_deployment_left_running_comes_back_after_a_restart(cx: &mut TestAppContext)
     assert!(app.shown(&format!("{ENDPOINT_SELECTOR} {}", endpoint.id)));
     assert_eq!(app.read(|s, _| s.settings().ready_count), 0);
 
+    // Picked up once: later listings leave the run shown alone.
     app.update(|s, cx| s.load_runtimes(cx));
     assert_eq!(
         run_phase(&mut app),
@@ -432,6 +435,7 @@ fn a_failed_stage_says_whether_the_runtime_still_bills(cx: &mut TestAppContext) 
     assert!(app.shown("error-run"));
     assert!(app.mock_runtimes().is_empty());
 
+    // Again, keeping the session: it is still billing and Stop is right there.
     app.click("run-again");
     app.update(|s, cx| s.edit_run_form(|f| f.stop_on_failure = false, cx));
     fill_field(&mut app, "repo", REPO);
@@ -483,6 +487,7 @@ fn drive_is_connected_for_a_run_once_the_user_allows_access(cx: &mut TestAppCont
     );
     assert!(app.shown(&format!("{RUN_DRIVE_STEP} connected")));
 
+    // The runtime's card says so, and so does a form that would run anything there.
     app.go(Route::Sessions);
     assert!(app.shown(&format!("runtime-drive {session}")));
     app.update(|s, cx| s.open_run_form("llama-cpp".into(), cx));
@@ -568,10 +573,12 @@ fn the_overview_shows_the_enabled_plugins_left_on_it(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     install_fixture(&mut app, &fixture);
 
+    // An installed plugin shows on the Overview without being asked to, beside the built-in one.
     app.go(Route::Overview);
     assert!(app.shown(&deploy_selector("hello-web")));
     assert!(app.shown(&deploy_selector("llama-cpp")));
 
+    // Taken off, it is still on the Plugins page, and the choice is saved.
     app.go(Route::Plugins);
     app.click(&overview_selector("hello-web"));
     assert!(app.shown(&plugin_selector("hello-web")));
@@ -583,6 +590,7 @@ fn the_overview_shows_the_enabled_plugins_left_on_it(cx: &mut TestAppContext) {
         .map(|s| s.overview_hidden.into_iter().collect::<Vec<_>>());
     assert_eq!(hidden, Some(vec!["hello-web".to_owned()]));
 
+    // The built-in ones come off without being turned off; with no card left, no section.
     app.go(Route::Plugins);
     app.click(&overview_selector("llama-cpp"));
     app.click(&overview_selector("notebook-job"));
@@ -590,6 +598,7 @@ fn the_overview_shows_the_enabled_plugins_left_on_it(cx: &mut TestAppContext) {
     assert!(!app.shown(QUICK_DEPLOY_SELECTOR));
     assert!(app.read(|s, _| s.plugin("llama-cpp").is_some_and(|p| p.enabled)));
 
+    // Put back, it shows again.
     app.go(Route::Plugins);
     app.click(&overview_selector("hello-web"));
     app.go(Route::Overview);
@@ -628,6 +637,7 @@ fn a_run_form_whose_plugin_is_gone_gives_way_to_the_list(cx: &mut TestAppContext
     app.click(&run_selector("hello-web"));
     assert_eq!(app.read(|s, _| s.plugin_view()), PluginView::Form);
 
+    // Its folder goes while another page is open, as when it is deleted or broken by hand.
     app.go(Route::Overview);
     app.mock.remove_plugin("hello-web").expect("installed");
     app.go(Route::Plugins);
@@ -654,11 +664,13 @@ fn the_plugins_folder_is_read_again_when_plugins_opens_and_on_check_again(cx: &m
     app.go(Route::Plugins);
     assert!(!app.shown(&failed_selector(UNLOADABLE_PLUGIN)));
 
+    // A folder put there while another page is open shows once Plugins opens.
     app.go(Route::Overview);
     app.fail(|f| f.plugin_unloadable = true);
     app.go(Route::Plugins);
     assert!(app.shown(&failed_selector(UNLOADABLE_PLUGIN)));
 
+    // Fixed while the page is open, it goes on "Check again".
     app.fail(|_| {});
     assert!(app.shown(&failed_selector(UNLOADABLE_PLUGIN)));
     app.click(&check_failed_selector(UNLOADABLE_PLUGIN));
@@ -785,6 +797,7 @@ fn secrets_never_show_up_anywhere(cx: &mut TestAppContext) {
     assert_eq!(app.read(|s, _| s.hf_token().ready().copied()), Some(true));
     assert!(app.read_root(|r, cx| r.inputs().hf_token.read(cx).text().is_empty()));
 
+    // A secret run input.
     open_deploy_form_from_plugins(&mut app);
     fill_field(&mut app, "repo", REPO);
     fill_field(&mut app, "api_key", SECRET);
@@ -812,6 +825,7 @@ fn secrets_never_show_up_anywhere(cx: &mut TestAppContext) {
         }
     }
 
+    // Running again asks for the secret again.
     app.click("run-again");
     assert!(field_text(&mut app, "api_key").is_empty());
 }
@@ -831,12 +845,14 @@ fn a_rejected_deploy_keeps_the_secret_typed(cx: &mut TestAppContext) {
         })
     };
 
+    // The required model is missing.
     fill_field(&mut app, "repo", "");
     fill_field(&mut app, "api_key", SECRET);
     app.click(RUN_START);
     assert!(rejected(&mut app));
     assert_eq!(field_text(&mut app, "api_key"), SECRET);
 
+    // A number that does not parse.
     fill_field(&mut app, "repo", REPO);
     fill_field(&mut app, "ctx", "1.2.3");
     app.click(RUN_START);
@@ -972,6 +988,7 @@ fn a_target_left_on_another_account_is_not_called_ended(cx: &mut TestAppContext)
 fn a_session_of_the_same_name_on_the_account_switched_to_is_not_the_target(
     cx: &mut TestAppContext,
 ) {
+    // A name is unique within an account only.
     let mut scenario = MockScenario::demo();
     scenario.runtimes.push(MockRuntime {
         account: 1,

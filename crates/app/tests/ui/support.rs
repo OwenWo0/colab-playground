@@ -1,10 +1,16 @@
-//! Headless harness for the real app views under GPUI's `TestAppContext` (mock backend only).
+//! Headless harness for the real app views: replaces browser end-to-end tests.
 //!
-//! After every input the harness settles (runs the executor until parked, refreshes the window,
-//! and parks again) so re-renders, observers and background tasks finish. Each app gets an
-//! isolated temporary config dir. The backend is always `MockBackend` with a `ManualClock` and
-//! zero step delay, so virtual time only moves via [`TestApp::advance`]; `cli_missing` only
-//! takes effect before startup (`Options::fail`), while other failures flip mid-test (`TestApp::fail`).
+//! Elements are found by gpui debug selectors (`VisualTestContext::debug_bounds`): Ely's own
+//! (`segment theme.dark`, `option-list`, ...) or the app's, set with
+//! `colab_playground::ui::tagged`. After every input the harness settles: runs the executor until
+//! parked, refreshes the window and parks again, so re-renders, observers and background tasks
+//! (settings saves, backend calls) finish. Each app gets its own temporary config directory; the
+//! real config dir is never touched.
+//!
+//! The backend is always core's headless `MockBackend` (a `ManualClock`, zero step delay so
+//! virtual time only moves when a test calls [`TestApp::advance`]). There is no way to build a
+//! real backend here. Failures can be set before start ([`Options::fail`]; `cli_missing`
+//! only works that way) or flipped mid-test ([`TestApp::fail`]).
 
 use std::{
     path::{Path, PathBuf},
@@ -32,17 +38,24 @@ use gpui::{
 };
 use tempfile::TempDir;
 
+/// The window size tests draw at, as the app opens by default.
 pub const WINDOW: Size<Pixels> = colab_playground::ui::metrics::WINDOW_SIZE;
 
 pub enum ConfigDir {
+    /// A fresh temporary directory (the default).
     Temp,
+    /// A temporary directory holding this `settings.json` text before the app starts.
     TempWith(String),
+    /// This relative path under a temporary directory, not created yet (long paths, a folder
+    /// that "Open folder" has to create).
     TempNested(String),
+    /// No config directory: settings stay in memory.
     None,
 }
 
 pub struct Options {
     pub scenario: MockScenario,
+    /// Failures switched on before the app starts.
     pub failures: MockFailures,
     pub os_locale: Option<String>,
     pub config: ConfigDir,
@@ -92,9 +105,12 @@ pub struct TestApp<'a> {
     pub cx: &'a mut VisualTestContext,
     pub root: Entity<RootView>,
     pub state: Entity<AppState>,
+    /// The simulated backend the app drives (shared with the app).
     pub mock: MockBackend,
     pub clock: ManualClock,
+    /// Cancels a backend call at one of its later waits (see [`CancelSwitch`]).
     pub cancel_switch: CancelSwitch,
+    /// Acts while a backend call waits (see [`WaitHook`]).
     pub wait_hook: WaitHook,
     _config: Option<TempDir>,
     config_dir: Option<PathBuf>,
@@ -109,6 +125,7 @@ impl<'a> TestApp<'a> {
         Self::with(cx, Options::scenario(scenario))
     }
 
+    /// The app built from `options`, settled: what it loads on start has arrived.
     pub fn with(cx: &'a mut TestAppContext, options: Options) -> Self {
         let started = start(cx, options);
         let root_state = started.state.clone();
@@ -147,6 +164,7 @@ impl<'a> TestApp<'a> {
         self.mock.set_failures(failures);
     }
 
+    /// Types `text` into a text field the root view owns, as if pasted.
     pub fn fill(
         &mut self,
         field: impl Fn(&colab_playground::ui::Inputs) -> Entity<ely_gpui_component::forms::TextInput>,
@@ -210,6 +228,8 @@ impl<'a> TestApp<'a> {
         click_at(self.cx, at);
     }
 
+    /// Scrolls the page (mouse wheel over the page area) until the element carrying `selector`
+    /// is inside the window.
     pub fn reveal(&mut self, selector: &str) {
         for _ in 0..30 {
             let Some(bounds) = self.bounds(selector) else {
@@ -234,6 +254,8 @@ impl<'a> TestApp<'a> {
         }
     }
 
+    /// Opens the `Select` inside `selector` with a click and clicks its `index`th of `count`
+    /// options.
     pub fn pick_option(&mut self, selector: &str, index: usize, count: usize) {
         assert!(index < count, "option {index} of {count}");
         self.click(selector);
@@ -289,6 +311,7 @@ impl<'a> TestApp<'a> {
         result
     }
 
+    /// Draws a frame now, without running the executor first.
     pub fn draw_now(&mut self) {
         self.cx.update(|window, cx| {
             window.refresh();
@@ -358,6 +381,7 @@ impl<'a> TestApp<'a> {
         self.config_dir().map(|dir| dir.join("settings.json"))
     }
 
+    /// What is on disk now, read the way the app reads it at startup.
     pub fn saved_settings(&self) -> Option<Settings> {
         let text = std::fs::read_to_string(self.settings_file()?).ok()?;
         Some(Settings::from_json(&text).expect("the app writes valid settings"))
@@ -450,6 +474,7 @@ pub fn mount<V: Render + 'static>(
     (view, cx)
 }
 
+/// Runs until parked, refreshes the window and runs until parked again (Ely's pattern).
 pub fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
@@ -489,6 +514,7 @@ pub struct WaitHook(Arc<std::sync::Mutex<Option<WaitStep>>>);
 type WaitStep = Box<dyn FnMut() -> bool + Send>;
 
 impl WaitHook {
+    /// `step` runs at every wait from now until it returns true.
     pub fn set(&self, step: impl FnMut() -> bool + Send + 'static) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(step));
     }

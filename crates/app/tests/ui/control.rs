@@ -484,6 +484,7 @@ fn a_name_a_session_and_a_runtime_started_with_the_cli_share_names_neither(
 
 #[gpui::test]
 fn unknown_is_never_reported_as_empty_or_zero(cx: &mut TestAppContext) {
+    // Just launched: nothing has loaded yet.
     let launch = Launch::new(
         cx,
         Options::scenario(MockScenario::demo()).settings(ALLOWED),
@@ -497,7 +498,7 @@ fn unknown_is_never_reported_as_empty_or_zero(cx: &mut TestAppContext) {
         matches!(sessions["state"].as_str(), Some("not_loaded" | "loading")),
         "{sessions}"
     );
-    assert!(sessions.get("runtimes").is_none());
+    assert!(sessions.get("runtimes").is_none(), "not an empty list");
     let usage = data(answer(cx, Command::Usage));
     assert!(usage.get("total").is_none());
     let status = data(answer(cx, Command::Status));
@@ -593,6 +594,7 @@ fn a_restart_that_failed_shows_the_window_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_copy_that_only_allowed_reading_changes_nothing(cx: &mut TestAppContext) {
+    // As a settings file from before changes could be allowed.
     let mut app = with_read(cx, MockScenario::demo());
     let setting = app.text(keys::SETTINGS_CONTROL_CHANGES_TITLE);
     for command in [
@@ -903,7 +905,6 @@ fn cancelling_a_start_leaves_no_runtime_behind(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_cancel_in_the_window_shows_on_the_operation(cx: &mut TestAppContext) {
     let mut app = with_changes(cx, MockScenario::single());
-    // Wait 1 is in `create`; wait 2 is the hardware probe with a VM allocated.
     // Wait 1 is in `create`, before the VM exists; wait 2 is the hardware probe, with a VM
     // allocated: the window's Cancel lands there.
     app.cancel_switch.arm(2);
@@ -926,13 +927,15 @@ fn stop_reaches_every_runtime_sessions_lists(cx: &mut TestAppContext) {
         cx,
         Options::scenario(MockScenario::demo()).settings(CHANGES_ALLOWED_ROOMY),
     );
+    // One name on two accounts: the active one gets a runtime with the other's name.
     run_ok(
         &mut app,
         start(Some(Accelerator::None), Some("cpu-0b5e"), true),
     );
     assert_eq!(
         err(&mut app, stop("cpu-0b5e", None, true)),
-        Code::AmbiguousRuntime
+        Code::AmbiguousRuntime,
+        "never a guess"
     );
     assert_eq!(
         err(&mut app, stop("nothing-here", None, true)),
@@ -943,6 +946,7 @@ fn stop_reaches_every_runtime_sessions_lists(cx: &mut TestAppContext) {
         Code::NoSuchRuntime
     );
 
+    // On an account that is not the active one, named by its email.
     let (stopping, id) = followed(ask(
         &mut app,
         stop("cpu-0b5e", Some("lin@example.com"), true),
@@ -971,6 +975,7 @@ fn stop_reaches_every_runtime_sessions_lists(cx: &mut TestAppContext) {
     assert_eq!(ended["label"], "cpu-0b5e");
     assert_eq!(ended["reason"], "command_line");
 
+    // Opened in the browser: no name, so named by its endpoint.
     let endpoint = browser_runtime(&mut app);
     let (_, id) = followed(ask(&mut app, stop(&endpoint, None, true)));
     // By its session name, now that it is the only one.
@@ -1015,7 +1020,7 @@ fn a_start_runs_beside_another_but_not_while_the_form_is_open(cx: &mut TestAppCo
         .as_str()
         .expect("a name")
         .to_owned();
-    assert_ne!(name, first_name);
+    assert_ne!(name, first_name, "not the name of the start under way");
     let (second_op, second) = followed(ask(&mut app, start(Some(Accelerator::L4), None, true)));
     assert_eq!(second_op["state"], "running");
     assert_eq!(second_op["runtime"]["name"], name.as_str());
@@ -1024,6 +1029,7 @@ fn a_start_runs_beside_another_but_not_while_the_form_is_open(cx: &mut TestAppCo
         err(&mut app, start(None, None, true)),
         Code::SessionLimitReached
     );
+    // In a headless test a frame can run the starts to their end, so nothing is asked after it.
     app.draw_now();
     for name in [&first_name, &name] {
         assert!(app.shown(&start_selector(name)), "{name} has its own card");
@@ -1303,6 +1309,7 @@ fn an_extension_is_refused_where_the_card_offers_none(cx: &mut TestAppContext) {
         Code::NoSuchRuntime
     );
 
+    // Without settling, so the cancel is still under way.
     let t4 = runtime_ref(&mut app, "t4-91c2");
     app.update_now(|s, cx| s.cancel_auto_stop(t4, cx));
     assert_eq!(
@@ -1541,6 +1548,7 @@ fn an_auto_stop_is_set_only_where_there_is_none(cx: &mut TestAppContext) {
         Code::HasAutoStop
     );
 
+    // Where the watchdog cannot start again, the stop is the app's alone, and the answer says so.
     app.update(|s, cx| s.cancel_auto_stop(a100, cx));
     app.fail(|f| f.watchdog_restart_fails = true);
     let ended = run_ok(&mut app, set_auto_stop("a100-7f3a", true));
@@ -1620,6 +1628,8 @@ fn a_refresh_ends_once_the_runtimes_are_listed_again(cx: &mut TestAppContext) {
     let ended = run_until_ended(&mut app, &id);
     assert_eq!(ended["state"], "succeeded", "{ended}");
     assert!(app.mock.runtime_listings() > listings);
+    // Its cost-guard round stopped every runtime past its runtime limit, and the listing it
+    // waited for shows only the one opened in the browser.
     let sessions = ok(&mut app, Command::Sessions);
     assert_eq!(sessions["refreshing"], false, "{sessions}");
     let ended: Vec<(&Value, &Value)> = sessions["ended"]
@@ -1731,6 +1741,7 @@ fn a_switch_goes_through_the_windows_own_switch(cx: &mut TestAppContext) {
     );
     app.update(|s, cx| s.close_dialog(cx));
 
+    // What the window has open for the active account stays tied to it.
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     assert_eq!(
