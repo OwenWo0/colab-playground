@@ -56,7 +56,9 @@ pub fn run(options: StateOptions, control: Option<control::Service>) {
         })
         .detach();
         cx.observe(&state, |state, cx| {
-            if state.update(cx, |state, _| state.take_show_request()) {
+            if state.read(cx).has_show_request()
+                && state.update(cx, |state, _| state.take_show_request())
+            {
                 show_main_window(cx);
             }
         })

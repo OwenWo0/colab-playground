@@ -345,6 +345,33 @@ pub fn cjk_font_candidates(language: Language) -> Vec<&'static str> {
     order.into_iter().flatten().copied().collect()
 }
 
+/// The platform's CJK candidate families that appear in `installed`, each listed once.
+pub fn installed_cjk_fonts(installed: &[String]) -> Vec<String> {
+    let mut found = Vec::new();
+    for family in cjk_font_candidates(Language::EnUs) {
+        if !found.iter().any(|name| name == family) && installed.iter().any(|name| name == family) {
+            found.push(family.to_owned());
+        }
+    }
+    found
+}
+
+/// Immediate CJK fallback list used before the background `all_font_names()` scan completes.
+/// CoreText (macOS) and DirectWrite (Windows) skip uninstalled families in the fallback list, so
+/// the first frame already gets the language's preferred CJK faces without blocking startup.
+/// Linux leaves this `None` until installed families are known because gpui's Linux loader
+/// propagates missing-family errors with `?`.
+pub fn initial_font_fallbacks(language: Language) -> Option<FontFallbacks> {
+    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+        return None;
+    }
+    let candidates: Vec<String> = cjk_font_candidates(language)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    (!candidates.is_empty()).then(|| FontFallbacks::from_fonts(candidates))
+}
+
 /// The fallback list for the root text style: the candidates for `language` that appear in
 /// `installed` (the text system's `all_font_names()`), or `None` when none do, which leaves the
 /// platform's own fallback in charge.

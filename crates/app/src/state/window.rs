@@ -116,6 +116,11 @@ impl AppState {
         self.window.hidden.take()
     }
 
+    /// Whether something asked for the window while it is closed.
+    pub fn has_show_request(&self) -> bool {
+        self.window.show_requested
+    }
+
     /// Whether something asked for the window while it is closed; asking once is enough.
     pub fn take_show_request(&mut self) -> bool {
         std::mem::take(&mut self.window.show_requested)

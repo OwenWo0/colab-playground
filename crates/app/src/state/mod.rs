@@ -143,9 +143,10 @@ pub struct AppState {
     os_locale: Option<String>,
     language: Language,
     system_mode: Mode,
-    /// Installed CJK families, looked up once at startup.
-    cjk_fonts: Vec<String>,
+    /// Installed CJK families, looked up once off the main thread at startup.
+    cjk_fonts: Option<Vec<String>>,
     font_fallbacks: Option<FontFallbacks>,
+    _font_lookup: Option<Task<()>>,
     toaster: Entity<Toaster>,
     save: Option<Task<()>>,
     open_folder: Option<Task<()>>,
@@ -277,13 +278,6 @@ impl AppState {
         let language = i18n::resolve(loaded.settings.language, options.os_locale.as_deref());
         i18n::install(language, cx);
         let system_mode = Mode::from(cx.window_appearance());
-        let installed = cx.text_system().all_font_names();
-        let cjk_fonts: Vec<String> = Language::ALL
-            .into_iter()
-            .flat_map(platform::cjk_font_candidates)
-            .filter(|family| installed.iter().any(|name| name == family))
-            .map(str::to_owned)
-            .collect();
         let backend = backend::build(
             &options.source,
             &loaded.settings.host_setup(),
@@ -301,8 +295,9 @@ impl AppState {
                 os_locale: options.os_locale,
                 language,
                 system_mode,
-                font_fallbacks: None,
-                cjk_fonts,
+                font_fallbacks: platform::initial_font_fallbacks(language),
+                cjk_fonts: None,
+                _font_lookup: None,
                 toaster: cx.new(|_| Toaster::default()),
                 save: None,
                 open_folder: None,
@@ -341,7 +336,7 @@ impl AppState {
                 operations: control::Operations::default(),
                 window: window::WindowState::default(),
             };
-            state.font_fallbacks = platform::font_fallbacks(language, &state.cjk_fonts);
+            state.load_cjk_fonts(cx);
             state.apply_mode(true, cx);
             if let LoadOutcome::Corrupt { backup, .. } = &loaded.outcome {
                 state.report_reset(backup.as_deref(), cx);
@@ -440,6 +435,11 @@ impl AppState {
                 replaces: Some(replaces),
             }),
         }
+    }
+
+    /// Whether any text-field updates are waiting for the root view.
+    pub fn has_pending_inputs(&self) -> bool {
+        !self.pending_inputs.is_empty()
     }
 
     /// Text-field contents the root view still has to apply.
@@ -571,10 +571,34 @@ impl AppState {
         cx.notify();
     }
 
+    fn load_cjk_fonts(&mut self, cx: &mut Context<Self>) {
+        let text_system = cx.text_system().clone();
+        self._font_lookup = Some(cx.spawn(async move |this, cx| {
+            let cjk_fonts = cx
+                .background_spawn(async move {
+                    let installed = text_system.all_font_names();
+                    platform::installed_cjk_fonts(&installed)
+                })
+                .await;
+            this.update(cx, |state, cx| {
+                let fallbacks = platform::font_fallbacks(state.language, &cjk_fonts);
+                state.cjk_fonts = Some(cjk_fonts);
+                if state.font_fallbacks != fallbacks {
+                    state.font_fallbacks = fallbacks;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn apply_language(&mut self, cx: &mut Context<Self>) {
         let language = i18n::resolve(self.settings.language, self.os_locale.as_deref());
         self.language = language;
-        self.font_fallbacks = platform::font_fallbacks(language, &self.cjk_fonts);
+        self.font_fallbacks = match &self.cjk_fonts {
+            Some(cjk_fonts) => platform::font_fallbacks(language, cjk_fonts),
+            None => platform::initial_font_fallbacks(language),
+        };
         if i18n::current(cx) != language {
             i18n::set_language(language, cx);
         }
