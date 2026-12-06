@@ -23,12 +23,12 @@ use colab_playground::{
     i18n::{self, Language},
     route::Route,
     settings::{Settings, SettingsStore},
-    state::{AppState, Overlay, StateOptions, runtime_label},
+    state::{AppState, Overlay, StateOptions},
     ui::root::RootView,
 };
 use colab_playground_core::{
-    CancelToken, ManualClock,
-    backend::{Backend, Runtime},
+    ManualClock,
+    backend::Backend,
     mock::{MockBackend, MockConfig, MockFailures, MockScenario},
 };
 use ely_gpui_component::theme::{ActiveTheme, Mode};
@@ -158,6 +158,11 @@ impl<'a> TestApp<'a> {
     }
 
     /// Replaces the mock's failure switches (all but `cli_missing` act at once).
+    pub fn set_failures(&mut self, failures: MockFailures) {
+        self.mock.set_failures(failures);
+    }
+
+    /// Replaces the mock's failure switches via a closure (all but `cli_missing` act at once).
     pub fn fail(&mut self, f: impl FnOnce(&mut MockFailures)) {
         let mut failures = MockFailures::default();
         f(&mut failures);
@@ -325,23 +330,6 @@ impl<'a> TestApp<'a> {
 
     pub fn overlay(&mut self) -> Option<Overlay> {
         self.read(|state, _| state.overlay().cloned())
-    }
-
-    pub fn runtime_names(&mut self) -> Vec<String> {
-        self.read(|state, _| {
-            state
-                .runtimes()
-                .ready()
-                .map(|view| view.runtimes.iter().map(runtime_label).collect())
-                .unwrap_or_default()
-        })
-    }
-
-    pub fn mock_runtimes(&self) -> Vec<Runtime> {
-        self.mock
-            .runtimes(&CancelToken::new())
-            .expect("listing")
-            .runtimes
     }
 
     pub fn language(&mut self) -> Language {

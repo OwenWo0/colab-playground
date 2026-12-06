@@ -5,198 +5,80 @@
 use std::time::{Duration, SystemTime};
 
 use colab_playground::{
-    format,
-    i18n::{self, Language, keys},
+    i18n::{self, Language},
     route::Route,
-    state::{AppState, EndReason, Op, Overlay, ProvisionPhase, ProvisionProgress},
+    state::{AppState, EndReason, Overlay, ProvisionPhase, ProvisionProgress},
     ui::{
         overlays::{
-            CANCEL_AUTO_STOP_CONFIRM, FORWARD_BODY, FORWARD_SUBMIT, NEW_SESSION_FORM,
-            NEW_SESSION_LIMIT, NEW_SESSION_START, QUIT_STOP_ALL, RESERVED_NOTE, STOP_CONFIRM,
+            FORWARD_BODY, FORWARD_SUBMIT, NEW_SESSION_FORM, NEW_SESSION_LIMIT, NEW_SESSION_START,
+            RESERVED_NOTE, STOP_CONFIRM,
         },
         pages::sessions::{
-            ENDED_SELECTOR, NEW_SESSION_SELECTOR, PROVISIONING_SELECTOR, cancel_auto_stop_selector,
-            extend_selector, forward_selector, set_auto_stop_selector, start_cancel_selector,
+            NEW_SESSION_SELECTOR, PROVISIONING_SELECTOR, forward_selector, start_cancel_selector,
             start_dismiss_selector, start_selector, start_show_selector, stop_selector,
         },
-        progress,
-        provision_form::{field_selector, rate_selector},
+        progress, provision_form,
     },
 };
 use colab_playground_core::{
-    CancelToken, Error, ErrorKind,
-    backend::{Backend, Runtime},
-    guard::{Concern, Limit},
-    mock::{MockAccount, MockRuntime, MockScenario, mock_rate},
-    provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec},
+    CancelToken, ErrorKind,
+    backend::Backend,
+    guard::{Concern, Decision, Limit},
+    mock::{MockAccount, MockFailures, MockRuntime, MockScenario},
+    provision::ProvisionEvent,
     sessions::Accelerator,
-    tunnel::TunnelState,
-    usage::published_rate,
 };
 use gpui::{
-    Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, point, px,
-    size,
+    Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px, size,
 };
 
 use crate::support::{Options, TestApp, click_at, mount};
 
-fn phase(app: &mut TestApp<'_>) -> Option<ProvisionPhase> {
-    app.read(|s, _| s.new_session().map(|ns| ns.phase.clone()))
-}
-
-fn events(app: &mut TestApp<'_>) -> Vec<ProvisionEvent> {
-    app.read(|s, _| {
-        s.new_session()
-            .map(|ns| ns.progress.events.clone())
+fn runtime_names(app: &mut TestApp<'_>) -> Vec<String> {
+    app.read(|state, _| {
+        state
+            .runtimes()
+            .ready()
+            .map(|view| {
+                view.runtimes
+                    .iter()
+                    .map(colab_playground::state::runtime_label)
+                    .collect()
+            })
             .unwrap_or_default()
     })
 }
 
-fn ready_outcome(app: &mut TestApp<'_>) -> ProvisionOutcome {
-    match phase(app) {
-        Some(ProvisionPhase::Ready(outcome)) => outcome,
-        other => panic!("expected ready runtime, got {other:?}"),
-    }
+fn phase(app: &mut TestApp<'_>) -> Option<ProvisionPhase> {
+    app.read(|state, _| state.new_session().map(|s| s.phase.clone()))
 }
 
-fn failed_error(app: &mut TestApp<'_>) -> Error {
-    match phase(app) {
-        Some(ProvisionPhase::Failed(error)) => error,
-        other => panic!("expected failure, got {other:?}"),
-    }
-}
-
-fn runtime_by_name(app: &mut TestApp<'_>, name: &str) -> Option<Runtime> {
-    app.read(|s, _| {
-        s.runtimes()
-            .ready()?
-            .runtimes
-            .iter()
-            .find(|r| r.id.name.as_deref() == Some(name))
-            .cloned()
+fn events(app: &mut TestApp<'_>) -> Vec<ProvisionEvent> {
+    app.read(|state, _| {
+        state
+            .new_session()
+            .map(|s| s.progress.events.clone())
+            .unwrap_or_default()
     })
 }
 
-fn ended_reason(app: &mut TestApp<'_>, label: &str) -> Option<EndReason> {
-    app.read(|s, _| {
-        s.ended()
-            .iter()
-            .find(|e| e.label == label)
-            .map(|e| e.reason.clone())
-    })
-}
-
-fn edit_spec(app: &mut TestApp<'_>, edit: impl FnOnce(&mut ProvisionSpec)) {
-    app.update(|s, cx| s.edit_new_session(edit, cx));
-}
-
-fn provision(app: &mut TestApp<'_>, edit: impl FnOnce(&mut ProvisionSpec)) {
+fn provision(
+    app: &mut TestApp<'_>,
+    edit: impl FnOnce(&mut colab_playground_core::provision::ProvisionSpec),
+) {
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     assert!(matches!(app.overlay(), Some(Overlay::NewSession)));
-    let spec = app
-        .read(|s, _| s.new_session().map(|ns| ns.spec.clone()))
-        .expect("form open");
-    assert!(!spec.name.is_empty());
+    let spec = app.read(|state, _| state.new_session().map(|s| s.spec.clone()));
+    let spec = spec.expect("the form is open");
+    assert!(!spec.name.is_empty(), "a generated name is filled in");
     assert_eq!(
         spec.max_attempts,
-        app.read(|s, _| s.defaults().max_attempts)
+        app.read(|state, _| state.defaults().max_attempts),
+        "pre-filled from Defaults"
     );
-    edit_spec(app, edit);
+    app.update(|state, cx| state.edit_new_session(edit, cx));
     app.click(NEW_SESSION_START);
-}
-
-fn open_new_session(app: &mut TestApp<'_>) {
-    app.go(Route::Sessions);
-    app.click(NEW_SESSION_SELECTOR);
-    assert!(app.shown(NEW_SESSION_FORM));
-}
-
-fn h100_refused() -> Options {
-    Options::scenario(MockScenario::single()).fail(|f| f.not_entitled = vec![Accelerator::H100])
-}
-
-fn no_answer_for_a100() -> Options {
-    Options::scenario(MockScenario::single()).fail(|f| f.allocation_hangs = vec![Accelerator::A100])
-}
-
-fn no_free_g4(requests: u32) -> Options {
-    Options::scenario(MockScenario::single()).fail(|f| {
-        f.unavailable = vec![Accelerator::G4];
-        f.unavailable_requests = requests;
-    })
-}
-
-fn starting(state: &AppState) -> Vec<(String, ProvisionPhase)> {
-    state
-        .starts()
-        .iter()
-        .map(|s| (s.session.spec.name.clone(), s.session.phase.clone()))
-        .collect()
-}
-
-fn watchdog_armed(app: &mut TestApp<'_>, name: &str) -> Option<bool> {
-    runtime_by_name(app, name)?
-        .tracked?
-        .watchdog
-        .map(|w| w.armed)
-}
-
-/// Time until `name`'s auto-stop, on the mock's clock.
-fn time_left(app: &mut TestApp<'_>, name: &str) -> Option<Duration> {
-    let now = Backend::now(&app.mock);
-    runtime_by_name(app, name)?
-        .auto_stop_at?
-        .duration_since(now)
-        .ok()
-}
-
-fn assert_close(actual: Duration, expected: Duration, what: &str) {
-    assert!(
-        actual.abs_diff(expected) <= Duration::from_secs(60),
-        "{what}: {actual:?}, expected about {expected:?}"
-    );
-}
-
-fn cancel_auto_stop_ui(app: &mut TestApp<'_>, name: &str) {
-    app.click(&cancel_auto_stop_selector(name));
-    app.click(CANCEL_AUTO_STOP_CONFIRM);
-}
-
-fn form_scroll(app: &mut TestApp<'_>) -> gpui::ScrollHandle {
-    app.read(|s, _| s.new_session().map(|ns| ns.scroll.clone()))
-        .expect("form open")
-}
-
-fn wheel(app: &mut TestApp<'_>, over: gpui::Bounds<gpui::Pixels>, dy: f32) {
-    app.cx.simulate_event(gpui::ScrollEvent {
-        position: over.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(dy))),
-        modifiers: gpui::Modifiers::none(),
-        touch_phase: gpui::TouchPhase::Moved,
-        source: gpui::ScrollSource::Pointer,
-    });
-    app.settle();
-}
-
-fn name_field(app: &mut TestApp<'_>) -> String {
-    app.read_root(|r, cx| r.inputs().session_name.read(cx).text().to_owned())
-}
-
-fn pick_hardware(app: &mut TestApp<'_>, accelerator: Accelerator) {
-    let index = Accelerator::ALL
-        .iter()
-        .position(|a| *a == accelerator)
-        .expect("known accelerator");
-    app.pick_option(
-        &field_selector("accelerator"),
-        index,
-        Accelerator::ALL.len(),
-    );
-    assert_eq!(
-        app.read(|s, _| s.new_session().map(|ns| ns.spec.accelerator)),
-        Some(accelerator)
-    );
 }
 
 #[gpui::test]
@@ -207,71 +89,123 @@ fn a_40_gb_a100_is_given_back_and_the_retry_gets_80_gb(cx: &mut TestAppContext) 
         spec.min_vram_mib = Some(70 * 1024);
         spec.max_attempts = 3;
     });
-    let outcome = ready_outcome(&mut app);
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
     assert_eq!(outcome.hardware.vram_mib, Some(81_920));
     assert_eq!(outcome.attempts, 2);
-    let ev = events(&mut app);
+    let events = events(&mut app);
     assert!(
-        ev.iter().any(|e| matches!(
+        events.iter().any(|e| matches!(
             e,
             ProvisionEvent::Rejected {
                 vram_mib: Some(40_960),
                 ..
             }
         )),
-        "{ev:?}"
+        "{events:?}"
     );
     assert!(
-        ev.iter()
+        events
+            .iter()
             .any(|e| matches!(e, ProvisionEvent::Retrying { .. }))
     );
-    assert!(app.shown(progress::PROGRESS_SELECTOR));
-    assert_eq!(app.runtime_names(), [outcome.name]);
+    assert!(app.shown(colab_playground::ui::progress::PROGRESS_SELECTOR));
+    assert_eq!(runtime_names(&mut app), std::slice::from_ref(&outcome.name));
 }
 
 #[gpui::test]
 fn an_accelerator_the_account_cannot_use_says_so(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, h100_refused());
+    let options = Options {
+        failures: MockFailures {
+            not_entitled: vec![Accelerator::H100],
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    };
+    let mut app = TestApp::with(cx, options);
     provision(&mut app, |spec| {
         spec.accelerator = Accelerator::H100;
         spec.min_vram_mib = None;
     });
-    assert_eq!(failed_error(&mut app).kind, ErrorKind::NotEntitled);
-    assert!(app.shown("error-provision"));
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected a failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::NotEntitled);
+    assert!(app.shown("error-provision"), "the failure is explained");
     assert!(
         !events(&mut app)
             .iter()
-            .any(|e| matches!(e, ProvisionEvent::Retrying { .. }))
+            .any(|e| matches!(e, ProvisionEvent::Retrying { .. })),
+        "not retried: retrying cannot help"
     );
     app.click("new-session-change");
-    assert_eq!(phase(&mut app), Some(ProvisionPhase::Editing));
+    assert_eq!(
+        phase(&mut app),
+        Some(ProvisionPhase::Editing),
+        "back to the form"
+    );
 }
 
 #[gpui::test]
 fn changing_options_after_a_failure_shows_the_form_from_its_top(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, h100_refused());
+    use gpui::point;
+    let options = Options {
+        failures: MockFailures {
+            not_entitled: vec![Accelerator::H100],
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    };
+    let mut app = TestApp::with(cx, options);
     app.resize(size(px(880.0), px(560.0)));
     open_new_session(&mut app);
-    edit_spec(&mut app, |spec| {
-        spec.accelerator = Accelerator::H100;
-        spec.min_vram_mib = None;
+    app.update(|state, cx| {
+        state.edit_new_session(
+            |spec| {
+                spec.accelerator = Accelerator::H100;
+                spec.min_vram_mib = None;
+            },
+            cx,
+        )
     });
     let scroll = form_scroll(&mut app);
     scroll.set_offset(point(px(0.0), -scroll.max_offset().y));
     app.settle();
-    assert!(scroll.offset().y < px(0.0));
-    let form = app.bounds(NEW_SESSION_FORM).expect("form");
-    let name = app.bounds("new-session-name").expect("name");
-    assert!(name.top() < form.top(), "{name:?} vs {form:?}");
-
+    assert!(scroll.offset().y < px(0.0), "scrolled to the end");
+    let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
+    let name = app
+        .bounds("new-session-name")
+        .expect("the name field is drawn");
+    assert!(
+        name.top() < form.top(),
+        "the name {name:?} has scrolled above the form {form:?}"
+    );
     app.click(NEW_SESSION_START);
-    let _ = failed_error(&mut app);
+    let failed = phase(&mut app);
+    assert!(
+        matches!(failed, Some(ProvisionPhase::Failed(_))),
+        "expected a failure, got {failed:?}"
+    );
     app.click("new-session-change");
-    assert_eq!(phase(&mut app), Some(ProvisionPhase::Editing));
-    assert_eq!(form_scroll(&mut app).offset().y, px(0.0));
-    let form = app.bounds(NEW_SESSION_FORM).expect("form");
-    let name = app.bounds("new-session-name").expect("name");
-    assert!(name.top() >= form.top() - px(0.5) && name.bottom() <= form.bottom() + px(0.5));
+    assert_eq!(
+        phase(&mut app),
+        Some(ProvisionPhase::Editing),
+        "back to the form"
+    );
+    assert_eq!(
+        form_scroll(&mut app).offset().y,
+        px(0.0),
+        "the form shows from its top again"
+    );
+    let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
+    let name = app
+        .bounds("new-session-name")
+        .expect("the name field is drawn");
+    assert!(
+        name.top() >= form.top() - px(0.5) && name.bottom() <= form.bottom() + px(0.5),
+        "the name {name:?} is inside the form {form:?}"
+    );
 }
 
 #[gpui::test]
@@ -281,22 +215,30 @@ fn the_session_limit_is_explained_before_starting(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
-    let limit = app
-        .read(|s, _| s.session_limit_reached())
-        .expect("limit reached");
+    let limit = app.read(|state, _| state.session_limit_reached());
+    let limit = limit.expect("checked when the dialog opens");
     assert_eq!(limit.limit, 2);
     assert_eq!(limit.counted, ["a100-7f3a", "t4-91c2"]);
-    assert!(app.shown(NEW_SESSION_LIMIT));
-    assert!(!app.shown(NEW_SESSION_START));
+    assert!(
+        app.shown(NEW_SESSION_LIMIT),
+        "explained before anything is tried"
+    );
+    assert!(
+        !app.shown(NEW_SESSION_START),
+        "no Start that would only fail"
+    );
 
     app.click("new-session-open-settings");
     assert_eq!(app.route(), Route::Settings);
     assert!(app.shown(colab_playground::ui::pages::defaults::LIMIT_FOCUS_SELECTOR));
-    app.update(|s, cx| s.update_defaults(|d| d.max_concurrent_sessions = 3, cx));
+    app.update(|state, cx| state.update_defaults(|d| d.max_concurrent_sessions = 3, cx));
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
-    assert!(app.read(|s, _| s.session_limit_reached().is_none()));
-    assert!(app.shown(NEW_SESSION_START));
+    assert!(app.read(|state, _| state.session_limit_reached().is_none()));
+    assert!(
+        app.shown(NEW_SESSION_START),
+        "with a higher limit the form is back"
+    );
 }
 
 #[gpui::test]
@@ -304,14 +246,17 @@ fn the_limit_error_from_core_offers_settings_and_sessions(cx: &mut TestAppContex
     // Core still enforces the cap (e.g. when the list was stale): the same explanation shows.
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    app.update(|s, cx| {
-        s.open_new_session(cx);
-        s.start_provision("extra-1".into(), cx);
+    app.update(|state, cx| {
+        state.open_new_session(cx);
+        state.start_provision("extra-1".into(), cx);
     });
-    assert_eq!(failed_error(&mut app).kind, ErrorKind::SessionLimitReached);
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected a failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::SessionLimitReached);
     assert!(app.shown(NEW_SESSION_LIMIT));
     app.click("new-session-open-sessions");
-    assert!(app.overlay().is_none());
+    assert!(app.read(|state, _| state.overlay().is_none()));
     assert_eq!(app.route(), Route::Sessions);
 }
 
@@ -320,111 +265,166 @@ fn cancelling_while_a_runtime_exists_leaves_nothing_billing(cx: &mut TestAppCont
     let mut app = TestApp::scenario(cx, MockScenario::single());
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
-    edit_spec(&mut app, |spec| spec.accelerator = Accelerator::A100);
-    // Wait 1 is in `create`; wait 2 is the hardware probe with a VM allocated.
+    app.update(|state, cx| state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx));
+    // Wait 1 is in `create`, before the VM exists; wait 2 is the hardware probe, with a VM
+    // allocated: cancel there.
     app.cancel_switch.arm(2);
     app.click(NEW_SESSION_START);
     assert_eq!(phase(&mut app), Some(ProvisionPhase::Cancelled));
-    let ev = events(&mut app);
+    let events = events(&mut app);
     assert!(
-        ev.iter()
+        events
+            .iter()
             .any(|e| matches!(e, ProvisionEvent::Allocating { .. })),
-        "{ev:?}"
+        "{events:?}"
     );
     assert!(
-        ev.iter()
+        events
+            .iter()
             .any(|e| matches!(e, ProvisionEvent::Releasing { .. })),
-        "{ev:?}"
+        "the allocated VM was released: {events:?}"
     );
     assert!(app.shown("provision-cancelled"));
-    assert!(app.mock_runtimes().is_empty());
-    assert!(app.runtime_names().is_empty());
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "nothing billed is left: {left:?}");
+    assert!(runtime_names(&mut app).is_empty());
+}
+
+/// Changes the state without drawing: in a headless test a frame can run the backend calls in
+/// flight to their end.
+fn without_drawing<R>(
+    app: &mut TestApp<'_>,
+    update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
+) -> R {
+    let state = app.state.clone();
+    app.cx.update(|_, cx| state.update(cx, update))
+}
+
+fn starting(state: &AppState) -> Vec<(String, ProvisionPhase)> {
+    state
+        .starts()
+        .iter()
+        .map(|start| (start.session.spec.name.clone(), start.session.phase.clone()))
+        .collect()
 }
 
 #[gpui::test]
 fn a_second_runtime_starts_while_the_first_is_still_starting(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     app.go(Route::Sessions);
-    app.update_now(|s, cx| {
-        s.open_new_session(cx);
-        s.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx);
-        s.start_provision("first".into(), cx);
-        s.close_overlay(cx);
-        s.open_new_session(cx);
+    without_drawing(&mut app, |state, cx| {
+        state.open_new_session(cx);
+        state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx);
+        state.start_provision("first".into(), cx);
+        state.close_overlay(cx);
+        state.open_new_session(cx);
         assert_eq!(
-            s.new_session().map(|ns| ns.phase.clone()),
-            Some(ProvisionPhase::Editing)
+            state.new_session().map(|session| session.phase.clone()),
+            Some(ProvisionPhase::Editing),
+            "New session opens a fresh form, not the progress of the start under way"
         );
-        assert!(s.session_limit_reached().is_none());
-        s.edit_new_session(|spec| spec.accelerator = Accelerator::T4, cx);
+        assert!(state.session_limit_reached().is_none(), "Start is offered");
+        state.edit_new_session(|spec| spec.accelerator = Accelerator::T4, cx);
         // Not under the name of the start under way: the CLI would keep one record of the two.
-        s.start_provision("first".into(), cx);
-        let refused = s.new_session().map(|ns| ns.phase.clone());
+        state.start_provision("first".into(), cx);
+        let refused = state.new_session().map(|session| session.phase.clone());
         assert!(
-            matches!(&refused, Some(ProvisionPhase::Failed(e)) if e.kind == ErrorKind::InvalidInput),
+            matches!(&refused, Some(ProvisionPhase::Failed(error)) if error.kind == ErrorKind::InvalidInput),
             "{refused:?}"
         );
-        assert_eq!(s.starts().len(), 1);
-        s.edit_again(cx);
-        s.start_provision("second".into(), cx);
-        s.close_overlay(cx);
+        assert_eq!(state.starts().len(), 1, "no second start under that name");
+        state.edit_again(cx);
+        state.start_provision("second".into(), cx);
+        state.close_overlay(cx);
         assert_eq!(
-            starting(s),
+            starting(state),
             [
                 ("first".to_owned(), ProvisionPhase::Running),
                 ("second".to_owned(), ProvisionPhase::Running)
             ]
         );
         // Each has its own Cancel: cancelling one leaves the other going.
-        let first = s.starts()[0].id;
-        s.cancel_start(first, cx);
-        assert!(s.is_cancelling_start(first));
-        assert!(!s.is_cancelling_start(s.starts()[1].id));
+        let first = state.starts()[0].id;
+        state.cancel_start(first, cx);
+        assert!(state.is_cancelling_start(first));
+        assert!(!state.is_cancelling_start(state.starts()[1].id));
     });
     app.draw_now();
     for name in ["first", "second"] {
-        assert!(app.shown(&start_selector(name)));
+        assert!(app.shown(&start_selector(name)), "{name} has its own card");
         assert!(app.shown(&start_cancel_selector(name)));
     }
 
     app.settle();
-    assert_eq!(app.runtime_names(), ["second"]);
-    assert_eq!(app.mock_runtimes().len(), 1);
-    assert!(app.read(|s, _| s.starts().is_empty()));
+    assert_eq!(runtime_names(&mut app), ["second"]);
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert_eq!(
+        left.runtimes.len(),
+        1,
+        "nothing billed is left of the first: {left:?}"
+    );
+    assert!(
+        app.read(|state, _| state.starts().is_empty()),
+        "a cancelled start and one that got its runtime leave no card"
+    );
     assert!(!app.shown(PROVISIONING_SELECTOR));
 }
 
 #[gpui::test]
 fn a_start_that_fails_while_hidden_says_why_until_it_is_seen(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, h100_refused());
+    let options = Options {
+        failures: MockFailures {
+            not_entitled: vec![Accelerator::H100],
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    };
+    let mut app = TestApp::with(cx, options);
     app.go(Route::Sessions);
     let start_hidden = |app: &mut TestApp<'_>, name: &str| {
         let name = name.to_owned();
-        app.update(|s, cx| {
-            s.open_new_session(cx);
-            s.edit_new_session(
+        app.update(|state, cx| {
+            state.open_new_session(cx);
+            state.edit_new_session(
                 |spec| {
                     spec.accelerator = Accelerator::H100;
                     spec.min_vram_mib = None;
                 },
                 cx,
             );
-            s.start_provision(name, cx);
-            s.close_overlay(cx);
+            state.start_provision(name, cx);
+            state.close_overlay(cx);
         });
+        app.settle();
     };
     start_hidden(&mut app, "big");
-    assert!(app.shown(&start_selector("big")));
+    assert!(app.shown(&start_selector("big")), "the card stays");
     app.click(&start_show_selector("big"));
-    assert_eq!(failed_error(&mut app).kind, ErrorKind::NotEntitled);
-    assert!(app.shown("error-provision"));
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected the failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::NotEntitled);
+    assert!(app.shown("error-provision"), "the dialog explains it");
     app.click("overlay-cancel");
-    assert!(app.read(|s, _| s.starts().is_empty()));
+    assert!(
+        app.read(|state, _| state.starts().is_empty()),
+        "seen, so gone"
+    );
 
     start_hidden(&mut app, "bigger");
     app.click(&start_dismiss_selector("bigger"));
-    assert!(app.read(|s, _| s.starts().is_empty()));
+    assert!(app.read(|state, _| state.starts().is_empty()));
     assert!(!app.shown(PROVISIONING_SELECTOR));
+}
+
+fn no_answer_for_a100() -> Options {
+    Options {
+        failures: MockFailures {
+            allocation_hangs: vec![Accelerator::A100],
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    }
 }
 
 #[gpui::test]
@@ -432,32 +432,36 @@ fn cancelling_a_request_colab_never_answers_ends_it_and_leaves_nothing(cx: &mut 
     let mut app = TestApp::with(cx, no_answer_for_a100());
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
-    edit_spec(&mut app, |spec| spec.accelerator = Accelerator::A100);
-    // Wait 1 is `colab new` hanging; the mock still allocates an unnamed VM to test orphan cleanup.
+    app.update(|state, cx| state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx));
+    // Wait 1 is `colab new` waiting for an answer that never comes: cancel there. The mock's
+    // request still gets a VM, with no name, as a real one may after it is killed.
     app.cancel_switch.arm(1);
     app.click(NEW_SESSION_START);
     assert_eq!(phase(&mut app), Some(ProvisionPhase::Cancelled));
-    assert!(!app.read(|s, _| s.is_provisioning()));
-    let ev = events(&mut app);
+    assert!(!app.read(|state, _| state.is_provisioning()));
+    let events = events(&mut app);
     assert!(
-        ev.iter()
+        events
+            .iter()
             .any(|e| matches!(e, ProvisionEvent::Reconciling { attempt: 1 })),
-        "{ev:?}"
+        "{events:?}"
     );
     assert!(
-        ev.iter()
+        events
+            .iter()
             .any(|e| matches!(e, ProvisionEvent::OrphanDetected { released: true, .. })),
-        "{ev:?}"
+        "the VM the request got anyway was stopped: {events:?}"
     );
     assert!(
-        !ev.iter().any(|e| matches!(
+        !events.iter().any(|e| matches!(
             e,
             ProvisionEvent::AllocationFailed { .. } | ProvisionEvent::Retrying { .. }
         )),
-        "{ev:?}"
+        "a cancel is not a failed attempt: {events:?}"
     );
     assert!(app.shown("provision-cancelled"));
-    assert!(app.mock_runtimes().is_empty());
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "nothing billed is left: {left:?}");
 }
 
 #[gpui::test]
@@ -467,17 +471,33 @@ fn a_request_colab_never_answers_is_one_of_the_attempts(cx: &mut TestAppContext)
         spec.accelerator = Accelerator::A100;
         spec.max_attempts = 3;
     });
-    assert_eq!(failed_error(&mut app).kind, ErrorKind::AllocationTimeout);
-    assert!(app.shown("error-provision"));
-    let ev = events(&mut app);
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected a failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::AllocationTimeout);
+    assert!(app.shown("error-provision"), "the failure is explained");
+    let events = events(&mut app);
     assert_eq!(
-        ev.iter()
+        events
+            .iter()
             .filter(|e| matches!(e, ProvisionEvent::Allocating { .. }))
             .count(),
         3,
-        "{ev:?}"
+        "`colab new` sends its request once: {events:?}"
     );
-    assert!(app.mock_runtimes().is_empty());
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "{left:?}");
+}
+
+fn no_free_g4(requests: u32) -> Options {
+    Options {
+        failures: MockFailures {
+            unavailable: vec![Accelerator::G4],
+            unavailable_requests: requests,
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    }
 }
 
 #[gpui::test]
@@ -487,20 +507,29 @@ fn a_start_waits_while_colab_has_no_free_machine(cx: &mut TestAppContext) {
         spec.accelerator = Accelerator::G4;
         spec.max_attempts = 1;
     });
-    let _ = ready_outcome(&mut app);
-    let ev = events(&mut app);
-    let refused: Vec<u32> = ev
+    assert!(
+        matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))),
+        "{:?}",
+        phase(&mut app)
+    );
+    let events = events(&mut app);
+    let refused: Vec<u32> = events
         .iter()
         .filter_map(|e| match e {
             ProvisionEvent::WaitingForCapacity { refused, .. } => Some(*refused),
             _ => None,
         })
         .collect();
-    assert_eq!(refused, [2], "{ev:?}");
+    assert_eq!(
+        refused,
+        [2],
+        "the wait is kept as its latest answer: {events:?}"
+    );
     assert!(
-        !ev.iter()
+        !events
+            .iter()
             .any(|e| matches!(e, ProvisionEvent::AllocationFailed { .. })),
-        "{ev:?}"
+        "waiting is not a failed attempt: {events:?}"
     );
 }
 
@@ -511,15 +540,17 @@ fn a_start_without_a_wait_says_colab_has_no_free_machine(cx: &mut TestAppContext
         spec.accelerator = Accelerator::G4;
         spec.max_wait = Duration::ZERO;
     });
-    assert_eq!(
-        failed_error(&mut app).kind,
-        ErrorKind::AcceleratorUnavailable
-    );
-    assert!(app.shown("error-provision"));
-    assert!(app.mock_runtimes().is_empty());
+    let Some(ProvisionPhase::Failed(error)) = phase(&mut app) else {
+        panic!("expected a failure, got {:?}", phase(&mut app));
+    };
+    assert_eq!(error.kind, ErrorKind::AcceleratorUnavailable);
+    assert!(app.shown("error-provision"), "the failure is explained");
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "{left:?}");
 }
 
-/// Drawn on its own because headless backend calls run to completion before a frame renders.
+/// A headless backend call runs to completion in one go, so a request still waiting cannot be
+/// caught in the app itself: the note is drawn on its own.
 struct NoAnswerNote {
     progress: ProvisionProgress,
     now: SystemTime,
@@ -561,7 +592,7 @@ fn a_request_colab_leaves_unanswered_says_so_once_it_is_overdue(cx: &mut TestApp
         assert_eq!(
             cx.debug_bounds(progress::NO_ANSWER_SELECTOR).is_some(),
             shown,
-            "{after}s"
+            "{after} s after asking"
         );
     }
 }
@@ -570,79 +601,117 @@ fn a_request_colab_leaves_unanswered_says_so_once_it_is_overdue(cx: &mut TestApp
 fn any_runtime_on_any_account_can_be_stopped(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    let names = app.runtime_names();
+    let names = runtime_names(&mut app);
     // A managed session, a runtime opened in the browser (no name: shown by its hardware),
     // and a session on the other account.
     for label in ["a100-7f3a", "L4", "cpu-0b5e"] {
         assert!(names.contains(&label.to_owned()), "{label} in {names:?}");
         app.click(&stop_selector(label));
         let Some(Overlay::Stop(prompt)) = app.overlay() else {
-            panic!("expected stop confirmation for {label}");
+            panic!("expected the stop confirmation for {label}");
         };
         assert_eq!(prompt.label, label);
         assert!(app.shown(STOP_CONFIRM));
         app.click(STOP_CONFIRM);
-        assert!(app.overlay().is_none(), "{label}");
-        assert!(!app.runtime_names().contains(&label.to_owned()), "{label}");
-        let ended = app.read(|s, _| s.ended().first().cloned()).expect("ended");
+        assert!(app.read(|state, _| state.overlay().is_none()), "{label}");
+        assert!(
+            !runtime_names(&mut app).contains(&label.to_owned()),
+            "{label} is gone"
+        );
+        let ended = app.read(|state, _| state.ended().first().cloned());
+        let ended = ended.expect("listed as ended");
         assert_eq!(
             (ended.label.as_str(), &ended.reason),
             (label, &EndReason::User)
         );
     }
-    assert_eq!(app.mock_runtimes().len(), 1);
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert_eq!(
+        left.runtimes.len(),
+        1,
+        "only the T4 session is left: {left:?}"
+    );
 }
 
 #[gpui::test]
 fn a_busy_forward_says_so_then_comes_up_and_closes(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::default().fail(|f| f.ssh_busy_attempts = 1));
+    let options = Options::default().fail(|f| f.ssh_busy_attempts = 1);
+    let mut app = TestApp::with(cx, options);
     app.go(Route::Sessions);
     app.click(&forward_selector("a100-7f3a"));
     assert!(matches!(app.overlay(), Some(Overlay::Forward(_))));
 
-    app.fill(|i| i.forward_remote.clone(), "8080");
+    app.fill(|inputs| inputs.forward_remote.clone(), "8080");
     app.click(FORWARD_SUBMIT);
-    assert!(app.shown(RESERVED_NOTE));
-    assert!(app.read(|s, _| s.tunnels().next().is_none()));
-    app.fill(|i| i.forward_remote.clone(), "8000");
+    assert!(app.shown(RESERVED_NOTE), "8080 is refused with the reason");
+    assert!(
+        app.read(|state, _| state.tunnels().next().is_none()),
+        "nothing tried"
+    );
+    app.fill(|inputs| inputs.forward_remote.clone(), "8000");
 
     app.click(FORWARD_SUBMIT);
     let Some(Overlay::Forward(form)) = app.overlay() else {
-        panic!("dialog stays open with error");
+        panic!("the dialog stays open with the error");
     };
     assert_eq!(form.error.map(|e| e.kind), Some(ErrorKind::SshBusy));
     assert!(app.shown("error-forward"));
 
     app.click(FORWARD_SUBMIT);
-    assert!(app.overlay().is_none());
-    let up = app.read(|s, _| {
-        s.tunnels()
+    assert!(
+        app.read(|state, _| state.overlay().is_none()),
+        "up: the dialog closes"
+    );
+    let up = app.read(|state, _| {
+        state
+            .tunnels()
             .map(|t| (t.spec.local_port, t.state.clone(), t.healthy))
             .collect::<Vec<_>>()
     });
-    assert_eq!(up, [(8000, TunnelState::Up, Some(true))]);
+    assert_eq!(
+        up,
+        [(
+            8000,
+            colab_playground_core::tunnel::TunnelState::Up,
+            Some(true)
+        )]
+    );
     assert!(app.shown("tunnel-close 8000"));
 
     app.click("tunnel-close 8000");
-    assert!(app.read(|s, _| s.tunnels().next().is_none()));
-    let closed = app.text(keys::FORWARD_CLOSED);
-    assert!(app.toasts().contains(&closed));
-    assert!(app.runtime_names().contains(&"a100-7f3a".to_owned()));
+    assert!(app.read(|state, _| state.tunnels().next().is_none()));
+    let closed = app.text(colab_playground::i18n::keys::FORWARD_CLOSED);
+    assert!(app.toasts().contains(&closed), "{:?}", app.toasts());
+    assert!(
+        runtime_names(&mut app).contains(&"a100-7f3a".to_owned()),
+        "closing a forward does not stop the runtime"
+    );
 }
 
 #[gpui::test]
 fn the_guard_warns_then_stops_as_time_passes(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    let a100 = runtime_by_name(&mut app, "a100-7f3a").expect("A100").id;
+    let a100 = app
+        .read(|state, _| {
+            state.runtimes().ready().and_then(|view| {
+                view.runtimes
+                    .iter()
+                    .find(|r| r.id.name.as_deref() == Some("a100-7f3a"))
+                    .map(|r| r.id.clone())
+            })
+        })
+        .expect("the demo's A100 session");
+    let limit = app.read(|state, _| state.defaults().max_runtime);
     assert_eq!(
-        app.read(|s, _| s.defaults().max_runtime),
-        Some(Duration::from_secs(2 * 3600))
+        limit,
+        Some(Duration::from_secs(2 * 3600)),
+        "core's default limit"
     );
 
     // 100 of 120 minutes: past 80 %.
     app.advance(Duration::from_secs(100 * 60));
-    let warnings = app.read(|s, _| s.guard_warnings(&a100).to_vec());
+    let warnings = app.read(|state, _| state.guard_warnings(&a100).to_vec());
     assert!(
         warnings.iter().any(|c| matches!(
             c,
@@ -653,24 +722,52 @@ fn the_guard_warns_then_stops_as_time_passes(cx: &mut TestAppContext) {
         )),
         "{warnings:?}"
     );
-    assert!(app.shown("guard-warning a100-7f3a"));
-    let warned = app
-        .cx
-        .update(|_, cx| i18n::tr_args(cx, keys::GUARD_WARN_TITLE, &[("name", "a100-7f3a")]));
-    assert_eq!(app.toasts().iter().filter(|t| **t == warned).count(), 1);
+    assert!(
+        app.shown("guard-warning a100-7f3a"),
+        "a persistent indicator"
+    );
+    let warned = app.cx.update(|_, cx| {
+        colab_playground::i18n::tr_args(
+            cx,
+            colab_playground::i18n::keys::GUARD_WARN_TITLE,
+            &[("name", "a100-7f3a")],
+        )
+    });
+    let toasts = app.toasts();
+    assert_eq!(
+        toasts.iter().filter(|t| **t == warned).count(),
+        1,
+        "{toasts:?}"
+    );
     app.advance(Duration::from_secs(60));
-    assert_eq!(app.toasts().iter().filter(|t| **t == warned).count(), 1);
+    assert_eq!(
+        app.toasts().iter().filter(|t| **t == warned).count(),
+        1,
+        "not toasted again while the warning is the same"
+    );
 
     app.advance(Duration::from_secs(25 * 60));
-    assert!(!app.runtime_names().contains(&"a100-7f3a".to_owned()));
+    assert!(
+        !runtime_names(&mut app).contains(&"a100-7f3a".to_owned()),
+        "stopped at the limit"
+    );
+    let ended = app.read(|state, _| {
+        state
+            .ended()
+            .iter()
+            .find(|e| e.label == "a100-7f3a")
+            .cloned()
+    });
+    let ended = ended.expect("the reason stays visible");
     assert!(matches!(
-        ended_reason(&mut app, "a100-7f3a"),
-        Some(EndReason::Guard(Concern::Limit {
+        ended.reason,
+        EndReason::Guard(Concern::Limit {
             limit: Limit::Runtime,
             ..
-        }))
+        })
     ));
-    assert!(app.shown(ENDED_SELECTOR));
+    assert!(app.shown(colab_playground::ui::pages::sessions::ENDED_SELECTOR));
+    let _ = Decision::Ok;
 }
 
 #[gpui::test]
@@ -700,19 +797,28 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
     let mut app = TestApp::scenario(cx, scenario);
     app.fail(|f| f.unlisted_accounts = vec!["ada@example.com".into()]);
     app.advance(Duration::from_secs(60));
-    assert!(app.read(|s, _| {
-        s.runtimes()
-            .ready()
-            .is_some_and(|v| v.errors.len() == 1 && !v.runtimes.iter().any(|r| r.managed))
-    }));
+    assert!(
+        app.read(|state, _| state.runtimes().ready().is_some_and(|view| {
+            view.errors.len() == 1 && !view.runtimes.iter().any(|runtime| runtime.managed)
+        })),
+        "the list leaves ada@example.com out"
+    );
 
     app.advance(Duration::from_secs(125 * 60));
+    let ended = app.read(|state, _| {
+        state
+            .ended()
+            .iter()
+            .find(|e| e.label == "a100-7f3a")
+            .cloned()
+    });
+    let ended = ended.expect("stopped at the limit, though its account could not be listed");
     assert!(matches!(
-        ended_reason(&mut app, "a100-7f3a"),
-        Some(EndReason::Guard(Concern::Limit {
+        ended.reason,
+        EndReason::Guard(Concern::Limit {
             limit: Limit::Runtime,
             ..
-        }))
+        })
     ));
 }
 
@@ -720,93 +826,163 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
 fn closing_with_nothing_billing_just_quits(cx: &mut TestAppContext) {
     let app = TestApp::scenario(cx, MockScenario::single());
     // The app quits rather than letting the window be removed.
-    assert!(!app.cx.simulate_close());
+    assert!(!app.cx.simulate_close(), "the app quits instead");
     app.cx.run_until_parked();
     assert!(
         app.state
-            .read_with(&*app.cx, |s, _| s.quit_approved() && s.overlay().is_none())
+            .read_with(&*app.cx, |state, _| state.quit_approved()),
+        "nothing runs, so nothing to ask"
+    );
+    assert!(
+        app.state
+            .read_with(&*app.cx, |state, _| state.overlay().is_none())
     );
 }
 
 #[gpui::test]
 fn closing_while_billing_asks_and_cancel_keeps_the_window(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
-    assert!(!app.cx.simulate_close());
+    assert!(!app.cx.simulate_close(), "the close is held");
     app.settle();
     let Some(Overlay::Quit(prompt)) = app.overlay() else {
-        panic!("quit prompt open");
+        panic!("the quit prompt is open");
     };
     assert_eq!(prompt.billing.watched.len(), 3, "{:?}", prompt.billing);
-    assert_eq!(prompt.billing.unwatched.len(), 1);
+    assert_eq!(
+        prompt.billing.unwatched.len(),
+        1,
+        "the runtime opened in the browser has no automatic stop"
+    );
     app.click("overlay-cancel");
-    assert!(app.overlay().is_none());
-    assert!(!app.read(|s, _| s.quit_approved()));
+    assert!(app.read(|state, _| state.overlay().is_none()));
+    assert!(!app.read(|state, _| state.quit_approved()));
 }
 
 #[gpui::test]
 fn leave_running_and_quit_keeps_them_billing(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
+    let mock = app.mock.clone();
     assert!(!app.cx.simulate_close());
     app.settle();
     app.state
-        .update(&mut **app.cx, |s, cx| s.quit_leaving_running(cx));
+        .update(&mut **app.cx, |state, cx| state.quit_leaving_running(cx));
     app.cx.run_until_parked();
-    assert!(app.state.read_with(&*app.cx, |s, _| s.quit_approved()));
-    assert_eq!(app.mock_runtimes().len(), 4);
+    assert!(
+        app.state
+            .read_with(&*app.cx, |state, _| state.quit_approved())
+    );
+    let left = mock.runtimes(&CancelToken::new()).expect("listing");
+    assert_eq!(left.runtimes.len(), 4, "nothing was stopped");
 }
 
 #[gpui::test]
 fn cancelling_auto_stop_asks_first_and_it_can_be_set_again(cx: &mut TestAppContext) {
+    use colab_playground::ui::pages::sessions::{
+        cancel_auto_stop_selector, set_auto_stop_selector,
+    };
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    let auto_stop =
-        |app: &mut TestApp<'_>| runtime_by_name(app, "a100-7f3a").map(|r| r.auto_stop_at);
+    let auto_stop = |app: &mut TestApp<'_>| {
+        app.read(|state, _| {
+            state.runtimes().ready().and_then(|view| {
+                view.runtimes
+                    .iter()
+                    .find(|r| r.id.name.as_deref() == Some("a100-7f3a"))
+                    .map(|r| r.auto_stop_at)
+            })
+        })
+    };
     assert!(matches!(auto_stop(&mut app), Some(Some(_))));
     app.click(&cancel_auto_stop_selector("a100-7f3a"));
     assert!(matches!(app.overlay(), Some(Overlay::CancelAutoStop(_))));
-    assert!(matches!(auto_stop(&mut app), Some(Some(_))));
-    app.click(CANCEL_AUTO_STOP_CONFIRM);
-    assert!(app.overlay().is_none());
-    assert_eq!(auto_stop(&mut app), Some(None));
-    assert!(!app.shown(&cancel_auto_stop_selector("a100-7f3a")));
+    assert!(
+        matches!(auto_stop(&mut app), Some(Some(_))),
+        "nothing changed yet"
+    );
+    app.click(colab_playground::ui::overlays::CANCEL_AUTO_STOP_CONFIRM);
+    assert!(app.read(|state, _| state.overlay().is_none()));
+    assert_eq!(
+        auto_stop(&mut app),
+        Some(None),
+        "it now bills until stopped"
+    );
+    assert!(
+        !app.shown(&cancel_auto_stop_selector("a100-7f3a")),
+        "nothing to cancel any more"
+    );
 
     app.click(&set_auto_stop_selector("a100-7f3a"));
-    assert!(matches!(auto_stop(&mut app), Some(Some(_))));
-    assert_eq!(watchdog_armed(&mut app, "a100-7f3a"), Some(true));
+    assert!(
+        matches!(auto_stop(&mut app), Some(Some(_))),
+        "an auto-stop is set again"
+    );
+    assert_eq!(
+        watchdog_armed(&mut app, "a100-7f3a"),
+        Some(true),
+        "on the runtime itself"
+    );
     assert!(!app.shown("auto-stop-app-only a100-7f3a"));
-    let billing = app.read(|s, _| s.billing());
+    let billing = app.read(|state, _| state.billing());
     assert!(
         billing
             .watched
             .iter()
-            .any(|r| r.name.as_deref() == Some("a100-7f3a"))
+            .any(|r| r.name.as_deref() == Some("a100-7f3a")),
+        "the quit prompt lists it as stopping on its own: {billing:?}"
     );
+}
+
+fn watchdog_armed(app: &mut TestApp<'_>, name: &str) -> Option<bool> {
+    app.read(|state, _| {
+        state.runtimes().ready().and_then(|view| {
+            view.runtimes
+                .iter()
+                .find(|r| r.id.name.as_deref() == Some(name))
+                .and_then(|r| r.tracked.as_ref())
+                .and_then(|t| t.watchdog.as_ref())
+                .map(|w| w.armed)
+        })
+    })
 }
 
 #[gpui::test]
 fn an_auto_stop_the_runtime_could_not_take_applies_only_while_the_app_is_open(
     cx: &mut TestAppContext,
 ) {
+    use colab_playground::ui::pages::sessions::{
+        cancel_auto_stop_selector, set_auto_stop_selector,
+    };
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    cancel_auto_stop_ui(&mut app, "a100-7f3a");
+    app.click(&cancel_auto_stop_selector("a100-7f3a"));
+    app.click(colab_playground::ui::overlays::CANCEL_AUTO_STOP_CONFIRM);
     app.fail(|f| f.watchdog_restart_fails = true);
     app.click(&set_auto_stop_selector("a100-7f3a"));
     assert_eq!(watchdog_armed(&mut app, "a100-7f3a"), Some(false));
-    let set = app
-        .cx
-        .update(|_, cx| i18n::tr_args(cx, keys::AUTO_STOP_SET, &[("time", "2 h")]));
+    let set = app.cx.update(|_, cx| {
+        colab_playground::i18n::tr_args(
+            cx,
+            colab_playground::i18n::keys::AUTO_STOP_SET,
+            &[("time", "2 h")],
+        )
+    });
     assert!(
         app.toasts_with_severity()
-            .contains(&(set, Some(ely_gpui_component::primitives::Severity::Warning)))
+            .contains(&(set, Some(ely_gpui_component::primitives::Severity::Warning))),
+        "a warning, not a success: {:?}",
+        app.toasts_with_severity()
     );
-    assert!(app.shown("auto-stop-app-only a100-7f3a"));
-    let billing = app.read(|s, _| s.billing());
+    assert!(
+        app.shown("auto-stop-app-only a100-7f3a"),
+        "the card says it applies only while the app is open"
+    );
+    let billing = app.read(|state, _| state.billing());
     assert!(
         billing
             .unwatched
             .iter()
-            .any(|r| r.name.as_deref() == Some("a100-7f3a"))
+            .any(|r| r.name.as_deref() == Some("a100-7f3a")),
+        "the quit prompt lists it as having no automatic stop: {billing:?}"
     );
 }
 
@@ -816,10 +992,16 @@ fn the_quit_prompt_names_what_stop_all_would_stop(cx: &mut TestAppContext) {
     assert!(!app.cx.simulate_close());
     app.settle();
     for label in ["a100-7f3a", "t4-91c2", "L4", "cpu-0b5e"] {
-        assert!(app.shown(&format!("quit-runtime {label}")), "{label}");
+        assert!(
+            app.shown(&format!("quit-runtime {label}")),
+            "{label} is listed"
+        );
     }
-    assert!(app.shown("quit-wipe"));
-    assert!(app.shown("quit-unmanaged L4"));
+    assert!(app.shown("quit-wipe"), "the data-wipe line is drawn");
+    assert!(
+        app.shown("quit-unmanaged L4"),
+        "marked as not started by this app"
+    );
     assert!(!app.shown("quit-unmanaged a100-7f3a"));
 }
 
@@ -828,18 +1010,29 @@ fn stop_all_waits_for_a_provision_in_flight_and_leaves_nothing(cx: &mut TestAppC
     let mut app = TestApp::scenario(cx, MockScenario::single());
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
-    app.update(|s, cx| {
-        s.start_provision(String::new(), cx);
-        assert!(s.is_provisioning());
-        s.request_quit(cx);
-        assert!(matches!(s.overlay(), Some(Overlay::Quit(_))));
-        assert!(!s.quit_approved());
-        s.quit_stopping_all(cx);
-        assert!(!s.is_busy(Op::StopAll));
-        assert!(s.is_stopping_all());
+    app.update(|state, cx| {
+        state.start_provision(String::new(), cx);
+        assert!(state.is_provisioning());
+        state.request_quit(cx);
+        assert!(
+            matches!(state.overlay(), Some(Overlay::Quit(_))),
+            "a provision in flight counts"
+        );
+        assert!(!state.quit_approved());
+        state.quit_stopping_all(cx);
+        assert!(
+            !state.is_busy(colab_playground::state::Op::StopAll),
+            "nothing is stopped while the cancelled provision is still unwinding"
+        );
+        assert!(state.is_stopping_all(), "but Stop all is under way");
     });
-    assert!(app.mock_runtimes().is_empty());
-    assert!(app.read(|s, _| s.quit_approved()));
+    app.settle();
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "nothing billed is left: {left:?}");
+    assert!(
+        app.read(|state, _| state.quit_approved()),
+        "quits once nothing is left"
+    );
     assert_eq!(phase(&mut app), Some(ProvisionPhase::Cancelled));
 }
 
@@ -848,9 +1041,10 @@ fn stop_all_and_quit_closes_only_when_nothing_is_left(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     assert!(!app.cx.simulate_close());
     app.settle();
-    app.click(QUIT_STOP_ALL);
-    assert!(app.mock_runtimes().is_empty());
-    assert!(app.read(|s, _| s.quit_approved()));
+    app.click(colab_playground::ui::overlays::QUIT_STOP_ALL);
+    let left = app.mock.runtimes(&CancelToken::new()).expect("listing");
+    assert!(left.runtimes.is_empty(), "{left:?}");
+    assert!(app.read(|state, _| state.quit_approved()));
 }
 
 #[gpui::test]
@@ -859,125 +1053,226 @@ fn the_quit_action_asks_like_closing_the_window(cx: &mut TestAppContext) {
     let menus = app
         .cx
         .update(|_, cx| colab_playground::platform::app_menus(cx));
-    assert_eq!(menus.len(), 1);
-    assert_eq!(colab_playground::platform::quit_bindings().len(), 1);
+    assert_eq!(menus.len(), 1, "the macOS app menu with Quit");
+    assert_eq!(
+        colab_playground::platform::quit_bindings().len(),
+        1,
+        "Cmd+Q"
+    );
     app.cx.update(|window, cx| {
         window.dispatch_action(Box::new(colab_playground::platform::Quit), cx)
     });
     app.settle();
-    assert!(matches!(app.overlay(), Some(Overlay::Quit(_))));
+    assert!(
+        matches!(app.overlay(), Some(Overlay::Quit(_))),
+        "Cmd+Q opens the same prompt"
+    );
+}
+
+/// Time until `name`'s auto-stop, on the mock's clock.
+fn time_left(app: &mut TestApp<'_>, name: &str) -> Option<Duration> {
+    let now = Backend::now(&app.mock);
+    app.read(|state, _| {
+        state.runtimes().ready().and_then(|view| {
+            view.runtimes
+                .iter()
+                .find(|r| r.id.name.as_deref() == Some(name))
+                .and_then(|r| r.auto_stop_at)
+                .and_then(|at| at.duration_since(now).ok())
+        })
+    })
+}
+
+fn assert_close(actual: Duration, expected: Duration, what: &str) {
+    let diff = actual.abs_diff(expected);
+    assert!(
+        diff <= Duration::from_secs(60),
+        "{what}: {actual:?}, expected about {expected:?}"
+    );
 }
 
 #[gpui::test]
 fn extend_adds_to_the_time_left(cx: &mut TestAppContext) {
+    use colab_playground::ui::pages::sessions::extend_selector;
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    let before = time_left(&mut app, "a100-7f3a").expect("auto-stop");
-    assert_close(before, Duration::from_secs(109 * 60), "demo time left");
+    let before = time_left(&mut app, "a100-7f3a").expect("the demo session has an auto-stop");
+    assert_close(
+        before,
+        Duration::from_secs(109 * 60),
+        "the demo's time left",
+    );
     app.click(&extend_selector("a100-7f3a"));
-    let after = time_left(&mut app, "a100-7f3a").expect("auto-stop");
+    let after = time_left(&mut app, "a100-7f3a").expect("still an auto-stop");
     assert_close(
         after,
         before + Duration::from_secs(2 * 3600),
-        "after extend",
+        "after Extend by 2 h",
     );
     let toast = app.cx.update(|_, cx| {
-        let time = format::duration(cx, before + Duration::from_secs(2 * 3600));
-        i18n::tr_args(cx, keys::EXTEND_DONE, &[("time", &time)])
+        colab_playground::i18n::tr_args(
+            cx,
+            colab_playground::i18n::keys::EXTEND_DONE,
+            &[(
+                "time",
+                &colab_playground::format::duration(cx, before + Duration::from_secs(2 * 3600)),
+            )],
+        )
     });
-    assert!(app.toasts().contains(&toast));
+    assert!(
+        app.toasts().contains(&toast),
+        "the toast gives the new time left: {:?}",
+        app.toasts()
+    );
 }
 
 /// An extension the listing on screen does not show yet (the Extend button is free again as
 /// soon as its call returns, before the list is read again) is not lost to the next one.
 #[gpui::test]
 fn extend_adds_to_an_extension_the_listing_does_not_show_yet(cx: &mut TestAppContext) {
+    use colab_playground::ui::pages::sessions::extend_selector;
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    let before = time_left(&mut app, "a100-7f3a").expect("auto-stop");
-    let target = runtime_by_name(&mut app, "a100-7f3a").expect("listed").id;
+    let before = time_left(&mut app, "a100-7f3a").expect("the demo session has an auto-stop");
+    let target = app.read(|state, _| {
+        let view = state.runtimes().ready().expect("the runtimes are listed");
+        view.runtimes
+            .iter()
+            .find(|r| r.id.name.as_deref() == Some("a100-7f3a"))
+            .map(|r| r.id.clone())
+            .expect("the demo session is listed")
+    });
     let two_hours = Duration::from_secs(2 * 3600);
     app.mock
         .extend_session(&target, two_hours, &CancelToken::new())
-        .expect("first extension");
-    assert_eq!(time_left(&mut app, "a100-7f3a"), Some(before));
+        .expect("the first extension");
+    assert_eq!(
+        time_left(&mut app, "a100-7f3a"),
+        Some(before),
+        "the listing on screen is the one from before"
+    );
     app.click(&extend_selector("a100-7f3a"));
-    let after = time_left(&mut app, "a100-7f3a").expect("auto-stop");
+    let after = time_left(&mut app, "a100-7f3a").expect("still an auto-stop");
     assert_close(after, before + 2 * two_hours, "after two extensions");
 }
 
 #[gpui::test]
 fn extend_never_pulls_a_longer_auto_stop_in(cx: &mut TestAppContext) {
+    use colab_playground::ui::pages::sessions::extend_selector;
     let mut app = TestApp::scenario(cx, MockScenario::single());
     provision(&mut app, |spec| {
         spec.accelerator = Accelerator::T4;
         spec.min_vram_mib = None;
         spec.guard.max_runtime = Some(Duration::from_secs(4 * 3600));
     });
-    let name = ready_outcome(&mut app).name;
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
     app.click("overlay-cancel");
-    let before = time_left(&mut app, &name).expect("4 h auto-stop");
-    assert_close(before, Duration::from_secs(4 * 3600), "4 h");
+    let name = outcome.name;
+    let before = time_left(&mut app, &name).expect("a 4 h auto-stop");
+    assert_close(
+        before,
+        Duration::from_secs(4 * 3600),
+        "the session's own 4 h",
+    );
     app.click(&extend_selector(&name));
-    let after = time_left(&mut app, &name).expect("auto-stop");
-    assert!(after >= before);
+    let after = time_left(&mut app, &name).expect("still an auto-stop");
+    assert!(after >= before, "never earlier: {before:?} -> {after:?}");
     assert_close(after, Duration::from_secs(6 * 3600), "4 h + 2 h");
 }
 
 #[gpui::test]
 fn extend_after_setting_an_auto_stop_again_adds_too(cx: &mut TestAppContext) {
+    use colab_playground::ui::pages::sessions::{
+        cancel_auto_stop_selector, extend_selector, set_auto_stop_selector,
+    };
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
-    cancel_auto_stop_ui(&mut app, "a100-7f3a");
+    app.click(&cancel_auto_stop_selector("a100-7f3a"));
+    app.click(colab_playground::ui::overlays::CANCEL_AUTO_STOP_CONFIRM);
     app.click(&set_auto_stop_selector("a100-7f3a"));
+    let set = time_left(&mut app, "a100-7f3a").expect("set again");
     assert_close(
-        time_left(&mut app, "a100-7f3a").expect("set"),
+        set,
         Duration::from_secs(2 * 3600),
-        "2 h",
+        "Set auto-stop counts from now",
     );
     app.click(&extend_selector("a100-7f3a"));
-    assert_close(
-        time_left(&mut app, "a100-7f3a").expect("extended"),
-        Duration::from_secs(4 * 3600),
-        "4 h",
-    );
+    let after = time_left(&mut app, "a100-7f3a").expect("still an auto-stop");
+    assert_close(after, Duration::from_secs(4 * 3600), "2 h left + 2 h");
+}
+
+fn form_scroll(app: &mut TestApp<'_>) -> gpui::ScrollHandle {
+    app.read(|state, _| state.new_session().map(|s| s.scroll.clone()))
+        .expect("the form is open")
+}
+
+fn open_new_session(app: &mut TestApp<'_>) {
+    app.go(Route::Sessions);
+    app.click(NEW_SESSION_SELECTOR);
+    assert!(app.shown(NEW_SESSION_FORM), "the form is drawn");
+}
+
+fn wheel(app: &mut TestApp<'_>, over: gpui::Bounds<gpui::Pixels>, dy: f32) {
+    app.cx.simulate_event(gpui::ScrollEvent {
+        position: over.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(dy))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    app.settle();
 }
 
 #[gpui::test]
 fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     open_new_session(&mut app);
-    assert_eq!(form_scroll(&mut app).offset().y, px(0.0));
+    assert_eq!(
+        form_scroll(&mut app).offset().y,
+        px(0.0),
+        "opens at the top"
+    );
     for (width, height) in [(880.0, 560.0), (1180.0, 780.0), (1180.0, 1100.0)] {
         app.resize(size(px(width), px(height)));
-        let form = app.bounds(NEW_SESSION_FORM).expect("form");
-        let start = app.bounds(NEW_SESSION_START).expect("start");
+        let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
+        let start = app.bounds(NEW_SESSION_START).expect("Start is drawn");
         let reach = form_scroll(&mut app).max_offset().y;
         // Only the form scrolls: the dialog's own body would clip it into the gap above
         // the actions (20 px), and the dialog keeps its 32 px margin to the window.
-        assert!(start.top() - form.bottom() >= px(19.5), "{width}x{height}");
+        assert!(
+            start.top() - form.bottom() >= px(19.5),
+            "{width}x{height}: the dialog body scrolls too: form ends {:?}, Start at {:?}",
+            form.bottom(),
+            start.top()
+        );
         assert!(
             start.bottom() + px(24.0) <= px(height - 32.0) + px(0.5),
-            "{width}x{height}"
+            "{width}x{height}: the dialog overflows the window"
         );
         if height < 1000.0 {
-            assert!(reach > px(0.0), "{width}x{height}");
+            assert!(reach > px(0.0), "{width}x{height}: the form scrolls");
         } else {
-            assert_eq!(reach, px(0.0), "{width}x{height}");
+            assert_eq!(reach, px(0.0), "{width}x{height}: the whole form fits");
         }
     }
     app.resize(size(px(880.0), px(560.0)));
-    let form = app.bounds(NEW_SESSION_FORM).expect("form");
+    let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
     wheel(&mut app, form, -120.0);
-    assert!(form_scroll(&mut app).offset().y < px(0.0));
+    assert!(
+        form_scroll(&mut app).offset().y < px(0.0),
+        "the wheel scrolls it"
+    );
+    let thumb = app.bounds("scrollbar-thumb").expect("a scrollbar shows");
+    let start = app.bounds(NEW_SESSION_START).expect("Start is drawn");
     // Start ends where the content does; the card's padding beyond it is 24 px.
-    let thumb = app.bounds("scrollbar-thumb").expect("scrollbar");
-    let start = app.bounds(NEW_SESSION_START).expect("start");
     assert!(
         thumb.left() >= start.right()
             && thumb.right() <= start.right() + px(24.0)
             && thumb.top() >= form.top()
-            && thumb.bottom() <= form.bottom()
+            && thumb.bottom() <= form.bottom(),
+        "the thumb {thumb:?} runs beside the form {form:?}, in the card's padding"
     );
 }
 
@@ -985,118 +1280,196 @@ fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &m
 fn the_forward_dialog_with_an_error_scrolls_inside_a_dialog_that_fits_the_window(
     cx: &mut TestAppContext,
 ) {
-    let mut app = TestApp::with(cx, Options::default().fail(|f| f.ssh_busy_attempts = 1));
+    let options = Options::default().fail(|f| f.ssh_busy_attempts = 1);
+    let mut app = TestApp::with(cx, options);
     app.resize(size(px(880.0), px(560.0)));
     app.go(Route::Sessions);
     app.click(&forward_selector("a100-7f3a"));
-    app.fill(|i| i.forward_remote.clone(), "8000");
+    app.fill(|inputs| inputs.forward_remote.clone(), "8000");
     app.click(FORWARD_SUBMIT);
-    assert!(app.shown("error-forward"));
-    let body = app.bounds(FORWARD_BODY).expect("body");
-    let submit = app.bounds(FORWARD_SUBMIT).expect("submit");
-    assert!(submit.top() - body.bottom() >= px(19.5));
-    assert!(submit.bottom() + px(24.0) <= px(560.0 - 32.0) + px(0.5));
-    assert!(app.bounds("forward-health").expect("health").bottom() > body.bottom());
+    assert!(app.shown("error-forward"), "the busy error is shown");
+    let body = app.bounds(FORWARD_BODY).expect("the body is drawn");
+    let submit = app.bounds(FORWARD_SUBMIT).expect("Forward is drawn");
+    assert!(
+        submit.top() - body.bottom() >= px(19.5),
+        "the dialog body scrolls too: content ends {:?}, Forward at {:?}",
+        body.bottom(),
+        submit.top()
+    );
+    assert!(
+        submit.bottom() + px(24.0) <= px(560.0 - 32.0) + px(0.5),
+        "the dialog overflows the window"
+    );
+    let health = app
+        .bounds("forward-health")
+        .expect("the health path is drawn");
+    assert!(
+        health.bottom() > body.bottom(),
+        "with the error the content outgrows the smallest window"
+    );
     for _ in 0..10 {
         if app.bounds("forward-health").unwrap().bottom() <= body.bottom() {
             break;
         }
         wheel(&mut app, body, -80.0);
     }
-    let health = app.bounds("forward-health").expect("health");
-    assert!(health.top() >= body.top() && health.bottom() <= body.bottom() + px(0.5));
-    let thumb = app.bounds("scrollbar-thumb").expect("scrollbar");
+    let health = app
+        .bounds("forward-health")
+        .expect("the health path is drawn");
+    assert!(
+        health.top() >= body.top() && health.bottom() <= body.bottom() + px(0.5),
+        "the wheel brings the last field {health:?} into the body {body:?}"
+    );
+    let thumb = app.bounds("scrollbar-thumb").expect("a scrollbar shows");
     assert!(
         thumb.left() >= submit.right()
             && thumb.right() <= submit.right() + px(24.0)
             && thumb.top() >= body.top()
-            && thumb.bottom() <= body.bottom()
+            && thumb.bottom() <= body.bottom(),
+        "the thumb {thumb:?} runs beside the body {body:?}, in the card's padding"
     );
-
     // A taller window gives the body room until the error and every field fit.
     app.resize(size(px(880.0), px(780.0)));
-    let tall = app.bounds(FORWARD_BODY).expect("body");
-    let error = app.bounds("error-forward").expect("error");
-    let health = app.bounds("forward-health").expect("health");
-    assert!(tall.size.height > body.size.height);
-    assert!(error.top() >= tall.top() && health.bottom() <= tall.bottom() + px(0.5));
+    let tall = app.bounds(FORWARD_BODY).expect("the body is drawn");
+    let error = app
+        .bounds("error-forward")
+        .expect("the error is still shown");
+    let health = app
+        .bounds("forward-health")
+        .expect("the health path is drawn");
+    assert!(
+        tall.size.height > body.size.height,
+        "the body grows with the window: {body:?} -> {tall:?}"
+    );
+    assert!(
+        error.top() >= tall.top() && health.bottom() <= tall.bottom() + px(0.5),
+        "everything fits: error {error:?}, last field {health:?}, body {tall:?}"
+    );
 }
 
 #[gpui::test]
 fn turning_on_a_limit_at_the_bottom_of_the_form_scrolls_its_value_into_view(
     cx: &mut TestAppContext,
 ) {
+    use colab_playground::ui::provision_form::field_selector;
+    use gpui::{point, px};
     let mut app = TestApp::scenario(cx, MockScenario::single());
     app.resize(size(px(880.0), px(560.0)));
     open_new_session(&mut app);
-    edit_spec(&mut app, |spec| spec.guard.idle_timeout = None);
+    app.update(|state, cx| state.edit_new_session(|spec| spec.guard.idle_timeout = None, cx));
     let scroll = form_scroll(&mut app);
     scroll.set_offset(point(px(0.0), -scroll.max_offset().y));
     app.settle();
     let idle = field_selector("idle_timeout");
-    let form = app.bounds(NEW_SESSION_FORM).expect("form");
-    let control = app.bounds(&idle).expect("idle");
-    assert!(control.bottom() <= form.bottom());
+    let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
+    let control = app.bounds(&idle).expect("the idle limit is drawn");
+    assert!(control.bottom() <= form.bottom(), "scrolled to the end");
     let before = scroll.offset().y;
     // The switch leads its control.
     click_at(app.cx, point(control.left() + px(10.0), control.center().y));
-    assert_eq!(
-        app.read(|s, _| s
+    assert!(
+        app.read(|state, _| state
             .new_session()
-            .map(|ns| ns.spec.guard.idle_timeout.is_some())),
-        Some(true)
+            .map(|s| s.spec.guard.idle_timeout.is_some()))
+            == Some(true),
+        "the click turned the limit on"
     );
-    let control = app.bounds(&idle).expect("idle");
-    let form = app.bounds(NEW_SESSION_FORM).expect("form");
-    assert!(scroll.offset().y < before);
-    assert!(control.top() >= form.top() - px(0.5) && control.bottom() <= form.bottom() + px(0.5));
+    let control = app.bounds(&idle).expect("the idle limit is drawn");
+    let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
+    assert!(
+        scroll.offset().y < before,
+        "the form scrolled on: {before:?} -> {:?}",
+        scroll.offset().y
+    );
+    assert!(
+        control.top() >= form.top() - px(0.5) && control.bottom() <= form.bottom() + px(0.5),
+        "the value {control:?} is inside the form {form:?}"
+    );
+}
+
+fn name_field(app: &mut TestApp<'_>) -> String {
+    app.read_root(|root, cx| root.inputs().session_name.read(cx).text().to_owned())
+}
+
+fn pick_hardware(app: &mut TestApp<'_>, accelerator: Accelerator) {
+    let index = Accelerator::ALL
+        .iter()
+        .position(|a| *a == accelerator)
+        .expect("a known accelerator");
+    app.pick_option(
+        &provision_form::field_selector("accelerator"),
+        index,
+        Accelerator::ALL.len(),
+    );
+    assert_eq!(
+        app.read(|state, _| state.new_session().map(|s| s.spec.accelerator)),
+        Some(accelerator)
+    );
 }
 
 #[gpui::test]
 fn the_generated_name_follows_the_chosen_hardware(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
-    assert_eq!(app.read(|s, _| s.defaults().accelerator), Accelerator::A100);
+    assert_eq!(
+        app.read(|state, _| state.defaults().accelerator),
+        Accelerator::A100
+    );
     open_new_session(&mut app);
-    assert!(name_field(&mut app).starts_with("a100-"));
+    let first = name_field(&mut app);
+    assert!(first.starts_with("a100-"), "{first}");
 
     pick_hardware(&mut app, Accelerator::T4);
-    assert!(name_field(&mut app).starts_with("t4-"));
+    let second = name_field(&mut app);
+    assert!(second.starts_with("t4-"), "{second}");
 
     pick_hardware(&mut app, Accelerator::None);
     let third = name_field(&mut app);
-    assert!(third.starts_with("cpu-"));
+    assert!(third.starts_with("cpu-"), "{third}");
 
     // An edit that leaves the hardware alone leaves the name alone.
-    app.click(&field_selector("high_mem"));
-    assert!(app.read(|s, _| s.new_session().is_some_and(|ns| ns.spec.high_mem)));
+    app.click(&provision_form::field_selector("high_mem"));
+    assert!(app.read(|state, _| state.new_session().is_some_and(|s| s.spec.high_mem)));
     assert_eq!(name_field(&mut app), third);
 
     app.click(NEW_SESSION_START);
-    assert_eq!(ready_outcome(&mut app).name, third);
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
+    assert_eq!(outcome.name, third);
 }
 
 #[gpui::test]
 fn a_typed_name_survives_a_hardware_change(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     open_new_session(&mut app);
-    app.fill(|i| i.session_name.clone(), "my-experiment");
+    app.fill(|inputs| inputs.session_name.clone(), "my-experiment");
     pick_hardware(&mut app, Accelerator::T4);
     assert_eq!(name_field(&mut app), "my-experiment");
 
     // An emptied field starts the session under a name made for the hardware chosen since.
-    app.fill(|i| i.session_name.clone(), "");
+    app.fill(|inputs| inputs.session_name.clone(), "");
     app.click(NEW_SESSION_START);
-    assert!(ready_outcome(&mut app).name.starts_with("t4-"));
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
+    assert!(outcome.name.starts_with("t4-"), "{}", outcome.name);
 }
 
 #[gpui::test]
 fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
+    use colab_playground::{format, ui::provision_form::rate_selector};
+    use colab_playground_core::{mock::mock_rate, usage::published_rate};
     let mut app = TestApp::scenario(cx, MockScenario::single());
-    let pick = |app: &mut TestApp<'_>, accelerator| {
-        edit_spec(app, |spec| {
-            spec.accelerator = accelerator;
-            spec.high_mem = false;
-            spec.min_vram_mib = None;
+    let pick = |app: &mut TestApp<'_>, accelerator, high_mem| {
+        app.update(|state, cx| {
+            state.edit_new_session(
+                |spec| {
+                    spec.accelerator = accelerator;
+                    spec.high_mem = high_mem;
+                    spec.min_vram_mib = None;
+                },
+                cx,
+            )
         });
     };
     let shows = |app: &mut TestApp<'_>, rate: f64| {
@@ -1110,18 +1483,18 @@ fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
 
     // Nothing ran yet: the figure is the one other users published.
     open_new_session(&mut app);
-    pick(&mut app, Accelerator::T4);
+    pick(&mut app, Accelerator::T4, false);
     shows(&mut app, published);
     app.click(NEW_SESSION_START);
-    let _ = ready_outcome(&mut app);
-    app.update(|s, cx| s.close_overlay(cx));
+    assert!(matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))));
+    app.update(|state, cx| state.close_overlay(cx));
 
     // The T4 is the account's only runtime, so the account's burn rate is its own and
     // replaces the published figure; hardware that never ran keeps the published one.
     open_new_session(&mut app);
-    pick(&mut app, Accelerator::T4);
+    pick(&mut app, Accelerator::T4, false);
     shows(&mut app, mock_rate(Accelerator::T4));
-    pick(&mut app, Accelerator::L4);
+    pick(&mut app, Accelerator::L4, false);
     shows(
         &mut app,
         published_rate(Accelerator::L4, false, None).unwrap(),
@@ -1130,23 +1503,34 @@ fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
+    use colab_playground::{
+        format,
+        i18n::{keys, tr, tr_args},
+        ui::provision_form::rate_selector,
+    };
+    use colab_playground_core::{mock::mock_rate, usage::published_rate};
     let mut app = TestApp::scenario(cx, MockScenario::single());
     let pick = |app: &mut TestApp<'_>, high_mem, min_vram_mib| {
-        edit_spec(app, |spec| {
-            spec.accelerator = Accelerator::A100;
-            spec.high_mem = high_mem;
-            spec.min_vram_mib = min_vram_mib;
+        app.update(|state, cx| {
+            state.edit_new_session(
+                |spec| {
+                    spec.accelerator = Accelerator::A100;
+                    spec.high_mem = high_mem;
+                    spec.min_vram_mib = min_vram_mib;
+                },
+                cx,
+            )
         });
     };
     // Whether the row has the line of the card of `gib` GB at `rate` (`None`: not known).
     let card = |app: &mut TestApp<'_>, gib: u32, rate: Option<f64>| {
         let line = app.cx.update(|_, cx| {
             let rate = match rate {
-                Some(r) => format::approx(cx, &format::cu_rate(cx, r)),
-                None => i18n::tr(cx, keys::PROV_RATE_UNKNOWN),
+                Some(rate) => format::approx(cx, &format::cu_rate(cx, rate)),
+                None => tr(cx, keys::PROV_RATE_UNKNOWN),
             };
             let size = format::vram(cx, gib * 1024);
-            i18n::tr_args(
+            tr_args(
                 cx,
                 keys::PROV_RATE_CARD,
                 &[("card", &size), ("rate", &rate)],
@@ -1172,8 +1556,8 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
     // The mock's first A100 has 40 GB: what it burns alone stands for that card only.
     pick(&mut app, false, None);
     app.click(NEW_SESSION_START);
-    let _ = ready_outcome(&mut app);
-    app.update(|s, cx| s.close_overlay(cx));
+    assert!(matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))));
+    app.update(|state, cx| state.close_overlay(cx));
     open_new_session(&mut app);
     pick(&mut app, false, None);
     assert!(card(&mut app, 40, Some(mock_rate(Accelerator::A100))));
@@ -1184,40 +1568,58 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
 fn a_refresh_asked_for_during_a_listing_lists_once_more(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     let before = app.mock.runtime_listings();
-    app.update(|s, cx| {
+    app.update(|state, cx| {
         // The first begins; it may read an account before the change behind the others.
-        s.load_runtimes(cx);
-        s.load_runtimes(cx);
-        s.load_runtimes(cx);
+        state.load_runtimes(cx);
+        state.load_runtimes(cx);
+        state.load_runtimes(cx);
     });
-    assert_eq!(app.mock.runtime_listings(), before + 2);
-    assert!(app.read(|s, _| s.runtimes().ready().is_some()));
+    assert_eq!(
+        app.mock.runtime_listings(),
+        before + 2,
+        "the one under way, then one more for every request it could not answer"
+    );
+    assert!(app.read(|state, _| state.runtimes().ready().is_some()));
 }
 
 #[gpui::test]
 fn the_periodic_listing_asks_for_no_other(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     let before = app.mock.runtime_listings();
-    app.update(|s, cx| {
-        s.load_runtimes(cx);
+    app.update(|state, cx| {
+        state.load_runtimes(cx);
         // Polls that come due while a slow listing runs: it serves them.
-        s.poll_runtimes(cx);
-        s.poll_runtimes(cx);
+        state.poll_runtimes(cx);
+        state.poll_runtimes(cx);
     });
     assert_eq!(app.mock.runtime_listings(), before + 1);
-    app.update(|s, cx| s.poll_runtimes(cx));
-    assert_eq!(app.mock.runtime_listings(), before + 2);
+    app.update(|state, cx| state.poll_runtimes(cx));
+    assert_eq!(
+        app.mock.runtime_listings(),
+        before + 2,
+        "with none under way it lists"
+    );
+}
+
+fn h100_is_refused() -> Options {
+    Options {
+        failures: MockFailures {
+            not_entitled: vec![Accelerator::H100],
+            ..MockFailures::default()
+        },
+        ..Options::scenario(MockScenario::single())
+    }
 }
 
 #[gpui::test]
 fn a_suggested_name_follows_the_hardware_after_a_failed_attempt(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, h100_refused());
+    let mut app = TestApp::with(cx, h100_is_refused());
     open_new_session(&mut app);
     pick_hardware(&mut app, Accelerator::H100);
     let refused = name_field(&mut app);
     assert!(refused.starts_with("h100-"), "{refused}");
     app.click(NEW_SESSION_START);
-    let _ = failed_error(&mut app);
+    assert!(matches!(phase(&mut app), Some(ProvisionPhase::Failed(_))));
 
     app.click("new-session-change");
     assert_eq!(name_field(&mut app), refused);
@@ -1226,41 +1628,50 @@ fn a_suggested_name_follows_the_hardware_after_a_failed_attempt(cx: &mut TestApp
     assert!(shown.starts_with("t4-"), "{shown}");
 
     app.click(NEW_SESSION_START);
-    assert_eq!(ready_outcome(&mut app).name, shown);
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
+    assert_eq!(outcome.name, shown);
 }
 
 #[gpui::test]
 fn a_typed_name_survives_a_hardware_change_after_a_failed_attempt(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, h100_refused());
+    let mut app = TestApp::with(cx, h100_is_refused());
     open_new_session(&mut app);
     pick_hardware(&mut app, Accelerator::H100);
-    app.fill(|i| i.session_name.clone(), "my-experiment");
+    app.fill(|inputs| inputs.session_name.clone(), "my-experiment");
     app.click(NEW_SESSION_START);
-    let _ = failed_error(&mut app);
+    assert!(matches!(phase(&mut app), Some(ProvisionPhase::Failed(_))));
 
     app.click("new-session-change");
     pick_hardware(&mut app, Accelerator::T4);
     assert_eq!(name_field(&mut app), "my-experiment");
 
-    app.fill(|i| i.session_name.clone(), "");
+    app.fill(|inputs| inputs.session_name.clone(), "");
     app.click(NEW_SESSION_START);
-    assert!(ready_outcome(&mut app).name.starts_with("t4-"));
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
+    assert!(outcome.name.starts_with("t4-"), "{}", outcome.name);
 }
 
 #[gpui::test]
 fn an_emptied_name_field_after_a_failed_attempt_starts_under_a_suggested_name(
     cx: &mut TestAppContext,
 ) {
-    let mut app = TestApp::with(cx, h100_refused());
+    let mut app = TestApp::with(cx, h100_is_refused());
     open_new_session(&mut app);
     pick_hardware(&mut app, Accelerator::H100);
-    app.fill(|i| i.session_name.clone(), "my-experiment");
+    app.fill(|inputs| inputs.session_name.clone(), "my-experiment");
     app.click(NEW_SESSION_START);
-    let _ = failed_error(&mut app);
+    assert!(matches!(phase(&mut app), Some(ProvisionPhase::Failed(_))));
 
     app.click("new-session-change");
     app.fail(|_| {});
-    app.fill(|i| i.session_name.clone(), "");
+    app.fill(|inputs| inputs.session_name.clone(), "");
     app.click(NEW_SESSION_START);
-    assert!(ready_outcome(&mut app).name.starts_with("h100-"));
+    let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {
+        panic!("expected a ready runtime, got {:?}", phase(&mut app));
+    };
+    assert!(outcome.name.starts_with("h100-"), "{}", outcome.name);
 }
