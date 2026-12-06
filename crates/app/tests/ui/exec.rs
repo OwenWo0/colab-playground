@@ -41,6 +41,7 @@ fn activity(app: &mut TestApp<'_>) -> Value {
     ok(app, Command::Status)["activity"].clone()
 }
 
+/// Moves time on, one wait between asks at a time, until operation `id` has ended.
 fn run_to_end(app: &mut TestApp<'_>, id: &str) -> Value {
     let most = (MOCK_CODE_RUN.as_secs() / CODE_POLL.as_secs()) as usize + 2;
     for _ in 0..most {
@@ -83,6 +84,7 @@ fn code_runs_on_a_runtime_until_it_ends_with_its_output(cx: &mut TestAppContext)
     assert!(app.toasts().contains(&notice));
     assert_eq!(activity(&mut app), json!(["running_code"]));
 
+    // Started, and read once at once.
     app.settle();
     let started = op(&mut app, &id);
     assert_eq!(started["state"], "running");
@@ -167,6 +169,7 @@ fn cancelling_stops_the_code_and_ends_the_operation_as_cancelled(cx: &mut TestAp
     );
     assert_eq!(app.toasts().iter().filter(|t| **t == notice).count(), 1);
 
+    // Stopped without waiting for the next tick, then read once more.
     app.settle();
     let ended = op(&mut app, &id);
     assert_eq!(ended["state"], "cancelled", "{ended}");
@@ -243,6 +246,9 @@ fn code_is_refused_where_it_cannot_run(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn code_is_refused_on_a_runtime_the_app_cannot_reach_by_name(cx: &mut TestAppContext) {
+    // One a user started with the Colab CLI goes by its name there, which only the CLI's own
+    // state knows; one the CLI started before its account was added keeps a session name this
+    // app would not have given, which it does not pass to the CLI.
     let mut scenario = MockScenario::outside();
     scenario.runtimes.push(MockRuntime {
         account: 0,

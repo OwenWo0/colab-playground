@@ -26,6 +26,7 @@ use gpui::TestAppContext;
 
 use crate::support::{Options, TestApp};
 
+/// The version the mock announces: the next patch of this build.
 fn next_version() -> String {
     let current = Version::parse(update::CURRENT_VERSION).expect("semver");
     format!("{}.{}.{}", current.major, current.minor, current.patch + 1)
@@ -45,6 +46,7 @@ fn with_available(f: impl FnOnce(&mut MockFailures)) -> Options {
     })
 }
 
+/// The app with a newer release announced, the confirmation open from the banner.
 fn confirming(cx: &mut TestAppContext, f: impl FnOnce(&mut MockFailures)) -> TestApp<'_> {
     let mut app = TestApp::with(cx, with_available(f));
     app.advance(POLL_CHECK);
@@ -88,6 +90,7 @@ fn a_found_release_is_announced_once_and_stays_marked(cx: &mut TestAppContext) {
 #[gpui::test]
 fn after_a_restart_the_dismissed_release_is_not_announced_again(cx: &mut TestAppContext) {
     let version = next_version();
+    // What the earlier run saved: release found, then dismissed.
     let saved = format!(r#"{{ "update_latest": "{version}", "update_dismissed": "{version}" }}"#);
     let mut app = TestApp::with(cx, with_available(|_| {}).settings(saved));
     assert!(app.shown(UPDATE_MARK_SELECTOR));
@@ -249,6 +252,7 @@ fn settings_about_offers_the_same_action(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_cancelled_download_changes_nothing(cx: &mut TestAppContext) {
     let mut app = confirming(cx, |_| {});
+    // Preparing, then three download steps in.
     app.cancel_switch.arm(4);
     app.click(UPDATE_CONFIRM);
     assert_eq!(phase(&mut app), None);
@@ -265,6 +269,8 @@ fn a_click_outside_closes_the_confirmation_but_never_cancels_the_download(cx: &m
     assert_eq!(app.mock.update_installs(), 0);
 
     app.click(UPDATE_NOTICE_INSTALL);
+    // Drawn while it downloads: a headless backend call runs to its end only at the next
+    // settle, which comes after the click has been handled.
     app.update_and_draw(|s, cx| s.confirm_update(cx));
     assert!(app.shown("update-phase preparing"));
     app.click_outside_dialog();
@@ -285,6 +291,7 @@ fn escape_cancels_the_download_as_cancel_does(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_dialog_opens_again_only_once_a_cancelled_download_has_returned(cx: &mut TestAppContext) {
+    // The demo scenario has runtimes billing, so a quit asks first.
     let mut app = confirming(cx, |_| {});
     app.update_and_draw(|s, cx| {
         s.confirm_update(cx);
@@ -329,6 +336,7 @@ fn only_the_release_the_dialog_names_is_installed(cx: &mut TestAppContext) {
     let named =
         |app: &mut TestApp<'_>| app.read(|s, _| s.update_prompt().map(|p| p.version.clone()));
     assert_eq!(named(&mut app), Some(saved));
+    // A check finds another release while the dialog is open.
     app.update(|s, cx| s.check_updates_now(cx));
     app.click(UPDATE_CONFIRM);
     assert_eq!(app.mock.update_installs(), 0);
@@ -465,6 +473,7 @@ fn updating_waits_while_a_deployment_runs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_restart_quits_without_asking_again_once_the_update_is_in_place(cx: &mut TestAppContext) {
+    // The demo scenario has runtimes billing, which would otherwise open the quit prompt.
     let mut app = confirming(cx, |f| f.update_relaunch = true);
     app.click(UPDATE_CONFIRM);
     assert_eq!(app.mock.update_installs(), 1);

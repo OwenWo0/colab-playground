@@ -23,10 +23,12 @@ use gpui::TestAppContext;
 
 use crate::support::{Options, TestApp};
 
+/// A single account with nothing running, where `ready` runtimes had come up before.
 fn used(ready: u32) -> Options {
     Options::scenario(MockScenario::single()).settings(format!(r#"{{ "ready_count": {ready} }}"#))
 }
 
+/// A New session with the defaults, until it is ready; returns its name.
 fn start_session(app: &mut TestApp<'_>) -> String {
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
@@ -39,6 +41,7 @@ fn start_session(app: &mut TestApp<'_>) -> String {
     outcome.name
 }
 
+/// "Stop and end billing" on the runtime's card, confirmed.
 fn stop(app: &mut TestApp<'_>, label: &str) {
     app.go(Route::Sessions);
     app.click(&stop_selector(label));
@@ -192,7 +195,8 @@ fn it_decides_on_the_list_fetched_after_the_stop(cx: &mut TestAppContext) {
                 .map(|r| r.id.account.clone())
         })
         .expect("new session listed");
-    // Opened in the browser since the last listing: the list shown lacks it while it bills.
+    // Opened in the browser since the last listing: the list shown lacks it while it bills,
+    // as it lacks a runtime whose start finished during the stop.
     let elsewhere = app.mock.add_unmanaged_runtime(&account, Accelerator::T4);
     stop(&mut app, &name);
     assert!(!asking(&mut app));

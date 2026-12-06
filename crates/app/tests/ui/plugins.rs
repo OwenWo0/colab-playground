@@ -1,5 +1,6 @@
-//! Plugins over the headless mock: quick deploy, reconnect, stage failures, Drive consent,
-//! fixture install/remove, Overview visibility, unloadable folders, secrets, and target tracking.
+//! Plugins over the headless mock: quick deploy to a ready endpoint, a run failing at a stage,
+//! installing from a fixture folder (with the confirmation), a folder that fails to load,
+//! choosing what the Overview shows, secrets staying secret, and the link to the community list.
 
 use std::path::PathBuf;
 
@@ -156,6 +157,7 @@ fn install_fixture(app: &mut TestApp<'_>, dir: &tempfile::TempDir) {
     app.click(INSTALL_CONFIRM);
 }
 
+/// Quick deploy from the Overview: the run form opens pre-filled.
 fn open_deploy_form(app: &mut TestApp<'_>) {
     assert!(app.shown(&deploy_selector("llama-cpp")));
     app.click(&deploy_selector("llama-cpp"));
@@ -170,6 +172,8 @@ fn open_deploy_form_from_plugins(app: &mut TestApp<'_>) {
     assert_eq!(app.read(|s, _| s.plugin_view()), PluginView::Form);
 }
 
+/// Installs a plugin that asks for Google Drive and opens its run form; the folder is removed
+/// when what this returns is dropped.
 fn open_drive_form(app: &mut TestApp<'_>) -> tempfile::TempDir {
     let dir = fixture_dir(DRIVE_MANIFEST, "ls \"$PLUGIN_DRIVE_DIR\"\n");
     install_fixture(app, &dir);
@@ -186,6 +190,8 @@ fn new_session_name(app: &mut TestApp<'_>) -> String {
     app.read_root(|r, cx| r.inputs().run_session_name.read(cx).text().to_owned())
 }
 
+/// Allows access as the user would, at the first `times` consent pages a run on `session`
+/// waits on.
 fn allow_drive_access(app: &mut TestApp<'_>, session: String, times: usize) {
     let mock = app.mock.clone();
     let account = app
@@ -204,6 +210,7 @@ fn drive_step(app: &mut TestApp<'_>) -> Option<DriveStep> {
     app.read(|s, _| s.plugin_run()?.drive.as_ref().map(|d| d.step.clone()))
 }
 
+/// The run's log as the app keeps it: how many lines, the oldest and the newest.
 fn log_ends(app: &mut TestApp<'_>) -> (usize, String, String) {
     app.read(|s, _| {
         let log = &s.plugin_run().expect("run").log;
@@ -214,6 +221,8 @@ fn log_ends(app: &mut TestApp<'_>) -> (usize, String, String) {
     })
 }
 
+/// The copies the mock backend has staged of the plugin `id`. Tests share its staging folder,
+/// so a test looks for an id that only it installs.
 fn staged_copies(id: &str) -> Vec<PathBuf> {
     let staging =
         std::env::temp_dir().join(format!("colab-playground-mock-{}", std::process::id()));
@@ -242,12 +251,14 @@ fn lin_id(app: &mut TestApp<'_>) -> AccountId {
     .expect("lin@example.com")
 }
 
+/// Makes the demo's second account the active one.
 fn switch_to_lin(app: &mut TestApp<'_>) {
     let lin = lin_id(app);
     app.update(|s, cx| s.request_switch(lin, cx));
     app.update(|s, cx| s.confirm_switch(cx));
 }
 
+/// The run form on the demo's managed session, and that session.
 fn form_on_a100(app: &mut TestApp<'_>) -> RuntimeRef {
     app.go(Route::Plugins);
     app.click("plugin-run llama-cpp");
@@ -379,6 +390,7 @@ fn a_long_log_keeps_its_newest_lines_whatever_adds_them(cx: &mut TestAppContext)
     app.click(RUN_START);
     let _ = ready_run(&mut app);
 
+    // One event with more lines than are kept, as a poll of short lines brings.
     let batch = RUN_LOG_LINES_KEPT + 3;
     app.update(|s, cx| {
         let lines = (0..batch).map(|i| format!("line {i}")).collect();
@@ -544,6 +556,7 @@ fn a_plugin_from_a_folder_is_installed_after_confirming(cx: &mut TestAppContext)
         .update(|_, cx| i18n::tr_args(cx, keys::PLUGIN_INSTALLED, &[("name", "Hello web server")]));
     assert!(app.toasts().contains(&installed));
 
+    // It can be removed (after confirming); built-in plugins cannot.
     app.click("plugin-remove hello-web");
     app.click(REMOVE_CONFIRM);
     assert!(app.read(|s, _| s.plugin("hello-web").is_none()));
@@ -713,6 +726,8 @@ fn a_click_outside_does_not_stop_the_check(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.go(Route::Plugins);
 
+    // Drawn while it checks: a headless backend call runs to its end only at the next settle,
+    // which comes after the click has been handled.
     app.update_and_draw(|s, cx| s.inspect_plugin(folder, cx));
     assert!(matches!(
         app.overlay(),
@@ -763,6 +778,7 @@ fn secrets_never_show_up_anywhere(cx: &mut TestAppContext) {
     const TOKEN: &str = "hf_token-secret-0815";
     let mut app = TestApp::scenario(cx, MockScenario::single());
 
+    // The Hugging Face token: saved from the masked field, which is then emptied.
     app.go(Route::Plugins);
     app.fill(|i| i.hf_token.clone(), TOKEN);
     app.click("hf-token-save");
@@ -838,7 +854,7 @@ fn cancelling_a_deployment_leaves_nothing_billing(cx: &mut TestAppContext) {
     let mut app = TestApp::scenario(cx, MockScenario::single());
     open_deploy_form(&mut app);
     fill_field(&mut app, "repo", REPO);
-    // Wait 2 is the hardware probe after a VM has been allocated.
+    // Wait 2 of the run is the hardware probe of its fresh session: a VM exists by then.
     app.cancel_switch.arm(2);
     app.click(RUN_START);
     assert_eq!(run_phase(&mut app), Some(RunPhase::Cancelled));
@@ -940,6 +956,7 @@ fn a_target_left_on_another_account_is_not_called_ended(cx: &mut TestAppContext)
     let mut app = TestApp::new(cx);
     form_on_a100(&mut app);
     switch_to_lin(&mut app);
+    // It cannot be run on from here, and the form does not say it has ended.
     assert!(app.runtime_names().contains(&"a100-7f3a".to_owned()));
     assert_eq!(form_target(&mut app), None);
     assert_eq!(

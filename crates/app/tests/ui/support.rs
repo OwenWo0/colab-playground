@@ -132,12 +132,15 @@ impl<'a> TestApp<'a> {
         app
     }
 
+    /// Moves virtual time on: the mock's clock and gpui's test clock together (so the usage
+    /// poller wakes), then settles.
     pub fn advance(&mut self, by: Duration) {
         self.clock.advance(by);
         self.cx.executor().advance_clock(by);
         self.settle();
     }
 
+    /// Replaces the mock's failure switches (all but `cli_missing` act at once).
     pub fn fail(&mut self, f: impl FnOnce(&mut MockFailures)) {
         let mut failures = MockFailures::default();
         f(&mut failures);
@@ -195,7 +198,9 @@ impl<'a> TestApp<'a> {
         assert_eq!(self.route(), route);
     }
 
-    /// Clicks the scrim halfway between the window's left edge and the centred dialog.
+    /// A left click on the scrim of the open dialog, halfway between the window's left edge and
+    /// the dialog, then settles. Dialogs are centred; the title strip and toasts, drawn over the
+    /// scrim, keep to the top and the corners.
     pub fn click_outside_dialog(&mut self) {
         let at = self.cx.update(|window, cx| {
             let viewport = window.viewport_size();
@@ -253,6 +258,8 @@ impl<'a> TestApp<'a> {
         self.cx.update(|_, cx| read(state.read(cx), cx))
     }
 
+    /// Changes the app state without settling or drawing: in a headless test a frame can run
+    /// backend calls in flight to their end.
     pub fn update_now<R>(
         &mut self,
         update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
@@ -261,6 +268,7 @@ impl<'a> TestApp<'a> {
         self.cx.update(|_, cx| state.update(cx, update))
     }
 
+    /// Changes the app state as a view would, then settles.
     pub fn update<R>(
         &mut self,
         update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
@@ -270,7 +278,8 @@ impl<'a> TestApp<'a> {
         result
     }
 
-    /// Updates state and draws a frame without running the executor, so in-flight work stays visible.
+    /// Applies `update` to the app state and draws a frame without running the executor, so
+    /// a state that pending work (a listing in flight) ends at the next settle can be seen.
     pub fn update_and_draw<R>(
         &mut self,
         update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
@@ -412,7 +421,9 @@ fn start(cx: &mut TestAppContext, options: Options) -> Started {
     }
 }
 
-/// App state just after launch without a window, so start-up loads remain pending.
+/// The app's state just after launch, without a window: the environment check, accounts and
+/// runtimes are all still pending until `cx.run_until_parked()`. For start-up behaviour a
+/// window would hide (opening one runs the executor).
 pub struct Launch {
     pub state: Entity<AppState>,
     _config: Option<TempDir>,
@@ -455,17 +466,23 @@ fn leak(selector: &str) -> &'static str {
     Box::leak(selector.to_owned().into_boxed_str())
 }
 
-/// Cancels the backend call at its `n`th wait on the mock clock (1 = next).
+/// Cancels the backend call that makes the `n`th wait on the mock's clock after
+/// [`CancelSwitch::arm`], as if the user pressed Cancel at that moment. Headless backend calls
+/// run to completion in one go, so a click cannot land in the middle of one; the call's own
+/// token reaches `Clock::sleep`, which is where this flips it.
 #[derive(Clone, Default)]
 pub struct CancelSwitch(Arc<std::sync::atomic::AtomicUsize>);
 
 impl CancelSwitch {
+    /// Cancels at the `n`th wait from now (1 = the next one).
     pub fn arm(&self, n: usize) {
         self.0.store(n, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
-/// Runs a callback on each wait on the mock clock until it returns true.
+/// Runs a step at each wait on the mock's clock, until the step says it is done, as a person who
+/// acts while a backend call waits on them (such as allowing access to Google Drive). Headless
+/// calls run to completion in one go, so a click cannot land in the middle of one.
 #[derive(Clone, Default)]
 pub struct WaitHook(Arc<std::sync::Mutex<Option<WaitStep>>>);
 
@@ -503,6 +520,7 @@ impl colab_playground_core::clock::Clock for SwitchedClock {
         let left = self.switch.0.load(Ordering::SeqCst);
         if left > 0 {
             self.switch.0.store(left - 1, Ordering::SeqCst);
+            // As for a real click, a cancel after the call's point of no return does not apply.
             if left == 1 && cancel.cancel() {
                 return Err(colab_playground_core::Error::cancelled());
             }

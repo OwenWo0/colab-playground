@@ -169,6 +169,7 @@ pub(crate) fn cancel(id: &str, yes: bool) -> Command {
     Command::Cancel(CancelArgs { id: id.into(), yes })
 }
 
+/// The operation in an answer, and its id.
 pub(crate) fn followed(response: Response) -> (Value, String) {
     let op = data(response)["operation"].clone();
     let id = op["id"].as_str().expect("an id").to_owned();
@@ -189,6 +190,7 @@ fn listed_names(app: &mut TestApp<'_>) -> Vec<String> {
         .collect()
 }
 
+/// A runtime as `sessions` lists it.
 fn listed_runtime(app: &mut TestApp<'_>, label: &str) -> Value {
     listed(app)
         .into_iter()
@@ -196,6 +198,7 @@ fn listed_runtime(app: &mut TestApp<'_>, label: &str) -> Value {
         .unwrap_or_else(|| panic!("{label} is listed"))
 }
 
+/// The endpoint of the demo's runtime opened in the browser, which has no name.
 fn browser_runtime(app: &mut TestApp<'_>) -> String {
     listed(app)
         .iter()
@@ -205,6 +208,7 @@ fn browser_runtime(app: &mut TestApp<'_>) -> String {
         .to_owned()
 }
 
+/// The id of the listed runtime with session name `name`.
 fn runtime_ref(app: &mut TestApp<'_>, name: &str) -> RuntimeRef {
     app.read(|state, _| {
         state
@@ -243,6 +247,7 @@ fn toast_with(app: &mut TestApp<'_>, key: &str, args: &[(&str, &str)]) -> gpui::
     app.cx.update(|_, cx| i18n::tr_args(cx, key, args))
 }
 
+/// Seconds from the app's clock to `label`'s auto-stop, from one `sessions` answer.
 fn seconds_left(app: &mut TestApp<'_>, label: &str) -> u64 {
     let answer = ok(app, Command::Sessions);
     let now = answer["now"].as_u64().expect("the app's clock");
@@ -259,7 +264,8 @@ fn set_runtime_limit(app: &mut TestApp<'_>, limit: Duration) {
     app.update(|state, cx| state.update_defaults(|d| d.max_runtime = Some(limit), cx));
 }
 
-/// Runs pending tasks one at a time until operation `id` leaves `"running"`, before follow-up listings run.
+/// Runs pending work one task at a time until operation `id` has ended, and no further, so
+/// what its end set going (the listing an extension asks for) has not run yet.
 fn run_until_ended(app: &mut TestApp<'_>, id: &str) -> Value {
     const MOST_TASKS: usize = 1000;
     for _ in 0..MOST_TASKS {
@@ -275,6 +281,7 @@ fn run_until_ended(app: &mut TestApp<'_>, id: &str) -> Value {
     panic!("{id} still runs after {MOST_TASKS} tasks");
 }
 
+/// Owns a fresh folder and serves requests from `app`, as `main` and `app::run` do.
 fn serving(app: &mut TestApp<'_>) -> (TempDir, Owner) {
     let dir = tempfile::tempdir().expect("a temp dir");
     let Claim::Owner(mut owner) =
@@ -439,6 +446,7 @@ fn a_runtime_started_with_the_cli_is_shown_by_its_name_there(cx: &mut TestAppCon
         .find(|r| r["label"] == "L4")
         .expect("browser runtime");
     assert_eq!(browser.get("started_at"), Some(&Value::Null));
+    // A command takes the name the window shows, as it takes a session name.
     let preview = ok(&mut app, stop("finetune", None, false));
     assert_eq!(
         preview["preview"]["runtime"]["id"]["endpoint"],
@@ -648,6 +656,8 @@ fn changes_are_a_second_step_in_settings(cx: &mut TestAppContext) {
     assert_eq!(err(&mut app, start(None, None, false)), Code::ChangesOff);
 }
 
+/// The file can hold this: one copy of the app allowed changes, and another that had loaded
+/// before turned control off, which writes that one field.
 #[gpui::test]
 fn allowing_control_never_brings_back_an_older_yes_to_changes(cx: &mut TestAppContext) {
     let left_over = r#"{ "allow_cli_control": false, "allow_cli_changes": true }"#;
@@ -703,6 +713,7 @@ fn a_preview_says_what_would_happen_and_changes_nothing(cx: &mut TestAppContext)
         Value::Null
     );
 
+    // Colab picks an A100's card: a figure for each, and the single one is the highest known.
     let a100 = ok(&mut app, start(Some(Accelerator::A100), None, false));
     assert_eq!(
         a100["preview"]["estimated_rates"],
@@ -720,6 +731,7 @@ fn a_preview_says_what_would_happen_and_changes_nothing(cx: &mut TestAppContext)
     assert!(listed(&mut app).is_empty());
     assert!(app.toasts().is_empty());
 
+    // Started under the name the preview showed.
     let (started, _) = followed(ask(&mut app, start(Some(Accelerator::T4), None, true)));
     assert_eq!(started["runtime"]["name"], name.as_str());
 }
@@ -761,6 +773,7 @@ fn a_start_shows_in_the_window_and_ends_in_a_listed_runtime(cx: &mut TestAppCont
     assert!(started["started_at"].is_u64());
     assert_eq!(started["ended_at"], Value::Null);
 
+    // The window's own start: its progress, the quit prompt and the status all know of it.
     assert!(app.read(|s, _| s.is_provisioning() && s.billing().provisioning));
     assert_eq!(
         app.read(|s, _| s
@@ -839,6 +852,7 @@ fn a_start_that_fails_is_a_failed_operation(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_programs_stop_does_not_ask_for_a_star(cx: &mut TestAppContext) {
+    // Due to ask: after the user's own stop with nothing left billing, the prompt would open.
     let settings = r#"{ "allow_cli_control": true, "allow_cli_changes": true, "ready_count": 5 }"#;
     let mut app = TestApp::with(
         cx,
@@ -849,6 +863,7 @@ fn a_programs_stop_does_not_ask_for_a_star(cx: &mut TestAppContext) {
     assert!(listed(&mut app).is_empty());
     assert!(app.overlay().is_none());
 
+    // The same again, stopped in the window: then it asks.
     ask(&mut app, start(None, Some("another"), true));
     app.settle();
     let target = runtime_ref(&mut app, "another");
@@ -889,6 +904,8 @@ fn cancelling_a_start_leaves_no_runtime_behind(cx: &mut TestAppContext) {
 fn a_cancel_in_the_window_shows_on_the_operation(cx: &mut TestAppContext) {
     let mut app = with_changes(cx, MockScenario::single());
     // Wait 1 is in `create`; wait 2 is the hardware probe with a VM allocated.
+    // Wait 1 is in `create`, before the VM exists; wait 2 is the hardware probe, with a VM
+    // allocated: the window's Cancel lands there.
     app.cancel_switch.arm(2);
     let (_, id) = followed(ask(&mut app, start(Some(Accelerator::A100), None, true)));
     app.settle();
@@ -956,6 +973,7 @@ fn stop_reaches_every_runtime_sessions_lists(cx: &mut TestAppContext) {
 
     let endpoint = browser_runtime(&mut app);
     let (_, id) = followed(ask(&mut app, stop(&endpoint, None, true)));
+    // By its session name, now that it is the only one.
     let (_, by_name) = followed(ask(&mut app, stop("cpu-0b5e", None, true)));
     app.settle();
     for id in [id, by_name] {
@@ -1071,6 +1089,7 @@ fn a_start_is_refused_at_the_limit_while_accounts_change_or_the_app_closes(
     );
 
     let lin = account_id(&mut app, "lin@example.com");
+    // The switch dialog open, not confirmed yet: a start could otherwise run under the switch.
     app.update(|s, cx| s.request_switch(lin.clone(), cx));
     assert_eq!(
         err(&mut app, start(None, None, true)),
@@ -1183,6 +1202,8 @@ fn an_extension_moves_the_auto_stop_as_the_card_does(cx: &mut TestAppContext) {
 fn an_extension_the_runtime_could_not_take_says_so(cx: &mut TestAppContext) {
     let mut app = with_changes(cx, MockScenario::demo());
     let a100 = runtime_ref(&mut app, "a100-7f3a");
+    // Cancelled, then set again in the window while the watchdog cannot start: the stop is
+    // the app's alone.
     app.update(|s, cx| s.cancel_auto_stop(a100.clone(), cx));
     app.fail(|f| f.watchdog_restart_fails = true);
     app.update(|s, cx| s.set_auto_stop(a100, cx));
@@ -1201,6 +1222,8 @@ fn an_extension_waits_until_no_more_than_one_is_left(cx: &mut TestAppContext) {
     app.go(Route::Sessions);
     let left = seconds_left(&mut app, "a100-7f3a");
 
+    // Extend adds the runtime limit; a second less than what is left is less than one
+    // extension's worth.
     set_runtime_limit(&mut app, Duration::from_secs(left - 1));
     assert_eq!(
         err(&mut app, extend("a100-7f3a", None, false)),
@@ -1215,6 +1238,7 @@ fn an_extension_waits_until_no_more_than_one_is_left(cx: &mut TestAppContext) {
     app.settle();
     assert_eq!(seconds_left(&mut app, "a100-7f3a"), left);
 
+    // Exactly what is left is one extension's worth.
     set_runtime_limit(&mut app, Duration::from_secs(left));
     assert_eq!(
         ok(&mut app, extend("a100-7f3a", None, false))["preview"]["extend_by"],
@@ -1231,6 +1255,8 @@ fn an_extension_waits_until_no_more_than_one_is_left(cx: &mut TestAppContext) {
     assert_eq!(seconds_left(&mut app, "a100-7f3a"), 3 * left);
 }
 
+/// The listing is read again only after an extension succeeds, so a second one asked before
+/// that passes the check at the request; core reads the time left again and refuses it.
 #[gpui::test]
 fn an_extension_the_listing_does_not_show_yet_still_counts(cx: &mut TestAppContext) {
     let mut app = with_changes(cx, MockScenario::demo());
@@ -1301,6 +1327,7 @@ fn an_extension_is_refused_where_the_card_offers_none(cx: &mut TestAppContext) {
     app.settle();
 
     let lin = account_id(&mut app, "lin@example.com");
+    // The switch dialog lists the forwards that will close as they were when it opened.
     app.update(|s, cx| s.request_switch(lin, cx));
     assert_eq!(
         err(&mut app, forward("t4-91c2", None, None, false)),
@@ -1521,6 +1548,8 @@ fn an_auto_stop_is_set_only_where_there_is_none(cx: &mut TestAppContext) {
     assert_eq!(ended["outcome"]["auto_stop_on_runtime_at"], Value::Null);
 }
 
+/// The listing is read again only after an auto-stop is set, so a second one asked before that
+/// passes the check at the request; core finds the auto-stop and refuses it.
 #[gpui::test]
 fn an_auto_stop_the_listing_does_not_show_yet_still_counts(cx: &mut TestAppContext) {
     let mut app = with_changes(cx, MockScenario::demo());
@@ -1622,12 +1651,15 @@ fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
             .all(|a| a["error"].is_object())
     );
 
+    // An account whose runtimes could not be listed may have some the round checks.
     app.fail(|f| f.unlisted_accounts = vec!["lin@example.com".into()]);
     run_ok(&mut app, refresh(true));
     let preview = ok(&mut app, refresh(false));
     assert_eq!(preview["preview"]["guard_round"], true);
     assert_eq!(preview["preview"]["guarded"], Value::Null, "{preview}");
 
+    // Nothing listed that the app manages, and still a round: it checks what the app started
+    // on the accounts that could not be listed.
     app.fail(|f| f.unlisted_accounts = vec!["ada@example.com".into(), "lin@example.com".into()]);
     app.update(|s, cx| s.load_runtimes(cx));
     let preview = ok(&mut app, refresh(false));
@@ -1691,6 +1723,7 @@ fn a_switch_goes_through_the_windows_own_switch(cx: &mut TestAppContext) {
     );
 
     let lin_id = account_id(&mut app, "lin@example.com");
+    // The window's own dialog holds what it lists.
     app.update(|s, cx| s.request_switch(lin_id, cx));
     assert_eq!(
         err(&mut app, switch_account("lin@example.com", true)),
@@ -1757,6 +1790,7 @@ fn a_switch_goes_through_the_windows_own_switch(cx: &mut TestAppContext) {
         true
     );
 
+    // A start under way is let end first, as the window does.
     let (_, start_id) = followed(ask(&mut app, start(Some(Accelerator::None), None, true)));
     assert_eq!(
         err(&mut app, switch_account("ada@example.com", true)),

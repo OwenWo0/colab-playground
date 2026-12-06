@@ -1,5 +1,6 @@
-//! Sessions over the headless mock: provisioning, stopping across accounts, forwards,
-//! cost guard, auto-stop, and quitting while billing.
+//! Sessions over the headless mock: provisioning (retry to an 80 GB A100, not entitled,
+//! session limit, cancel), stopping any runtime on any account, forwards, the cost guard and
+//! quitting with runtimes still billing.
 
 use std::time::{Duration, SystemTime};
 
@@ -141,6 +142,7 @@ fn watchdog_armed(app: &mut TestApp<'_>, name: &str) -> Option<bool> {
         .map(|w| w.armed)
 }
 
+/// Time until `name`'s auto-stop, on the mock's clock.
 fn time_left(app: &mut TestApp<'_>, name: &str) -> Option<Duration> {
     let now = Backend::now(&app.mock);
     runtime_by_name(app, name)?
@@ -274,6 +276,8 @@ fn changing_options_after_a_failure_shows_the_form_from_its_top(cx: &mut TestApp
 
 #[gpui::test]
 fn the_session_limit_is_explained_before_starting(cx: &mut TestAppContext) {
+    // The demo's active account already has two named sessions (the default cap is 2), plus a
+    // runtime opened in the browser that does not count.
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
@@ -297,6 +301,7 @@ fn the_session_limit_is_explained_before_starting(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_limit_error_from_core_offers_settings_and_sessions(cx: &mut TestAppContext) {
+    // Core still enforces the cap (e.g. when the list was stale): the same explanation shows.
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
     app.update(|s, cx| {
@@ -352,6 +357,7 @@ fn a_second_runtime_starts_while_the_first_is_still_starting(cx: &mut TestAppCon
         );
         assert!(s.session_limit_reached().is_none());
         s.edit_new_session(|spec| spec.accelerator = Accelerator::T4, cx);
+        // Not under the name of the start under way: the CLI would keep one record of the two.
         s.start_provision("first".into(), cx);
         let refused = s.new_session().map(|ns| ns.phase.clone());
         assert!(
@@ -369,6 +375,7 @@ fn a_second_runtime_starts_while_the_first_is_still_starting(cx: &mut TestAppCon
                 ("second".to_owned(), ProvisionPhase::Running)
             ]
         );
+        // Each has its own Cancel: cancelling one leaves the other going.
         let first = s.starts()[0].id;
         s.cancel_start(first, cx);
         assert!(s.is_cancelling_start(first));
@@ -564,6 +571,8 @@ fn any_runtime_on_any_account_can_be_stopped(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.go(Route::Sessions);
     let names = app.runtime_names();
+    // A managed session, a runtime opened in the browser (no name: shown by its hardware),
+    // and a session on the other account.
     for label in ["a100-7f3a", "L4", "cpu-0b5e"] {
         assert!(names.contains(&label.to_owned()), "{label} in {names:?}");
         app.click(&stop_selector(label));
@@ -631,6 +640,7 @@ fn the_guard_warns_then_stops_as_time_passes(cx: &mut TestAppContext) {
         Some(Duration::from_secs(2 * 3600))
     );
 
+    // 100 of 120 minutes: past 80 %.
     app.advance(Duration::from_secs(100 * 60));
     let warnings = app.read(|s, _| s.guard_warnings(&a100).to_vec());
     assert!(
@@ -665,6 +675,8 @@ fn the_guard_warns_then_stops_as_time_passes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &mut TestAppContext) {
+    // The one runtime the app manages is on ada@example.com; lin@example.com is listed and has
+    // none, so a list that leaves ada@example.com out shows nothing the app manages.
     let scenario = MockScenario {
         accounts: vec![
             MockAccount {
@@ -707,6 +719,7 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
 #[gpui::test]
 fn closing_with_nothing_billing_just_quits(cx: &mut TestAppContext) {
     let app = TestApp::scenario(cx, MockScenario::single());
+    // The app quits rather than letting the window be removed.
     assert!(!app.cx.simulate_close());
     app.cx.run_until_parked();
     assert!(
@@ -875,6 +888,8 @@ fn extend_adds_to_the_time_left(cx: &mut TestAppContext) {
     assert!(app.toasts().contains(&toast));
 }
 
+/// An extension the listing on screen does not show yet (the Extend button is free again as
+/// soon as its call returns, before the list is read again) is not lost to the next one.
 #[gpui::test]
 fn extend_adds_to_an_extension_the_listing_does_not_show_yet(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
@@ -938,6 +953,8 @@ fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &m
         let form = app.bounds(NEW_SESSION_FORM).expect("form");
         let start = app.bounds(NEW_SESSION_START).expect("start");
         let reach = form_scroll(&mut app).max_offset().y;
+        // Only the form scrolls: the dialog's own body would clip it into the gap above
+        // the actions (20 px), and the dialog keeps its 32 px margin to the window.
         assert!(start.top() - form.bottom() >= px(19.5), "{width}x{height}");
         assert!(
             start.bottom() + px(24.0) <= px(height - 32.0) + px(0.5),
@@ -953,6 +970,7 @@ fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &m
     let form = app.bounds(NEW_SESSION_FORM).expect("form");
     wheel(&mut app, form, -120.0);
     assert!(form_scroll(&mut app).offset().y < px(0.0));
+    // Start ends where the content does; the card's padding beyond it is 24 px.
     let thumb = app.bounds("scrollbar-thumb").expect("scrollbar");
     let start = app.bounds(NEW_SESSION_START).expect("start");
     assert!(
@@ -995,6 +1013,7 @@ fn the_forward_dialog_with_an_error_scrolls_inside_a_dialog_that_fits_the_window
             && thumb.bottom() <= body.bottom()
     );
 
+    // A taller window gives the body room until the error and every field fit.
     app.resize(size(px(880.0), px(780.0)));
     let tall = app.bounds(FORWARD_BODY).expect("body");
     let error = app.bounds("error-forward").expect("error");
@@ -1019,6 +1038,7 @@ fn turning_on_a_limit_at_the_bottom_of_the_form_scrolls_its_value_into_view(
     let control = app.bounds(&idle).expect("idle");
     assert!(control.bottom() <= form.bottom());
     let before = scroll.offset().y;
+    // The switch leads its control.
     click_at(app.cx, point(control.left() + px(10.0), control.center().y));
     assert_eq!(
         app.read(|s, _| s
@@ -1046,6 +1066,7 @@ fn the_generated_name_follows_the_chosen_hardware(cx: &mut TestAppContext) {
     let third = name_field(&mut app);
     assert!(third.starts_with("cpu-"));
 
+    // An edit that leaves the hardware alone leaves the name alone.
     app.click(&field_selector("high_mem"));
     assert!(app.read(|s, _| s.new_session().is_some_and(|ns| ns.spec.high_mem)));
     assert_eq!(name_field(&mut app), third);
@@ -1062,6 +1083,7 @@ fn a_typed_name_survives_a_hardware_change(cx: &mut TestAppContext) {
     pick_hardware(&mut app, Accelerator::T4);
     assert_eq!(name_field(&mut app), "my-experiment");
 
+    // An emptied field starts the session under a name made for the hardware chosen since.
     app.fill(|i| i.session_name.clone(), "");
     app.click(NEW_SESSION_START);
     assert!(ready_outcome(&mut app).name.starts_with("t4-"));
@@ -1086,6 +1108,7 @@ fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
     let published = published_rate(Accelerator::T4, false, None).unwrap();
     assert_ne!(published, mock_rate(Accelerator::T4));
 
+    // Nothing ran yet: the figure is the one other users published.
     open_new_session(&mut app);
     pick(&mut app, Accelerator::T4);
     shows(&mut app, published);
@@ -1093,6 +1116,8 @@ fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
     let _ = ready_outcome(&mut app);
     app.update(|s, cx| s.close_overlay(cx));
 
+    // The T4 is the account's only runtime, so the account's burn rate is its own and
+    // replaces the published figure; hardware that never ran keeps the published one.
     open_new_session(&mut app);
     pick(&mut app, Accelerator::T4);
     shows(&mut app, mock_rate(Accelerator::T4));
@@ -1113,6 +1138,7 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
             spec.min_vram_mib = min_vram_mib;
         });
     };
+    // Whether the row has the line of the card of `gib` GB at `rate` (`None`: not known).
     let card = |app: &mut TestApp<'_>, gib: u32, rate: Option<f64>| {
         let line = app.cx.update(|_, cx| {
             let rate = match rate {
@@ -1130,6 +1156,7 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
     };
     let published = |high_mem, gib| published_rate(Accelerator::A100, high_mem, Some(gib));
 
+    // Colab picks the card, and other users published one card for each machine shape.
     open_new_session(&mut app);
     pick(&mut app, false, None);
     assert!(card(&mut app, 40, published(false, 40)));
@@ -1137,10 +1164,12 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
     pick(&mut app, true, None);
     assert!(card(&mut app, 40, None));
     assert!(card(&mut app, 80, published(true, 80)));
+    // A minimum that only the 80 GB card meets leaves that card.
     pick(&mut app, false, Some(70_000));
     assert!(card(&mut app, 80, None));
     assert!(!card(&mut app, 40, published(false, 40)));
 
+    // The mock's first A100 has 40 GB: what it burns alone stands for that card only.
     pick(&mut app, false, None);
     app.click(NEW_SESSION_START);
     let _ = ready_outcome(&mut app);
@@ -1156,6 +1185,7 @@ fn a_refresh_asked_for_during_a_listing_lists_once_more(cx: &mut TestAppContext)
     let mut app = TestApp::scenario(cx, MockScenario::single());
     let before = app.mock.runtime_listings();
     app.update(|s, cx| {
+        // The first begins; it may read an account before the change behind the others.
         s.load_runtimes(cx);
         s.load_runtimes(cx);
         s.load_runtimes(cx);
@@ -1170,6 +1200,7 @@ fn the_periodic_listing_asks_for_no_other(cx: &mut TestAppContext) {
     let before = app.mock.runtime_listings();
     app.update(|s, cx| {
         s.load_runtimes(cx);
+        // Polls that come due while a slow listing runs: it serves them.
         s.poll_runtimes(cx);
         s.poll_runtimes(cx);
     });

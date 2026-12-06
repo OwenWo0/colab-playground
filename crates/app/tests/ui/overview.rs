@@ -124,7 +124,7 @@ fn an_install_that_still_misses_colab_points_to_settings(cx: &mut TestAppContext
     assert!(app.shown(INSTALL_LOG_SELECTOR));
     assert!(app.shown(INSTALL_SELECTOR));
 
-    // Until the check ends, the step waits for it instead of warning.
+    // What Check again runs: until the check ends, the step waits for it instead of warning.
     app.update_and_draw(|s, cx| s.check_environment(cx));
     assert!(app.read(|s, _| s.is_busy(Op::Environment)));
     assert!(!app.shown(INSTALL_NOT_FOUND_SELECTOR));
@@ -135,6 +135,7 @@ fn an_install_that_still_misses_colab_points_to_settings(cx: &mut TestAppContext
     assert_eq!(app.route(), Route::Settings);
     assert!(host_comes_first(&mut app));
 
+    // The user put the folder on PATH meanwhile.
     app.fail(|_| {});
     app.go(Route::Overview);
     app.click(CHECK_AGAIN_SELECTOR);

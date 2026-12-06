@@ -1,6 +1,9 @@
 //! Closing before the app knows what runs: the quit prompt waits for the check, then quits if
 //! nothing bills, or stays and shows what bills or that the app could not check.
 //!
+//! A close while a listing refreshes the list shown waits for that listing in the same way.
+//! Once "Stop all" is under way, a click outside the prompt does not interrupt it.
+//!
 //! Start-up runs without a window (`Launch`), since opening one runs the executor and the
 //! start-up loads would arrive first. The prompt's wording is checked in a window, closing
 //! after a failed listing (the close lists again and waits for that).
@@ -40,6 +43,7 @@ fn two_idle_accounts() -> MockScenario {
     }
 }
 
+/// Closes the app right after launch, before anything it checks has arrived.
 fn close_at_launch(cx: &mut TestAppContext, state: &Entity<AppState>) {
     state.update(cx, |s, cx| {
         assert!(s.billing().checking);
@@ -49,6 +53,7 @@ fn close_at_launch(cx: &mut TestAppContext, state: &Entity<AppState>) {
     });
 }
 
+/// The app with a failed listing, then `next_failures` for the listing the close starts.
 fn close_after_failed_listing(
     cx: &mut TestAppContext,
     scenario: MockScenario,
@@ -66,6 +71,8 @@ fn close_after_failed_listing(
     app
 }
 
+/// Closes the app while a listing refreshes a list that shows nothing billing, drawn before
+/// that listing arrives.
 fn close_during_refresh(app: &mut TestApp<'_>) {
     assert_eq!(app.read(|s, _| s.billing()), Default::default());
     app.update_and_draw(|s, cx| {
@@ -77,6 +84,7 @@ fn close_during_refresh(app: &mut TestApp<'_>) {
     assert!(app.shown(QUIT_CHECKING));
 }
 
+/// Two accounts with nothing running, and a list that could not read the second.
 fn with_an_account_not_listed(cx: &mut TestAppContext) -> TestApp<'_> {
     let mut app = TestApp::with(
         cx,
@@ -88,6 +96,8 @@ fn with_an_account_not_listed(cx: &mut TestAppContext) -> TestApp<'_> {
     app
 }
 
+/// Closes the app while a listing refreshes a list that lacks an account, drawn before that
+/// listing arrives: the prompt says it is checking, not that it could not check.
 fn close_during_incomplete_refresh(app: &mut TestApp<'_>) {
     app.update_and_draw(|s, cx| {
         s.load_runtimes(cx);
@@ -161,6 +171,7 @@ fn closing_while_the_first_listing_runs_waits_for_that_one_only(cx: &mut TestApp
     app.fail(|_| {});
     let before = app.mock.runtime_listings();
     app.update(|s, cx| {
+        // No list yet and a listing on its way, as at launch.
         s.load_runtimes(cx);
         s.request_quit(cx);
         assert!(quit_prompt(s).expect("prompt waits").waiting);
@@ -193,6 +204,7 @@ fn the_prompt_says_when_it_could_not_check(cx: &mut TestAppContext) {
     assert!(!app.read(|s, _| s.quit_approved()));
     assert!(app.shown(QUIT_UNCHECKED));
     assert!(!app.shown(QUIT_CHECKING));
+    // The same choices: "Stop all" lists again first, and says so when that fails too.
     app.click(QUIT_STOP_ALL);
     assert!(!app.read(|s, _| s.quit_approved()));
     assert!(app.shown("quit-failure"));
@@ -215,6 +227,7 @@ fn a_later_listing_that_finds_nothing_still_quits(cx: &mut TestAppContext) {
         f.runtimes_listing_fails = true
     });
     assert!(app.shown(QUIT_UNCHECKED));
+    // Any later listing (a refresh, or the one after a failed "Stop all") settles it too.
     app.fail(|_| {});
     app.update(|s, cx| s.load_runtimes(cx));
     assert!(app.read(|s, _| s.quit_approved()));
@@ -241,6 +254,7 @@ fn while_checking_the_prompt_says_it_closes_by_itself(cx: &mut TestAppContext) {
     );
     app.fail(|_| {});
     assert!(!app.cx.simulate_close());
+    // Drawn before the fresh listing arrives.
     app.draw_now();
     assert!(app.shown(QUIT_CHECKING));
     assert!(!app.shown(QUIT_UNCHECKED));
@@ -262,6 +276,7 @@ fn closing_during_a_refresh_that_finds_a_runtime_keeps_the_prompt(cx: &mut TestA
     let account = app
         .read(|s, _| s.accounts().ready().and_then(|v| v.active.clone()))
         .expect("active account");
+    // Billing, and not in the list shown yet: like a runtime whose start has just finished.
     app.mock.add_unmanaged_runtime(&account, Accelerator::T4);
     close_during_refresh(&mut app);
     app.settle();
@@ -312,6 +327,7 @@ fn closing_during_a_refresh_lists_what_is_already_known(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn a_click_outside_does_not_interrupt_stop_all(cx: &mut TestAppContext) {
+    // The demo scenario has runtimes billing, so a quit asks first.
     let mut app = TestApp::new(cx);
     app.update(|s, cx| s.request_quit(cx));
     assert!(app.read(|s, _| quit_prompt(s).is_some()));
@@ -319,6 +335,8 @@ fn a_click_outside_does_not_interrupt_stop_all(cx: &mut TestAppContext) {
     assert!(app.read(|s, _| quit_prompt(s).is_none() && !s.quit_approved()));
 
     app.update(|s, cx| s.request_quit(cx));
+    // Drawn while it stops: a headless backend call runs to its end only at the next settle,
+    // which comes after the click has been handled.
     app.update_and_draw(|s, cx| s.quit_stopping_all(cx));
     assert!(app.read(|s, _| s.is_stopping_all()));
     app.click_outside_dialog();

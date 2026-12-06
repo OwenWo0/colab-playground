@@ -1,4 +1,5 @@
-//! Accounts: adding, switching with impact, removing, keyring errors, and switcher.
+//! Accounts: adding (code, wrong code, cancel), switching with its impact, removing, the
+//! keyring state and the switcher, over the headless mock.
 
 use colab_playground::{
     i18n::{self, keys},
@@ -48,6 +49,7 @@ fn paste_code(app: &mut TestApp<'_>, code: &str) {
     app.fill(|i| i.code.clone(), code);
 }
 
+/// Opens the dialog and gets as far as the code field.
 fn start_adding(app: &mut TestApp<'_>) -> String {
     app.go(Route::Accounts);
     app.click(ADD_SELECTOR);
@@ -123,8 +125,11 @@ fn a_click_outside_does_not_throw_a_started_sign_in_away(cx: &mut TestAppContext
     assert!(dialog(&mut app).is_none());
 
     let url = start_adding(&mut app);
+    // As on coming back from the browser.
     app.click_outside_dialog();
     assert_eq!(add_phase(&mut app), Some(AddPhase::Code { url }));
+    // Drawn while the code is sent: a headless backend call runs to its end only at the next
+    // settle, which comes after the click has been handled.
     app.update_and_draw(|s, cx| s.submit_code("4/0AbCdEf".into(), cx));
     assert!(matches!(
         add_phase(&mut app),

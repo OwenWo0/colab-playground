@@ -1,4 +1,10 @@
-//! Closing the window into the tray, reopening via tray/second launch, and per-OS tray copy.
+//! Closing the window into the tray: while the tray icon shows, closing leaves the app running
+//! with nothing asked, and the icon's menu, a second launch or the Dock opens the window again,
+//! showing what it showed. Without the icon, or with the setting off, closing quits as before
+//! (`quit`, `sessions`). The setting names the place each OS shows the icon in.
+//!
+//! No test makes a real tray icon: the harness reports one with `set_tray_status`, as the tray
+//! does when the desktop takes its icon.
 
 use colab_playground::{
     app::show_main_window,
@@ -24,6 +30,7 @@ fn quit_prompt_open(state: &AppState) -> bool {
     matches!(state.overlay(), Some(Overlay::Quit(_)))
 }
 
+/// The demo app, with runtimes billing, and its tray icon showing.
 fn with_tray(cx: &mut TestAppContext) -> TestApp<'_> {
     let mut app = TestApp::new(cx);
     app.update(|s, cx| s.set_tray_status(TrayStatus::Shown, cx));
@@ -118,6 +125,7 @@ fn the_window_opens_again_showing_what_its_fields_showed(cx: &mut TestAppContext
     assert_eq!(before[0], "8080");
     assert!(!before[1].is_empty());
 
+    // As Ely's close does once the check lets it: the fields go with the window.
     let closed = app.cx.update(|window, _| window.window_handle());
     assert!(app.cx.simulate_close());
     app.cx.update(|window, _| window.remove_window());
