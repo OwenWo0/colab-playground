@@ -39,6 +39,8 @@ pub enum PluginView {
     Run,
 }
 
+/// Hugging Face lookups for an `hf-model` input. Each lookup carries a generation; a result
+/// for an older one is dropped, so results always match the latest query.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HfLookup {
     pub(crate) generation: u64,
@@ -47,9 +49,12 @@ pub struct HfLookup {
     pub files: Load<GgufListing>,
 }
 
+/// Why the session picked as the run form's target was unpicked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TargetLost {
+    /// It is no longer running.
     Ended(String),
+    /// The active account changed: it may well be running, and billing, on the other one.
     OtherAccount(String),
 }
 
@@ -60,8 +65,13 @@ pub struct RunForm {
     pub provision: ProvisionSpec,
     pub existing: Option<String>,
     pub(crate) existing_account: Option<AccountId>,
+    /// The session picked above that can no longer be run on: the run would now start a new
+    /// one, and the form says so until a target is picked again.
     pub target_lost: Option<TargetLost>,
+    /// Stop a session provisioned for this run when the run fails.
     pub stop_on_failure: bool,
+    /// Connect the user's Google Drive for this run (a plugin that asks for it; off until the
+    /// user turns it on).
     pub drive: bool,
     pub hf: HfLookup,
     pub error: Option<Error>,
@@ -92,7 +102,9 @@ pub struct PluginRun {
 pub struct DriveProgress {
     /// Never [`DriveStep::Missed`], which only sets `missed`.
     pub step: DriveStep,
+    /// Colab did not get the consent the last time, so it is asked for again.
     pub missed: bool,
+    /// The user said they allowed access, and the run has not answered yet.
     pub confirming: bool,
 }
 
@@ -102,6 +114,7 @@ pub struct DriveProgress {
 /// is a file on the runtime.
 pub const RUN_LOG_LINES_KEPT: usize = 2_000;
 
+/// The newest lines of a run's log (secrets already redacted by core).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunLog(VecDeque<String>);
 
@@ -239,7 +252,9 @@ impl AppState {
         );
     }
 
-    /// Unpicks a target session that is gone or on a different account after a listing.
+    /// After a listing: a session picked as the form's target that is gone (stopped, or its
+    /// account is no longer the active one) is unpicked, and the form says that the run would
+    /// now start a new session instead of failing on a name that no longer exists.
     pub(crate) fn drop_gone_run_target(&mut self) {
         let Some(name) = self.run_form.as_ref().and_then(|f| f.existing.clone()) else {
             return;
@@ -247,6 +262,8 @@ impl AppState {
         let Some(view) = self.runtimes().ready() else {
             return;
         };
+        // Only the active account's sessions can be picked, so only its listing counts: without
+        // it (or without knowing which account that is) nothing says the session is gone.
         let Some(active) = self
             .accounts()
             .ready()
@@ -272,6 +289,8 @@ impl AppState {
         {
             return;
         }
+        // Gone from the active account. After a switch that is not the end of the session: it
+        // may still be billing on the account it was picked on.
         let elsewhere = match picked_on {
             Some(_) => switched,
             None => view.runtimes.iter().any(|r| named(&r)),
@@ -357,7 +376,6 @@ impl AppState {
         cx.notify();
     }
 
-    /// Returns whether the run started so the caller clears secret fields only then.
     /// Starts the run with the text fields' contents (`texts`: input id → text, secrets
     /// included). Returns whether it started: the caller clears the secret fields only then,
     /// so a form that stays open with an error keeps what was typed.
@@ -452,7 +470,9 @@ impl AppState {
         true
     }
 
-    /// Reattaches to the latest active-account plugin run from before the app was closed.
+    /// After a listing: when no run has been shown since the app started, the latest run it
+    /// started on a runtime of the active account before it was closed is followed again, so
+    /// that its view (stages, log, endpoints) comes back as if the app had stayed open.
     pub(crate) fn reattach_run(&mut self, cx: &mut Context<Self>) {
         if self.plugin_run.is_some()
             || self.quit != QuitState::Ask

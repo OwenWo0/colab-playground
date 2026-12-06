@@ -1,4 +1,7 @@
 //! Settings sections for core's `Defaults` and for where the CLI lives.
+//!
+//! Every field of `Defaults` has a row. Each change is saved to settings.json and pushed to the
+//! backend (`AppState::update_defaults`).
 
 use std::time::Duration;
 

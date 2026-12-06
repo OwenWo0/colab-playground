@@ -68,6 +68,8 @@ pub struct StopPrompt {
     pub error: Option<Error>,
 }
 
+/// The name a runtime is shown by: its session name; for one a user started with the Colab CLI,
+/// its name there; otherwise its hardware (runtimes opened in the browser have no name).
 pub fn runtime_label(runtime: &Runtime) -> String {
     runtime
         .id
@@ -118,8 +120,10 @@ impl AppState {
         self.ops.is_running(Op::Stop(key_of(target)))
     }
 
-    /// True when the app manages a live runtime or the list is incomplete/unknown, so the guard
-    /// keeps watching.
+    /// Whether a guard round may find something to check: the app manages a live runtime, or
+    /// the list is not known (loading or failed), so the guard keeps watching. An account whose
+    /// runtimes could not be listed counts as not known: the round checks what the app started
+    /// there from its own record, not from the list.
     pub fn has_managed_runtimes(&self) -> bool {
         match &self.sessions.runtimes {
             Load::Ready(view) => !view.errors.is_empty() || view.runtimes.iter().any(|r| r.managed),
@@ -127,13 +131,17 @@ impl AppState {
         }
     }
 
-    /// Lists runtimes because they may have changed or the user asked; queues one follow-up if
-    /// a listing is already running.
+    /// Lists the runtimes because they may have changed, or because the user asked. A listing
+    /// already under way may have read an account before that change, and its result replaces
+    /// the list, so one more listing follows it: one, however many requests arrive meanwhile.
     pub fn load_runtimes(&mut self, cx: &mut Context<Self>) {
         self.list_runtimes(true, cx);
     }
 
-    /// Lists runtimes for periodic polling or close checks; an in-flight listing serves it.
+    /// Lists the runtimes for a request no change stands behind: the periodic listing, and a
+    /// close that needs the list. A listing under way serves it. Were the periodic one to ask
+    /// for one more, a listing slower than the polling interval would be followed by another
+    /// without end; a close would wait for a listing that tells it nothing new.
     pub fn poll_runtimes(&mut self, cx: &mut Context<Self>) {
         self.list_runtimes(false, cx);
     }
@@ -224,6 +232,8 @@ impl AppState {
         self.stop_runtime_for(target, None, cx);
     }
 
+    /// [`Self::stop_runtime`], for the command-line operation `operation` when there is one.
+    /// The caller has checked that `target` is not being stopped already.
     pub(super) fn stop_runtime_for(
         &mut self,
         target: RuntimeRef,
@@ -278,6 +288,9 @@ impl AppState {
         );
     }
 
+    /// Adds [`Self::rearm_duration`] to `target`'s auto-stop; it never moves earlier. Core reads
+    /// the time still left inside the call, not from the listing here, which can be older than
+    /// the last extension. A runtime without an auto-stop gets one that far from now.
     pub fn extend_session(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
         if self.runtime(&target).is_none() {
             return;
@@ -287,6 +300,13 @@ impl AppState {
         }
     }
 
+    /// [`Self::extend_session`] by `by`, for the command-line operation `operation` when there
+    /// is one. The caller has checked that `target` is listed and that its auto-stop is not
+    /// being changed already.
+    ///
+    /// A program can ask again and again, so its extension is refused while more than `by` is
+    /// still left. Core checks that against the time it reads inside the call, because the
+    /// listing here is read again only once an extension has succeeded and can be older than it.
     pub(super) fn extend_session_for(
         &mut self,
         target: RuntimeRef,
@@ -375,20 +395,32 @@ impl AppState {
         );
     }
 
-    /// How much time Extend adds and how far ahead "Set auto-stop" puts the stop: the default
-    /// runtime limit (Settings, else core's own), not the session's cumulative limit.
+    /// How much time Extend adds to a runtime's auto-stop, and how far ahead "Set auto-stop"
+    /// puts the stop on a runtime that has none: the default runtime limit (Settings, else
+    /// core's own). The session's recorded limit is not used: it counts from the session's
+    /// start and grows with every extension.
     pub fn rearm_duration(&self) -> Option<Duration> {
         self.defaults()
             .max_runtime
             .or(colab_playground_core::Defaults::default().max_runtime)
     }
 
+    /// Sets an auto-stop again on `target` (after it was cancelled), [`Self::rearm_duration`]
+    /// from now. Core's `set_auto_stop` restarts the watchdog on the runtime; when that fails
+    /// the limit still holds through the app-side guard, and the toast says so.
     pub fn set_auto_stop(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
         if let Some(by) = self.rearm_duration() {
             self.set_auto_stop_for(target, by, None, cx);
         }
     }
 
+    /// [`Self::set_auto_stop`] `by` from now, for the command-line operation `operation` when
+    /// there is one. The caller has checked that `target` is listed without an auto-stop and
+    /// that its auto-stop is not being changed already.
+    ///
+    /// A program can ask again and again, so its auto-stop is refused where there is one
+    /// already. Core checks that against what it reads inside the call, because the listing
+    /// here is read again only once an auto-stop has been set and can be older than it.
     pub(super) fn set_auto_stop_for(
         &mut self,
         target: RuntimeRef,
@@ -453,6 +485,8 @@ impl AppState {
         );
     }
 
+    /// Applies one guard round: warnings (a toast only when they change), automatic stops,
+    /// failed stops (still billing) and runtimes that disappeared.
     pub(crate) fn apply_guard(&mut self, report: GuardReport, cx: &mut Context<Self>) {
         self.sessions.guard_error = None;
         let mut changed = false;
@@ -510,7 +544,8 @@ impl AppState {
                         );
                         changed = true;
                     } else {
-                        // Not stopped: still billing.
+                        // Not stopped: a failed stop, or (should core ever report neither) a
+                        // stop that did not happen. Either way it is still billing.
                         let error = decision.error.unwrap_or_else(|| {
                             Error::new(ErrorKind::Other)
                                 .detail("the cost guard decided to stop it but no stop was made")
@@ -594,6 +629,8 @@ impl AppState {
         cx.notify();
     }
 
+    /// After moving or setting an auto-stop: whether the runtime itself will stop then (its
+    /// watchdog is armed, so it works with the app closed) or only this app will, while open.
     fn toast_auto_stop(&self, title: SharedString, armed: bool, cx: &mut Context<Self>) {
         let toast = if armed {
             Toast::new(title)

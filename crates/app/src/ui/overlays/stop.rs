@@ -1,4 +1,5 @@
-//! Stop and cancel-auto-stop confirmation dialogs.
+//! Stop and end billing, confirmed once, stating that the runtime's data is wiped, and
+//! cancel auto-stop, confirmed once (afterwards the runtime bills until stopped by hand).
 
 use ely_gpui_component::{
     buttons::ButtonVariant,

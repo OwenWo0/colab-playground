@@ -1,4 +1,5 @@
-//! Install and remove plugin dialogs.
+//! Installing a plugin (check first, then confirm with the manifest summary, what it
+//! receives, and that its script runs on the user's paid runtime) and removing one.
 
 use colab_playground_core::plugins::{Capability, InputKind, PluginOrigin};
 use ely_gpui_component::{

@@ -1,4 +1,7 @@
-//! Account dialogs: add, switch and remove.
+//! The account dialogs: add (sign in with a pasted code), switch (with what it affects) and
+//! remove. Drawn by the root view so they open from any page or the sidebar switcher. Every
+//! button carries a selector (`dialog-cancel`, `add-continue`, `add-submit`,
+//! `add-start-again`, `add-open-again`, `switch-confirm`, `remove-confirm`).
 
 use std::time::SystemTime;
 
@@ -298,6 +301,7 @@ fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &Ap
             ))
         }
         Some(unmanaged) => {
+            // Runtimes opened in the browser or elsewhere keep billing with no automatic stop.
             if !unmanaged.is_empty() {
                 list = list
                     .child(Paragraph::new(tr(cx, keys::SWITCH_UNMANAGED)))

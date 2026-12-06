@@ -332,6 +332,8 @@ fn hf_lookup(
     tagged(format!("hf-lookup {}", input.id), lookup).into_any_element()
 }
 
+/// Which quantisation fits: for the minimum GPU memory when one is set, else for each size
+/// the chosen accelerator comes in.
 fn quant_preview(
     listing: &GgufListing,
     form: &RunForm,

@@ -227,6 +227,8 @@ fn groups(
         .collect()
 }
 
+/// The starts that the dialog does not show: those under way with their progress, Show and
+/// Cancel, and those that failed meanwhile with why, Show and Close.
 fn provisioning(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let in_dialog = match state.overlay() {
         Some(Overlay::NewSession) => state.shown_start(),

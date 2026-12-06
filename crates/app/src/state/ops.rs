@@ -1,8 +1,13 @@
 //! Running backend calls off the UI thread.
 //!
-//! Every `Backend` method blocks, so the UI thread never calls one. At most one call of each
-//! [`Op`] runs at a time: asking again while one runs is ignored (controls show the busy state
-//! instead), so results never arrive out of order.
+//! Every `Backend` method blocks, so the UI thread never calls one. [`AppState::run_backend`]
+//! moves the call onto the background executor with a fresh [`CancelToken`] and applies the
+//! result on the foreground. At most one call of each [`Op`] runs at a time: asking again while
+//! one runs is ignored (controls show the busy state instead), so results never arrive out of
+//! order. Cancelling flips the token; the blocking call notices and returns `Cancelled`, which
+//! `done` receives like any other result. Long calls that stream events use
+//! [`AppState::run_backend_streaming`]: the work runs on the background executor while the
+//! foreground task drains the event channel on every wake and once more at the end.
 
 use std::{
     collections::HashMap,
@@ -18,8 +23,9 @@ use super::AppState;
 
 const STREAM_TICK: Duration = Duration::from_millis(120);
 
-/// The kinds of backend call. Calls aimed at one runtime, forward or plugin carry a key
-/// (see [`key_of`]) so acting on one never blocks acting on another.
+/// The kinds of backend call. One call per `Op` value runs at a time; calls aimed at one
+/// runtime, forward or plugin carry a key (see [`key_of`]) so acting on one never blocks
+/// acting on another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
     Environment,
@@ -58,8 +64,9 @@ pub enum Op {
 }
 
 impl Op {
-    /// Calls that change accounts, the CLI or the backend itself pause the usage poll.
-    /// Provisioning, plugin runs, stops and forwards do not, since money is being spent.
+    /// Whether the background usage poll should wait while this call runs: calls that change
+    /// accounts, the CLI or the backend itself. Provisioning, plugin runs, stops and forwards
+    /// do not pause it, since money is being spent while they run.
     pub fn pauses_polling(self) -> bool {
         matches!(
             self,
@@ -77,7 +84,9 @@ impl Op {
         )
     }
 
-    /// Only calls that read and change nothing may be cut off by a restart after an update.
+    /// Whether a restart after an update waits for this call to return. Only calls that read
+    /// and change nothing may be cut off by quitting; the rest (a stop, a sign-in, a guard
+    /// round that may stop a runtime, writing a file) finish first.
     pub fn delays_restart(self) -> bool {
         !matches!(
             self,
@@ -131,7 +140,8 @@ impl Ops {
         self.running.keys().any(|op| op.delays_restart())
     }
 
-    /// False when that call has passed its point of no return ([`CancelToken::commit`]).
+    /// Cancels the call of `op`, if one runs. False when that call has passed its point of no
+    /// return ([`CancelToken::commit`]) and runs to its end.
     pub(crate) fn cancel(&self, op: Op) -> bool {
         match self.running.get(&op) {
             Some(token) => {
@@ -208,12 +218,17 @@ impl AppState {
         log::debug!("ops: {op:?} finished ({outcome})");
         done(self, result, cx);
         if settle_quit {
+            // What this call found may settle a quit prompt waiting on the check.
             self.settle_waiting_quit(cx);
         }
+        // An installed update restarts once no call it waits for is running.
         self.settle_pending_restart(cx);
         cx.notify();
     }
 
+    /// Runs `work` against the backend on the background executor and hands its result to
+    /// `done` on the foreground. Ignored while a call of the same `op` runs. Without a backend
+    /// (it failed to start), `done` gets that error at once.
     pub(crate) fn run_backend<R: Send + 'static>(
         &mut self,
         op: Op,
@@ -240,6 +255,8 @@ impl AppState {
         cx.notify();
     }
 
+    /// Like [`Self::run_backend`] for calls that stream events: `on_event` sees each event on
+    /// the foreground as it arrives (all of them, before `done`).
     pub(crate) fn run_backend_streaming<E: Send + 'static, R: Send + 'static>(
         &mut self,
         op: Op,

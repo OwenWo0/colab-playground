@@ -34,6 +34,8 @@ use crate::{
 };
 
 pub const LANGUAGE_SELECTOR: &str = "settings-language";
+/// Selector around the appearance segmented control. Its segments carry Ely's own selectors
+/// `segment theme.light`, `segment theme.dark` and `segment theme.system`.
 pub const APPEARANCE_SELECTOR: &str = "settings-appearance";
 pub const FILE_SELECTOR: &str = "settings-file";
 pub const FILE_PATH_SELECTOR: &str = "settings-file-path";
@@ -108,6 +110,9 @@ fn switch_row(
         ))
 }
 
+/// Whether `colab-playground ctl` may read what the app shows, and whether it may also start
+/// and stop runtimes: a second step, off while reading is. Then the file to run it with, since
+/// nothing puts a `colab-playground` command on `PATH`.
 fn control(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let program = colab_playground_core::host::current_program().ok();
     SettingsSection::new(tr(cx, keys::SETTINGS_CONTROL_SECTION_TITLE))
@@ -202,7 +207,9 @@ pub struct TrayText {
     pub description: &'static str,
 }
 
-/// Pure function of [`TrayKind`] so every OS's text is checked on any host.
+/// What the row calls the place the icon shows in, and why closing quits when the setting is on
+/// but no icon shows. A pure function of the platform's [`TrayKind`], so every OS's text is
+/// checked on any host.
 pub fn tray_text(kind: TrayKind, status: TrayStatus) -> TrayText {
     let title = match kind {
         TrayKind::MenuBar => keys::SETTINGS_MENU_BAR_TITLE,
@@ -257,6 +264,7 @@ fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElem
                     .on_click(move |_, _, cx| cx.open_url(url)),
             )),
         )
+        // Feedback at any time, since the prompt stops asking (`state::feedback`).
         .row(
             SettingsRow::new(tr(cx, keys::SETTINGS_FEEDBACK_TITLE))
                 .description(tr(cx, keys::SETTINGS_FEEDBACK_DESCRIPTION))
@@ -268,6 +276,7 @@ fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElem
                         .on_click(move |_, _, cx| cx.open_url(&feedback_url)),
                 )),
         )
+        // Sponsoring lives here only: the prompt asks for what costs nothing.
         .row(
             SettingsRow::new(tr(cx, keys::SETTINGS_SPONSOR_TITLE))
                 .description(tr(cx, keys::SETTINGS_SPONSOR_DESCRIPTION))
@@ -323,6 +332,8 @@ fn settings_file(path: String, handle: &Entity<AppState>, cx: &App) -> impl Into
     )
 }
 
+/// A path cut in the middle to the room there is (whole on hover), then a button that copies
+/// all of it. The caller caps its width.
 fn path_with_copy(
     path_selector: &'static str,
     copy_selector: &'static str,
@@ -345,6 +356,9 @@ fn path_with_copy(
         .child(tagged(copy_selector, CopyButton::new(copy_selector, path)).flex_none())
 }
 
+/// The update status, "Check for updates", and for a newer release "Download and restart" or,
+/// when this copy cannot replace itself, "Open download page" with the reason. Selector of the
+/// status: `update-status <state>`.
 fn updates_row(state: &AppState, handle: &Entity<AppState>, cx: &App) -> SettingsRow {
     use crate::state::UpdateCheck;
     let available = state.update_available();
