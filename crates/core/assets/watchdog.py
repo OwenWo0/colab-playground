@@ -1,6 +1,38 @@
 #!/usr/bin/env python3
-"""Detached Colab VM watchdog (stdlib only): enforces deadline, wind-down hooks, and idle timeout,
-then releases the runtime via POST http://$TBE_RUNTIME_ADDR/unassign."""
+"""Colab Playground VM watchdog (stdlib only).
+
+Started detached on the Colab VM right after provisioning. It enforces an
+absolute deadline and an optional idle rule, then releases the runtime with
+``POST http://$TBE_RUNTIME_ADDR/unassign`` (what
+``google.colab.runtime.unassign()`` does).
+
+Everything is driven by a small JSON config file that the app rewrites through
+``colab exec`` to extend or cancel the deadline:
+
+    {
+      "deadline_epoch": 1767225600.0 | null,   # absolute, VM clock
+      "idle_timeout_s": 1800 | null,           # no heartbeat AND idle GPU
+      "cancelled": false,                      # true: exit without releasing
+      "runtime_addr": "172.28.0.12:9000",      # captured from the kernel env
+      "heartbeat": "/root/.colab-playground/heartbeat",
+      "log": "/root/.colab-playground/watchdog.log",
+      "poll_s": 15,
+      "grace_s": 300,                          # wind-down starts this long before the deadline
+      "started": 1767218400.0
+    }
+
+Wind-down: from ``deadline - grace_s`` the watchdog writes a ``winddown``
+marker file next to the config, runs the ordered hook commands it received on
+stdin at start (``--hooks-stdin``: a JSON list of ``{"argv": [...], "env":
+{...}, "timeout_s": N}``; kept in memory only, never written to disk) and logs
+each result. The runtime is still released at the deadline itself. Extending
+the deadline before it passes resets the wind-down; cancelling removes it.
+
+Idle means: the heartbeat file (touched by plugins) has not changed for
+``idle_timeout_s`` *and* no ``nvidia-smi`` sample in that window showed GPU
+utilisation of 5 % or more. On machines without ``nvidia-smi`` only the
+heartbeat counts.
+"""
 
 import argparse
 import json

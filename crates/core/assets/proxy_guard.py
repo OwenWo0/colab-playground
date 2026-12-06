@@ -1,11 +1,21 @@
-"""Runs `colab ssh --proxy-mode` with `Client.assign` disabled so tunnels never allocate a runtime.
+"""Runs `colab ssh --proxy-mode` for the app's tunnels so that it cannot create a runtime.
 
-Stdout is the ssh byte stream; diagnostics go to stderr.
+The tunnel's ProxyCommand starts this with the CLI's own interpreter:
+`<python> -P -c <loader> <this file in base64> --config STATE ssh --proxy-mode -s NAME`.
+
+`--proxy-mode -s NAME` creates a runtime when NAME is not in the state file. The tunnel
+checks the record before every connect, but the CLI reads the file only once it has
+started, so a record dropped in between would still start a billed runtime. Every
+allocation in the CLI goes through `Client.assign` (google-colab-cli 0.8.0), so the CLI
+runs here with that method replaced by a refusal, and a CLI without it does not run.
+
+Stdout is the ssh byte stream: whatever the tunnel should read goes to stderr.
 """
 
 import os
 import sys
 
+# The tunnel matches these (crates/core/src/tunnel.rs).
 REFUSED = "[colab-playground] refused to create a runtime"
 UNSUPPORTED = "[colab-playground] unsupported colab CLI"
 
@@ -33,6 +43,7 @@ def main():
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write("%s: colab_cli.cli (%s)\n" % (UNSUPPORTED, type(exc).__name__))
         return 3
+    # What the `colab` entry script runs, with the name it is run under.
     sys.argv[0] = "colab"
     return colab()
 

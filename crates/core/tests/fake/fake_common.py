@@ -1,4 +1,21 @@
-"""Shared fake Colab toolchain state under $CPG_FAKE_STATE (never imports real third-party packages)."""
+"""Shared state for the fake Colab toolchain used by the core's integration tests.
+
+Everything lives under the directory named by ``CPG_FAKE_STATE`` (a test's
+temporary directory). Nothing here ever imports the real ``keyring``,
+``google-auth`` or ``colab_cli``: the fake interpreter installs stand-ins for
+those modules in ``sys.modules`` before running the real account helper, the
+tunnel's real proxy guard or the real Drive wrapper.
+
+Files:
+  keyring.json   {"<service>\\u0000<user>": "<value>"}  (fake OS keyring)
+  server.json    accounts, their balances and assignments, and test knobs
+  calls.jsonl    one line per fake ``colab`` invocation (argv)
+  helper_calls.jsonl  one line per account-helper operation (op, args)
+
+Fake identities: account ``alice`` has the token
+``{"token": "fake-access-alice", "refresh_token": "rt-alice", ...}`` and the
+email ``alice@example.com``.
+"""
 
 import importlib.util
 import json
@@ -21,14 +38,29 @@ SERVER = os.path.join(STATE, "server.json")
 CLI_STATE_FILE = None  # set by fake colab to its --config path
 
 DEFAULT_KNOBS = {
-    "deny": [], "no_answer": [], "no_answer_hangs": False, "unavailable": {},
-    "a100_sequence": [40960, 81920], "login_name": "bob", "good_code": "good-code",
-    "plugin_fail_stage": None, "plugin_stages": ["detect", "plan", "download", "server", "warmup"],
-    "plugin_log_backlog": 0, "plugin_log_skipped": 0, "kernel_restarted": False,
-    "ssh_busy": False, "stop_hold": False, "proxy_record_pruned": False,
-    "watchdog_start_fails": False, "keyring_locked": False, "helper_fails": [],
-    "cli_api_broken": False, "drive_consent": False, "drive_handover_hold": False,
-    "drive_mount_hold": False, "keyring_during_refresh": None,
+    "deny": [],                       # accelerators that get HTTP 400
+    "no_answer": [],                  # accelerators whose `new` never gets an answer
+    "no_answer_hangs": False,         # ...and waits on (else: exits with the read timeout)
+    "unavailable": {},                # accelerator -> requests still answered "no free machine" (HTTP 503)
+    "a100_sequence": [40960, 81920],  # VRAM of successive A100 allocations
+    "login_name": "bob",              # account minted by a successful login
+    "good_code": "good-code",         # the only accepted authorisation code
+    "plugin_fail_stage": None,        # plugin runs fail at this stage
+    "plugin_stages": ["detect", "plan", "download", "server", "warmup"],
+    "plugin_log_backlog": 0,          # lines a plugin run writes on top of the one read by each poll
+    "plugin_log_skipped": 0,          # bytes the first poll of a plugin run reports as left out
+    "kernel_restarted": False,        # the kernel lost the secrets the launcher kept for the polls
+    "ssh_busy": False,                # proxy-mode answers HTTP 429
+    "stop_hold": False,               # `stop` waits while set, before it ends the session
+    "proxy_record_pruned": False,     # `ssh --proxy-mode` finds its session's record gone
+    "watchdog_start_fails": False,    # a started watchdog exits at once
+    "keyring_locked": False,          # keyring reads fail
+    "helper_fails": [],               # account-helper operations that exit at once with status 1
+    "cli_api_broken": False,          # colab_cli cannot be imported
+    "drive_consent": False,           # the user allowed access to Google Drive (fake_automation)
+    "drive_handover_hold": False,     # handing the Drive consent over waits while set
+    "drive_mount_hold": False,        # a Drive mount waits while set, once it has the consent
+    "keyring_during_refresh": None,   # {"<service>\u0000<user>": value or null}, applied by the next token refresh
 }
 RATES = {"NONE": 0.08, "T4": 1.76, "L4": 4.82, "G4": 8.2, "A100": 11.77, "H100": 18.3, "V5E1": 3.9, "V6E1": 6.4}
 
@@ -185,6 +217,7 @@ def _assignment(endpoint, a):
         accelerator=named(a["accelerator"]),
         variant=named(a.get("variant", "GPU")),
         machine_shape=named(a.get("shape", "STANDARD")),
+        # A host shaped like a real one; the token must never reach the app.
         runtime_proxy_info=types.SimpleNamespace(
             url=a.get("proxy_url", "https://8080-%s-b.us-west1.prod.r.colab.dev" % endpoint),
             token="fake-proxy-token",
@@ -193,7 +226,10 @@ def _assignment(endpoint, a):
 
 
 class Client:
+    """`colab_cli.client.Client`, for the account helper and the fake CLI alike."""
+
     def __init__(self, env, session, name=None):
+        # The helper passes an authorised session; the fake CLI, its signed-in account.
         self.name = name or account_of_token({"token": session.creds.token})
 
     def list_assignments(self):

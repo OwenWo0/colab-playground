@@ -1,9 +1,28 @@
 #!/usr/bin/env python3
-"""Colab Playground account helper (runs under the Colab CLI's Python).
+"""Colab Playground account helper.
 
-Emits one `__CPG_RESULT__ <json>` line per operation. Google tokens never leave this process:
-never print tokens or raw third-party exception messages. Adapted from
-github.com/mizorewww/colab-account-changer (MIT).
+Runs with the Colab CLI's own interpreter (it needs that interpreter's
+``keyring`` and ``google-auth``) and is fed on stdin:
+
+    <cli python> - <op> [args...]
+
+It is started through a fixed loader (``python -c <loader> <op> [args...]``)
+that reads ``<length>\n<source>`` from stdin; the rest of stdin is available
+to operations that take a value (``secret-set``).
+
+It manages the CLI's single OAuth credential slot (keyring service
+``google-colab-cli``, user ``oauth_token``) and a vault of saved credentials in
+the same keyring (service ``colab-playground``, users ``account:<id>`` plus the
+``pending-add`` backup).
+
+Contract: exactly one line ``__CPG_RESULT__ <json>`` on stdout. Google tokens
+never leave this process: no token, refresh token or exception text that could
+contain one is ever printed. Error details carry only exception type names and
+HTTP status codes. App secrets (``secret:<name>``, e.g. a Hugging Face token)
+are the one exception: ``secret-get`` returns the value so the app can pass it
+to ``colab exec --env``; it is never logged or written to disk.
+
+Mechanism adapted from github.com/mizorewww/colab-account-changer (MIT).
 """
 
 import base64
@@ -25,7 +44,11 @@ TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 CCU_INFO_URL = "https://colab.research.google.com/tun/m/ccu-info"
 XSSI_PREFIX = ")]}'\n"
 LEGACY_TOKEN_PATH = os.path.expanduser("~/.config/colab-cli/token.json")
-CLI_HISTORY_DIR = "~/.config/colab-cli/history"  # HistoryLogger default, independent of --config
+# Where the Colab CLI appends every executed cell (its HistoryLogger default;
+# independent of --config). Expanded with the same HOME as the CLI.
+CLI_HISTORY_DIR = "~/.config/colab-cli/history"
+# The CLI's state file when no --config is given: the sessions a user started with the CLI
+# themselves. The app passes a --config of its own to every call, so none of its sessions are here.
 CLI_STATE_PATH = "~/.config/colab-cli/sessions.json"
 READ_TIMEOUT_S = 30.0
 MARKER = "__CPG_RESULT__ "
@@ -251,7 +274,8 @@ def credential_for(account_id, slot_raw):
         raise Fail("account_not_found", "no saved credential", field="account")
     creds, token_json = refreshed(source)
     if token_json != source:
-        # Write back only if the slot/vault still holds the same account.
+        # A switch, an add or a removal can land while the refresh is on the
+        # wire: write back only over the same account.
         if use_slot and same_identity(read_slot(), source):
             kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
         if same_identity(read_account(account_id), source):
@@ -260,6 +284,8 @@ def credential_for(account_id, slot_raw):
 
 
 def colab_client(creds):
+    """The CLI's own API client. Its internals are not a public API: any
+    missing import or attribute surfaces as unsupported_cli_version."""
     try:
         from colab_cli.client import Client, Prod  # noqa: PLC0415
         from google.auth.transport.requests import AuthorizedSession  # noqa: PLC0415
@@ -281,7 +307,9 @@ def _name(value):
 
 
 def _proxy_host(assignment):
-    # Only the host leaves; runtime_proxy_info also carries a token.
+    """The host of the runtime's proxy URL, which names its region. Only the host leaves:
+    the proxy info also carries a token. Any surprise leaves the region unknown instead of
+    failing the listing."""
     try:
         host = urllib.parse.urlsplit(assignment.runtime_proxy_info.url).hostname
     except Exception:  # noqa: BLE001
@@ -342,6 +370,7 @@ def op_use(args):
     if token_json != target_raw:
         kr_set_verified(VAULT_SERVICE, target_user, token_json)
     if original and current_id:
+        # Keep the outgoing account's (possibly refreshed) credential.
         kr_set_verified(VAULT_SERVICE, account_user(current_id), original)
     try:
         kr_set_verified(COLAB_SERVICE, COLAB_USER, token_json)
@@ -358,6 +387,8 @@ def op_remove(args):
     user = account_user(args[0])
     raw, saved = read_slot(), read_account(args[0])
     if raw and saved and (raw == saved or same_identity(raw, saved)):
+        # Removing a duplicate of the active credential is fine as long as
+        # another saved account still holds it.
         if match_known(raw, [k for k in args[1:] if k != args[0]]) is None:
             raise Fail("invalid_input", "cannot remove the active account", field="account")
     kr_delete(VAULT_SERVICE, user)
@@ -505,6 +536,10 @@ def op_history_redact(args):
         raise Fail("invalid_input", "secrets must be a JSON list of strings", field="secrets")
     if not isinstance(secrets, list) or not all(isinstance(s, str) for s in secrets):
         raise Fail("invalid_input", "secrets must be a JSON list of strings", field="secrets")
+    # Forms a value can take inside a decoded history string: as printed, as
+    # repr() wrote it into the env prelude, and JSON-escaped inside printed
+    # JSON (the __CPG_RESULT__ line of a poll). Undecodable lines may hold any
+    # of these JSON-escaped once more.
     decoded = set()
     for s in secrets:
         if len(s) >= MIN_REDACT_LEN:
@@ -554,11 +589,14 @@ def op_history_redact(args):
 
 
 def _created_epoch(name, endpoint):
+    """When the CLI reported `endpoint` ready under `name`: the latest `session_created` for it
+    in that session's history, which `colab new` writes once the runtime is ready."""
     path = os.path.join(os.path.expanduser(CLI_HISTORY_DIR), name + ".jsonl")
     created = None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                # Most lines are executed cells with their output: skip them unparsed.
                 if '"session_created"' not in line:
                     continue
                 try:
@@ -582,6 +620,8 @@ def op_cli_sessions(args):
     sessions = []
     for name, record in records.items() if isinstance(records, dict) else ():
         endpoint = record.get("endpoint") if isinstance(record, dict) else None
+        # The CLI takes any string as a name and keeps its history in <name>.jsonl: a name that
+        # would leave the history folder, or that no file can have, is not read.
         if not isinstance(endpoint, str) or endpoint not in wanted or not name or "/" in name or "\0" in name:
             continue
         wanted.discard(endpoint)
@@ -609,6 +649,7 @@ def op_begin_add(args):
         kr_set_verified(VAULT_SERVICE, PENDING_USER, NO_TOKEN_SENTINEL)
     kr_delete(COLAB_SERVICE, COLAB_USER)
     if read_slot() is not None:
+        # Could not clear the slot: undo the backup so nothing is pending.
         kr_delete(VAULT_SERVICE, PENDING_USER)
         raise Fail("keyring_unavailable", "could not clear the CLI credential")
     return {"had_token": bool(original)}
@@ -686,6 +727,7 @@ def _dispatch(op, args, payload=None):
 
 
 def serve_loop():
+    """Persistent mode: one JSON request per line on stdin, one MARKER line on stdout."""
     hook = getattr(sys, "_cpg_helper_op", None)
     while True:
         raw = sys.stdin.buffer.readline()

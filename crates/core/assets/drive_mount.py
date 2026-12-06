@@ -1,5 +1,26 @@
-"""Wraps `colab drivemount` so the app shows the consent URL, answers via stdin,
-reuses the session's recorded kernel, and never leaves a kernel consent request unanswered."""
+"""Runs `colab drivemount` for the app, which shows Google's consent page and answers for the user.
+
+The app starts this with the CLI's own interpreter:
+`<python> -P -c <loader> <this file in base64> --config STATE drivemount -s NAME`.
+
+`colab drivemount` (google-colab-cli 0.8.0) prints the URL of the consent page, tries to open a
+browser, and waits for Enter on /dev/tty, else on stdin, before it hands the consent to Colab.
+Here the URL comes out as one line for the app and no browser opens, and Enter is read from stdin
+alone: the app writes `continue` there once the user says access is allowed, or `cancel`.
+
+The CLI runs `drive.mount` in a kernel it starts for the call and leaves running when it
+disconnects, one more on the runtime with every call. Here it runs in the kernel `colab exec`
+recorded for the session.
+
+The CLI answers the kernel's request for the consent only when handing it over worked. Left
+unanswered, the kernel waits two minutes and then mounts Drive without it, and every `colab exec`
+on the runtime waits behind it. Here the kernel gets an error whenever the CLI leaves it
+unanswered or the user cancels, so `drive.mount` ends at once. A line says when the kernel asks,
+since the CLI hands the consent over at once when Colab has it already, and another when the CLI
+did answer: Colab has the consent from then on, whatever becomes of the mount.
+
+Every line meant for the app goes to stdout and starts with `[colab-playground]`.
+"""
 
 import builtins
 import errno
@@ -23,15 +44,19 @@ def say(line):
 
 
 class Cancelled(BaseException):
-    """BaseException so the CLI's `except Exception` blocks cannot swallow it."""
+    """Raised through the CLI's hook, whose `except Exception` clauses would swallow anything less."""
 
 
 class Answers:
+    """Stdin as the CLI's wait for Enter reads it: `continue` is Enter, anything else cancels."""
+
     def readline(self, *_args):
         line = sys.__stdin__.readline()
-        say("")  # ends the CLI's prompt line
+        # Ends the CLI's prompt line, as Enter in a terminal does.
+        say("")
         if line.strip() == "continue":
             return "\n"
+        # `cancel`, or end of input: the app is gone.
         raise Cancelled()
 
     def __getattr__(self, name):
@@ -40,6 +65,7 @@ class Answers:
 
 def show_consent(uri):
     say("%s %s" % (CONSENT, uri))
+    # The CLI's own version returns whether it opened a browser.
     return False
 
 
@@ -133,17 +159,20 @@ def main():
     except Exception as exc:  # noqa: BLE001
         say("%s: colab_cli.commands.automation (%s)" % (UNSUPPORTED, type(exc).__name__))
         return 3
+    # What this file replaces, all read by the CLI's hook from the module when it runs.
     missing = [n for n in ("show_drive_auth_url", "ColabRuntime", "run_automation")
                if not callable(getattr(automation, n, None))]
     if missing:
         say("%s: no automation.%s" % (UNSUPPORTED, ", automation.".join(missing)))
         return 3
+    # Which session the CLI's hook runs for, and the kernel this file has it use.
     params = inspect.signature(automation.ColabRuntime).parameters
     unknown = [n for n in ("session_name", "kernel_id") if n not in params]
     if unknown:
         say("%s: automation.ColabRuntime takes no %s" % (UNSUPPORTED, ", ".join(unknown)))
         return 3
     try:
+        # Where `colab exec` records the session's kernel.
         from colab_cli.common import state  # noqa: PLC0415
     except Exception as exc:  # noqa: BLE001
         say("%s: colab_cli.common.state (%s)" % (UNSUPPORTED, type(exc).__name__))
@@ -157,6 +186,7 @@ def main():
     except Exception as exc:  # noqa: BLE001
         say("%s: colab_cli.cli (%s)" % (UNSUPPORTED, type(exc).__name__))
         return 3
+    # What the `colab` entry script runs, with the name it is run under.
     sys.argv[0] = "colab"
     return colab()
 

@@ -1,7 +1,26 @@
 #!/usr/bin/env python3
-"""Notebook job worker for Colab Playground (runs detached on the Colab VM).
+"""Notebook job worker for Colab Playground (runs on the Colab VM).
 
-Also runnable locally: `python3 worker.py --self-test`.
+Started detached by the host. Steps: download the notebook -> set the
+parameters -> run its code cells in order in a fresh kernel, copying what they
+print to the run log and saving the executed notebook after every cell, as
+/content/outputs/<name>.executed.ipynb -> write an HTML copy next to it ->
+serve /content/outputs on the results port -> report ``ready`` -> keep
+serving until the session stops.
+
+Protocol (see docs/PLUGINS.md):
+  * inputs arrive as ``PLUGIN_INPUT_<ID>``, the optional Hugging Face token
+    for the notebook as the secret input ``hf_token``;
+  * progress is written atomically to ``$PLUGIN_STATUS_FILE``;
+  * running cells, and downloads from the results server while they last,
+    touch ``$PLUGIN_HEARTBEAT`` (read by the VM watchdog). A finished job
+    that nobody downloads from does not, so the idle stop still fires.
+
+Uses only what a Colab runtime already has: nbformat, nbclient, the
+``python3`` kernel and nbconvert (for the HTML copy).
+
+Also usable locally for the parts that need no kernel:
+    python3 worker.py --self-test
 """
 
 import ast
@@ -144,6 +163,9 @@ def shown_url(url):
 
 
 class Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows only redirects to https (so nobody on the way can swap the notebook) and keeps the
+    Hugging Face token only on huggingface.co."""
+
     def __init__(self, token=""):
         self.token = token
 
@@ -160,6 +182,7 @@ class Redirects(urllib.request.HTTPRedirectHandler):
 def download(url):
     req = urllib.request.Request(url, headers={"User-Agent": "colab-playground-notebook-job"})
     if HF_TOKEN and urllib.parse.urlsplit(url).hostname == "huggingface.co":
+        # Unredirected: a redirect to another host does not take the token along.
         req.add_unredirected_header("Authorization", "Bearer " + HF_TOKEN)
     with urllib.request.build_opener(Redirects(HF_TOKEN)).open(req, timeout=60) as r:
         data = r.read(MAX_NOTEBOOK_BYTES + 1)
@@ -178,6 +201,7 @@ def parse_notebook(data):
             raise ValueError("the link returned a web page, not a notebook: link to the .ipynb file itself, "
                              'and share a notebook on Google Drive with "Anyone with the link"') from None
         raise ValueError("the link did not return a notebook (.ipynb)") from None
+    # Cell ids, as nbformat 4.5 has them, so a cell added here is valid in the saved copy.
     return nbformat.v4.upgrade(nb)
 
 
@@ -333,7 +357,9 @@ def kernel_for(nb):
 
 
 def on_sigterm(*_):
-    # Kill the kernel's own process group (detached from this worker's group).
+    # Kill the kernel's process group: it runs in a session of its own, so the host's SIGTERM to
+    # this worker's group does not reach it.
+    # jupyter_client 7 and later keep the process in the provisioner, 6 in `kernel`.
     km = getattr(_client[0], "km", None)
     proc = getattr(getattr(km, "provisioner", None), "process", None) or getattr(km, "kernel", None)
     pid = getattr(proc, "pid", None)
@@ -350,6 +376,8 @@ def on_sigterm(*_):
 
 
 def save(nb, path):
+    # The copies are there to be downloaded and passed on: the token stays out of them, as it does
+    # out of the run log.
     import nbformat
     write_atomic(path, redact(nbformat.writes(nb)).encode("utf-8"))
 
@@ -398,7 +426,7 @@ def run_cells(nb, ipynb_path):
                 fail("the kernel stopped in cell %d of %d: it ran out of memory, or the cell ended it" % (n, total))
             flush_echo()
             save(nb, ipynb_path)
-        client.set_widgets_metadata()
+        client.set_widgets_metadata()  # what nbclient's own execute() records after the last cell
         try:
             nb.metadata["language_info"] = client.wait_for_reply(client.kc.kernel_info())["content"]["language_info"]
         except Exception:  # noqa: BLE001
@@ -409,14 +437,20 @@ def run_cells(nb, ipynb_path):
 
 
 class ResultsHandler(http.server.SimpleHTTPRequestHandler):
+    """Lists and serves /content/outputs. A download is activity for as long as it runs; the
+    host's health probe, every few seconds while a forward is open, is not."""
+
     def end_headers(self):
-        # Isolate notebook HTML on a unique origin so it cannot share storage or install a service worker.
+        # The notebook's own pages are served on a local address that later forwards reuse. In a
+        # sandbox they get an origin of their own, so their scripts can neither read what that
+        # address keeps in the browser nor install a service worker that takes over what it serves
+        # later.
         self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-downloads")
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
     def send_head(self):
-        # Always list directories even when index.html exists.
+        # A folder is always listed, even with an index.html in it: the listing is where the results are found.
         path = self.translate_path(self.path)
         if os.path.isdir(path) and urllib.parse.urlsplit(self.path).path.endswith("/"):
             return self.list_directory(path)
@@ -426,6 +460,7 @@ class ResultsHandler(http.server.SimpleHTTPRequestHandler):
         last = time.monotonic()
         while chunk := source.read(256 * 1024):
             outputfile.write(chunk)
+            # A large file takes longer than the idle stop; a stalled one counts as idle.
             if time.monotonic() - last >= 30:
                 touch_heartbeat()
                 last = time.monotonic()
@@ -450,6 +485,7 @@ class ResultsHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def results_server():
+    """Binds the results port now, so a port in use fails the run before the notebook runs."""
     if PORT == 8080:
         fail("VM port 8080 belongs to Colab; choose another port")
     os.makedirs(OUTPUTS, exist_ok=True)
@@ -469,6 +505,10 @@ def main():
     except ValueError as exc:
         fail(str(exc))
     server = results_server()
+    # The notebook's kernel inherits this environment: none of the inputs, and a token given for
+    # the run as HF_TOKEN. The notebook could read the token from this process anyway
+    # (/proc/<pid>/environ), which is why there is no way to give the worker one the notebook
+    # should not have.
     for key in [k for k in os.environ if k.startswith("PLUGIN_")]:
         del os.environ[key]
     if HF_TOKEN:
@@ -481,9 +521,10 @@ def main():
         nb = parse_notebook(download(url))
     except ValueError as exc:
         fail(str(exc))
-    except OSError as exc:
+    except OSError as exc:  # urllib's errors, timeouts included
         fail("could not download the notebook: %s" % exc)
     name = notebook_name(url, nb.metadata)
+    # A name of its own, so the copy replaces none of the files the notebook writes there.
     ipynb_path = os.path.join(OUTPUTS, name[:-6] + ".executed.ipynb")
     if params:
         import nbformat

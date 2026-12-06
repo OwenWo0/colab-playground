@@ -1,4 +1,12 @@
-"""Stand-in for google-colab-cli 0.8.0's `colab_cli.commands.automation` for Drive mount tests."""
+"""Stand-in for google-colab-cli 0.8.0's `colab_cli.commands.automation`, for the drive wrapper.
+
+Only `drivemount` is here, built like the real one: its hook reads `show_drive_auth_url`, `open`
+and `sys.stdin` from this module when it runs, which is what the wrapper replaces, and its runtime
+gets no kernel, which the wrapper fills in. A simulated kernel stands in for `drive.mount`: it asks
+for the consent and mounts once it gets it, or ends with the error it was answered. Whether the
+user allowed access is the server knob `drive_consent`; what the kernel was answered, and which
+kernel it was (`null` for one the CLI would start), is kept with the runtime in the fake state.
+"""
 
 import sys
 import time
@@ -48,6 +56,7 @@ class ColabRuntime:
             try:
                 self.colab_request_hook(request, client)
             except Exception:  # noqa: BLE001
+                # The real client logs a failing hook and goes on.
                 pass
         answers = [m["content"]["value"] for m in sent
                    if m.get("parent_header") == REQUEST_HEADER
@@ -63,8 +72,10 @@ class ColabRuntime:
             return [{"text": 'Drive already mounted at /content/drive; to attempt to forcibly remount, '
                              'call drive.mount("/content/drive", force_remount=True).\n'}]
         if answer is None:
+            # Unanswered, the real kernel waits two minutes and mounts without the consent.
             return [{"output_type": "error", "ename": "ValueError", "evalue": "mount failed",
                      "traceback": ["ValueError: mount failed"]}]
+        # Mounting takes a while; `drive_mount_hold` stretches that time for a test.
         _wait_knob("drive_mount_hold")
         self.drive["mounted"] = True
         return [{"text": "Mounted at /content/drive\n"}]
@@ -92,6 +103,7 @@ def run_automation(name, op, code, allow_stdin=False, path=None, timeout=None, d
                         input()
                     except Exception:  # noqa: BLE001
                         pass
+        # `drive_handover_hold` stops here for a test, which sees it held and let go.
         if fc.knob("drive_handover_hold"):
             _note("drive_handover_held")
             _wait_knob("drive_handover_hold")

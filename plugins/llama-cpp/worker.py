@@ -1,7 +1,26 @@
 #!/usr/bin/env python3
-"""llama.cpp deployment worker for Colab Playground (runs detached on the Colab VM).
+"""llama.cpp deployment worker for Colab Playground (runs on the Colab VM).
 
-Also runnable locally: `python3 worker.py --fit-self-test crates/core/tests/data/quant_fit_vectors.json`.
+Started detached by the host. Steps: detect the GPU -> pick the GGUF
+quantisation that fits (``quant = auto``) -> download llama.cpp's prebuilt CUDA
+build and the model in parallel -> start ``llama-server`` (KV f16 -> q8_0 and
+MTP on -> off fallbacks) -> verify it really uses the GPU -> warm up -> report
+``ready`` -> keep monitoring the server.
+
+Protocol (see docs/PLUGINS.md):
+  * inputs arrive as ``PLUGIN_INPUT_<ID>``; a saved Hugging Face token as
+    ``PLUGIN_HF_TOKEN`` (optional);
+  * progress is written atomically to ``$PLUGIN_STATUS_FILE``;
+  * activity touches ``$PLUGIN_HEARTBEAT`` (read by the VM watchdog).
+
+Hard-won lessons kept from the original deploy script (docs/COLAB_NOTES.md):
+prebuilt CUDA binaries instead of a 10+ minute source build;
+``LD_LIBRARY_PATH=<bindir>:/usr/lib64-nvidia`` or CUDA silently falls back to
+CPU; never port 8080; detached ``Popen(start_new_session=True)``; a warm-up
+request before reporting ready; a VRAM-used check against silent CPU fallback.
+
+Also usable locally for the shared fitting test vectors:
+    python3 worker.py --fit-self-test crates/core/tests/data/quant_fit_vectors.json
 """
 
 import json
@@ -376,6 +395,7 @@ def candidate_tags():
 
 
 def fetch_llama(tag):
+    """Prebuilt CUDA build (a source build wastes 10+ GPU minutes)."""
     base = "https://github.com/ggml-org/llama.cpp/releases/download/" + tag
     names = ("llama-%s-bin-ubuntu-cuda-12.8-x64.tar.gz" % tag, "cudart-llama-%s-bin-ubuntu-cuda-12.8-x64.tar.gz" % tag)
     for name in names:
@@ -569,6 +589,7 @@ def on_sigterm(*_):
 
 
 def monitor():
+    """After `ready`: touch the heartbeat while requests are being served and fail if the server dies."""
     while True:
         time.sleep(30)
         p = _server[0]

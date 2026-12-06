@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Fake `colab` CLI (0.8.0) for core integration tests; state lives under $CPG_FAKE_STATE."""
+"""Fake `colab` CLI for the core's integration tests (never the real one).
+
+Mimics the observable behaviour of google-colab-cli 0.8.0 that the core relies
+on: global ``--config`` state files and their pruning, ``sessions`` / ``usage``
+/ ``new`` / ``exec`` / ``stop`` / ``version`` / ``whoami`` output formats and
+exit codes, the copy-paste OAuth prompt, HTTP 400 for unentitled
+accelerators, an allocation request Colab never answers, ``ssh --proxy-mode``
+(including its auto-create of unknown session names and HTTP 429), and
+``drivemount`` (see fake_automation). Snippets sent with ``exec`` are compiled
+(syntax errors surface like kernel tracebacks) and the core's known snippets
+get simulated answers, except the code-run ones, which run for real in a folder
+that stands for the runtime's. Runtimes are allocated only through the fake
+``Client.assign``, as the real CLI's are. State lives under
+``$CPG_FAKE_STATE`` (see fake_common).
+"""
 
 import contextlib
 import io
@@ -113,9 +127,12 @@ def cmd_new(state_path, args):
         return 1
     if acc in s["knobs"]["no_answer"]:
         if s["knobs"]["no_answer_hangs"]:
+            # Colab allocates a VM but the reply never arrives, so the CLI records
+            # no session (the VM is listed as `[?]`) and keeps waiting.
             assign(name, session, acc, "--high-mem" in args)
             time.sleep(600)
             return 1
+        # How 0.8.0 (Typer with rich) ends a request Colab never answered.
         err("ReadTimeout: HTTPSConnectionPool(host='colab.research.google.com', port=443): ")
         err("Read timed out. (read timeout=120)")
         return 1
@@ -123,6 +140,7 @@ def cmd_new(state_path, args):
     if left:
         s["knobs"]["unavailable"][acc] = left - 1
         fc.save_server(s)
+        # How 0.8.0 ends a request Colab answered with HTTP 503 (wraps inside the URL).
         err("ColabRequestError: Failed to issue request POST ")
         err("https://colab.research.google.com/tun/m/assign?nbh=0d1f6a2c_51b7_4c02_9e3a_7f5e2b")
         err("41c9d0........&variant=GPU&accelerator=%s: Service Unavailable" % acc)
@@ -206,8 +224,10 @@ def simulate(code, env, s, ep, a):
         cancel, extend = '_cfg["cancelled"] = True' in code, '_cfg["cancelled"] = False' in code
         if cancel or extend:
             if wd is None:
-                return None
+                return None  # the control file is missing: json.load raises, no result line
             if cancel:
+                # Like the real watchdog: still running when the reply is printed, it exits
+                # without releasing at its next poll (here: before the next command).
                 reply = watchdog_reply(dict(wd, cancelled=True), now)
                 wd["cancelled"], wd["running"] = True, False
                 return reply
@@ -215,6 +235,7 @@ def simulate(code, env, s, ep, a):
             wd["deadline_epoch"] = None if dl == "none" else now + float(dl)
             wd["cancelled"] = False
             return watchdog_reply(wd, now)
+        # Status: a missing control file reads as cancelled, with nothing running.
         return watchdog_reply(wd if wd is not None else {"cancelled": True, "runtime_addr": False}, now)
     if "PLUGIN_RUN_DIR" in code:
         run_id = env["CPG_RUN_ID"]
@@ -223,6 +244,8 @@ def simulate(code, env, s, ep, a):
         return {"pid": 4242, "run_dir": "/root/.colab-playground/runs/" + run_id}
     if "CPG_LOG_OFFSET" in code:
         reply = poll_reply(env, s, a)
+        # Like the snippet: with the secrets gone from the kernel, a run that was given some
+        # prints only its state.
         if s["knobs"]["kernel_restarted"] and env.get("CPG_SCRUB_REQUIRED") == "1":
             st = reply.get("status")
             return dict(reply, log="", offset=reply.get("size", 0), skipped=0, withheld=True,
@@ -250,6 +273,9 @@ def poll_reply(env, s, a):
     secret = run["env"].get("PLUGIN_HF_TOKEN") or run["env"].get("PLUGIN_INPUT_API_KEY") or ""
     lines = run.setdefault("log", [])
     off = int(env.get("CPG_LOG_OFFSET") or 0)
+    # A poll returns one log line. The script takes a step, and writes its lines, only once
+    # the log it wrote before has been read; after the step that fails it writes a last line
+    # and exits.
     if off >= len(lines) and not run.get("exited"):
         if fail in stages[:run["polls"]]:
             lines.append("exiting after the failure\n")
@@ -289,6 +315,7 @@ def cmd_exec(state_path, args):
             i += 1
     s, ep, a = lookup(state_path, name, session)
     records = fc.read_json(state_path, {})
+    # As in the real one, the first exec starts the session's kernel, recorded with the session.
     if not records[session].get("kernel_id"):
         records[session]["kernel_id"] = "kernel-" + ep
         fc.write_json(state_path, records)
@@ -329,11 +356,14 @@ def cmd_stop(state_path, args):
         out("[colab] Session '%s' not found." % session)
         return 0
     out("[colab] Stopping session '%s'..." % session)
+    # The real CLI drops the record last, after shutting the kernel down and releasing the
+    # runtime over the network; `stop_hold` stretches that time for a test.
     end = time.time() + 60
     while fc.knob("stop_hold") and time.time() < end:
         time.sleep(0.05)
     s = fc.server()
     mine = fc.account_state(s, name)["assignments"]
+    # Like the CLI: an endpoint not assigned to this account is pruned, not stopped.
     if rec["endpoint"] not in mine:
         del records[session]
         fc.write_json(state_path, records)
@@ -369,9 +399,11 @@ def cmd_ssh(state_path, args):
     session = opt(args, "-s", "--session")
     records = fc.read_json(state_path, {})
     if fc.knob("proxy_record_pruned"):
+        # Another command pruning the record after the tunnel checked it.
         records.pop(session, None)
         fc.write_json(state_path, records)
     if session not in records:
+        # Real CLI behaviour: `--proxy-mode -s NAME` creates a missing session, as `colab new` does.
         ep = assign(name, session, "NONE", False)
         s = fc.server()
         s.setdefault("autocreated", []).append(session)
@@ -396,6 +428,7 @@ def cmd_drivemount(state_path, args):
     _, ep, a = lookup(state_path, name, session)
     drive = dict(a.get("drive", {}))
     automation.drivemount(session, drive)
+    # Read again: a test changes knobs while the mount waits for the user.
     s = fc.server()
     assignment = fc.account_state(s, name)["assignments"].get(ep)
     if assignment is not None:

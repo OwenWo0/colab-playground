@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Fake `ssh` for tunnel tests: logs argv, runs ProxyCommand, listens on `-L` local port."""
+"""Fake `ssh` for tunnel tests: records its argv, runs the ProxyCommand (the
+fake `colab ssh --proxy-mode`) and, while that stays connected, listens on the
+`-L` local port. Exits 255 when the proxy fails, like OpenSSH."""
 
 import json
 import os
