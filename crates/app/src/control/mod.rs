@@ -150,41 +150,58 @@ pub struct StartArgs {
     pub yes: bool,
 }
 
-/// Targets a runtime by session name, Colab CLI name, or endpoint (as `sessions` lists them).
+/// Arguments for commands that act on one listed runtime ([`StopArgs`], [`ExtendArgs`],
+/// [`SetAutoStopArgs`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeArgs {
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
+    /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default)]
     pub yes: bool,
 }
 
+/// Stops a runtime on any saved account and ends its billing.
 pub type StopArgs = RuntimeArgs;
+
+/// Moves a runtime's auto-stop later by what the window's Extend adds; the caller chooses no
+/// amount, so no extension goes beyond what a click would. It is refused while more than that
+/// is left, so extensions do not pile up: no caller puts an auto-stop more than two extensions
+/// away.
 pub type ExtendArgs = RuntimeArgs;
+
+/// Gives a runtime whose auto-stop is off one, as the card's "Set auto-stop in …" does: the
+/// runtime limit from now. The caller chooses no time, and a runtime that has an auto-stop is
+/// extended instead, so nothing here moves an auto-stop later than `extend` would.
 pub type SetAutoStopArgs = RuntimeArgs;
 
 /// Forwards a port of a runtime on the active account to this computer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardArgs {
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
+    /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// `None`: the port the window's dialog starts with.
+    /// The port on the runtime. `None`: the one the window's dialog starts with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_port: Option<u16>,
-    /// `None`: the same number as on the runtime.
+    /// The port on this computer. `None`: the same number as on the runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
+    /// A path the app checks through the forward, as the dialog's health check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health_path: Option<String>,
     #[serde(default)]
     pub yes: bool,
 }
 
-/// Closes the forward on `local_port`; its runtime keeps running and billing.
+/// Closes the forward that listens on a port of this computer. Its runtime keeps running and
+/// billing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseForwardArgs {

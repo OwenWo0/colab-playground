@@ -1,10 +1,25 @@
-//! What `colab-playground ctl` may change, and the operations that follow those changes.
+//! What `colab-playground ctl` may change: starting and stopping runtimes, extending or setting
+//! their auto-stop, forwarding their ports, refreshing what the app shows, switching accounts,
+//! and the operations that follow those changes.
+//! A command that changes something changes nothing without `yes`: it answers with what it
+//! would do, from what the window's own confirmation shows, or is refused with the code the
+//! change would get. A start goes through the New session dialog's provision, and the rest
+//! through what the window's own buttons call, so the window shows them, the quit prompt knows
+//! about them and the same limits hold. No argument loosens a cost guard; those stay with the
+//! person at the window, and so does cancelling an auto-stop. An extension adds what the
+//! window's Extend adds, and only once no more than that is left: a program in a loop could
+//! otherwise pile up time without end, and the runtime limit can be the only cost guard the user
+//! has on. Setting an auto-stop gives one only to a runtime that has none, so it cannot stand in
+//! for an extension. A change that would get in the way of what the window is doing (closing,
+//! updating, changing accounts, a start under way, a dialog holding what someone entered) is
+//! refused, not queued.
 //!
-//! A command without `yes` previews what it would do without mutating state. Changes run through
-//! the window's own paths so the UI, quit prompt, and cost guards stay in sync. No argument
-//! loosens a cost guard or cancels an auto-stop, and conflicts with in-progress UI actions are
-//! refused rather than queued. Operation ids carry a per-run random prefix so ids from before a
-//! restart are always unknown, and client disconnects never cancel an operation already begun.
+//! Each change gets an operation id: every one waits on a backend call, which the owner, which
+//! answers one request at a time, never waits for. The record keeps the outcome itself, because
+//! the window drops or replaces what showed it. An id starts with a part drawn at random once per
+//! run, so an id from before a restart is unknown here instead of naming another operation.
+//! Nothing ends an operation when the client that began it goes away: cancelling a start gives
+//! the runtime back, so only its own command does that.
 
 use std::{
     collections::HashMap,
@@ -41,8 +56,10 @@ use crate::{
     },
 };
 
+/// Operations that ended and can still be read; older ones are forgotten.
 pub const ENDED_OPERATIONS_KEPT: usize = 100;
 
+/// Why a command is not done, with a message for people.
 pub(super) struct Refusal {
     pub(super) code: Code,
     pub(super) message: String,
@@ -66,16 +83,20 @@ mod exec;
 pub use exec::{CODE_POLL, OUTPUT_KEPT, RUNNING_CODE_LIMIT};
 
 pub(crate) struct Operations {
+    /// The random part of this run's ids.
     run: String,
     count: u64,
+    /// Oldest first.
     list: Vec<Operation>,
-    /// Remembers a previewed start name per hardware so the subsequent start uses the same name.
+    /// The name a preview of a start without a name showed, by hardware: the start after it
+    /// uses that name, as the dialog starts under the name it shows.
     suggested: HashMap<Accelerator, String>,
 }
 
 impl Default for Operations {
     fn default() -> Self {
-        // Fallback to PID if OS randomness is unavailable; it still differs across runs.
+        // The process id stands in should the OS have no randomness to give: it too differs
+        // from the run before.
         let run = getrandom::u32().unwrap_or_else(|_| std::process::id());
         Operations {
             run: format!("{run:08x}"),
@@ -102,6 +123,7 @@ impl Operations {
         self.list.iter_mut().find(|op| op.id == id)
     }
 
+    /// Forgets the oldest operations that ended beyond [`ENDED_OPERATIONS_KEPT`].
     fn forget_old(&mut self) {
         let ended = self
             .list
@@ -119,8 +141,10 @@ impl Operations {
 
 struct Operation {
     id: String,
+    /// `None` for a refresh, which covers every saved account.
     account: Option<AccountId>,
     email: Option<String>,
+    /// Backend clock.
     started_at: Option<SystemTime>,
     ended_at: Option<SystemTime>,
     state: OperationState,
@@ -149,6 +173,7 @@ enum Kind {
     },
     Forward {
         spec: TunnelSpec,
+        /// Known once the backend has opened it.
         tunnel: Option<TunnelId>,
     },
     CloseForward {
@@ -157,25 +182,31 @@ enum Kind {
     SetAutoStop {
         target: RuntimeRef,
         label: String,
+        /// How far from when it is set.
         stop_in: Duration,
         outcome: Option<AutoStopOutcome>,
     },
     Refresh {
         guard_round: bool,
-        /// Listings count when usage returned: only a listing started after this reflects the
-        /// usage fetch and any cost-guard stops it triggered.
+        /// Set once the usage is back: the number of listings begun by then. A listing begun
+        /// before may have read an account before the usage did, and before the round stopped
+        /// what crossed a limit.
         listed_after: Option<u64>,
     },
+    /// The operation's account is the one switched to.
     SwitchAccount {
         from: Option<AccountId>,
         from_email: Option<String>,
     },
 }
 
+/// Where an extension, or an auto-stop set where there was none, put the auto-stop.
 #[derive(Serialize)]
 struct AutoStopOutcome {
     #[serde(serialize_with = "serde_secs::serialize")]
     auto_stop_at: SystemTime,
+    /// When the runtime stops itself, also with the app closed. `None`: nothing on the runtime
+    /// stops it, so the stop holds only while the app runs.
     #[serde(serialize_with = "serde_secs::option::serialize")]
     auto_stop_on_runtime_at: Option<SystemTime>,
 }
@@ -195,9 +226,12 @@ impl<'a> AccountAnswer<'a> {
     }
 }
 
+/// What a runtime is expected to burn on one card it can get.
 #[derive(Serialize)]
 struct RateAnswer {
+    /// The card's memory where the hardware comes in several sizes.
     vram_gib: Option<u32>,
+    /// `null` while the app has not measured it and nobody published it.
     cu_per_hour: Option<f64>,
     source: Option<RateSource>,
     #[serde(serialize_with = "serde_secs::option::serialize")]
@@ -207,10 +241,13 @@ struct RateAnswer {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum RateSource {
+    /// What a runtime on this hardware burned when the app last measured one.
     Measured,
+    /// What other users published for this hardware.
     Published,
 }
 
+/// A figure as the preview gives it: the rate, where it comes from and when it was measured.
 fn figure_answer(
     figure: Option<RateFigure>,
 ) -> (Option<f64>, Option<RateSource>, Option<SystemTime>) {
@@ -266,11 +303,13 @@ struct OperationAnswer<'a> {
     #[serde(flatten)]
     kind: KindAnswer<'a>,
     state: OperationState,
+    /// A cancel was asked and the start is still winding down.
     cancelling: bool,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     started_at: Option<SystemTime>,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     ended_at: Option<SystemTime>,
+    /// `None` for a refresh, which covers every saved account.
     account: Option<AccountAnswer<'a>>,
     error: Option<&'a Error>,
 }
@@ -337,7 +376,8 @@ fn unknown_operation(id: &str) -> Refusal {
     )
 }
 
-/// Picks the open forward on `local_port`, or the single failed one shown there; never guesses.
+/// The forward on `local_port` of this computer: the open one there (an open forward holds its
+/// port alone), else one that failed there and is still shown. Never a guess between two.
 fn pick_forward<'a>(
     tunnels: impl Iterator<Item = &'a TunnelInfo>,
     local_port: u16,
@@ -374,6 +414,8 @@ fn pick_forward<'a>(
     }
 }
 
+/// How an operation that opens a forward ends when the forward reaches `state`: once it is up,
+/// or once it failed or was closed before that. `None` while it is still coming up.
 fn forward_outcome(state: &TunnelState) -> Option<Result<(), Error>> {
     match state {
         TunnelState::Up => Some(Ok(())),
@@ -404,6 +446,8 @@ impl AppState {
         })
     }
 
+    /// `start`: a runtime on the active account under `args`' hardware and name, everything
+    /// else from the Defaults as the dialog fills them in.
     pub(super) fn control_start(
         &mut self,
         args: StartArgs,
@@ -418,12 +462,13 @@ impl AppState {
             .unwrap_or_else(|| self.suggested_name(accelerator));
         let mut spec = self.defaults().provision_spec(name);
         spec.accelerator = accelerator;
+        // As the form does: a GPU memory minimum belongs to GPUs only.
         if !accelerator.is_gpu() {
             spec.min_vram_mib = None;
         }
         spec.validate()
             .map_err(|e| Refusal::new(Code::InvalidRequest, e.to_string()))?;
-        // Refused here so a preview reflects what start would do; core refuses it too.
+        // Refused here, so a preview says what the start would do; core refuses it too.
         if self.is_being_started(&spec.name) {
             return Refusal::err(
                 Code::InvalidRequest,
@@ -479,6 +524,9 @@ impl AppState {
         Ok(active)
     }
 
+    /// Whether the New session dialog is open with what someone entered: the form, or after a
+    /// start that failed or was cancelled, the values to try again with and why it ended. One
+    /// that shows a start under way, or the runtime one started, holds nothing more to act on.
     fn new_session_holds_a_form(&self) -> bool {
         matches!(self.overlay, Some(Overlay::NewSession))
             && self.new_session().is_some_and(|session| {
@@ -511,8 +559,13 @@ impl AppState {
         }
     }
 
+    /// The active account and its email, or why nothing tied to it can happen now: a start, or
+    /// extending, setting an auto-stop on, forwarding or running code on one of its runtimes.
     fn active_account(&self) -> Result<(AccountId, Option<String>), Refusal> {
         self.changes_refusal()?;
+        // What is tied to the active account would run under a switch or sign-in opened before
+        // it, so the window opens neither while a start runs, and the switch dialog lists the
+        // forwards it will close as they were when it opened.
         if matches!(
             self.dialog,
             Some(AccountDialog::Switch { .. } | AccountDialog::Add(_))
@@ -552,7 +605,9 @@ impl AppState {
         Ok((account, email))
     }
 
-    /// Checked against the currently active account, not the listing's flag, which can lag a switch.
+    /// The one listed runtime `wanted` names, for a change the window's card offers only on the
+    /// active account. Checked against the account that is active now, not the listing's mark,
+    /// which is out of date from a switch until the next listing.
     fn runtime_on_active_account(
         &self,
         wanted: &str,
@@ -582,6 +637,10 @@ impl AppState {
         Ok(runtime)
     }
 
+    /// Why nothing may start or stop now: the app is closing or updating (the quit prompt shows
+    /// what billed when it opened and "Stop all" stops from a listing of its own, and a start
+    /// would hold up a restart or be cut off by the quit), or an account change is under way
+    /// (core would refuse the call with `busy` after a wait).
     fn changes_refusal(&self) -> Result<(), Refusal> {
         let updating = matches!(
             self.update_prompt().map(|p| &p.phase),
@@ -624,6 +683,8 @@ impl AppState {
         Ok(())
     }
 
+    /// A name for a start without one, with the hardware's prefix. A preview remembers it, so
+    /// the start that follows gets the name the preview showed.
     fn suggested_name(&mut self, accelerator: Accelerator) -> String {
         let mut taken: Vec<String> = self
             .sessions
@@ -636,6 +697,7 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default();
+        // A start under way has its runtime listed under its name only once it has one.
         taken.extend(self.starts().iter().map(|s| s.session.spec.name.clone()));
         if let Some(name) = self.operations.suggested.get(&accelerator)
             && !taken.contains(name)
@@ -653,6 +715,7 @@ impl AppState {
         email: Option<&str>,
         spec: &ProvisionSpec,
     ) -> Value {
+        // The figures the form shows, marked there as estimates.
         let (rates, _) = self.expected_rates(spec);
         let highest = rates
             .iter()
@@ -671,6 +734,8 @@ impl AppState {
                 }
             })
             .collect();
+        // Counted as the dialog counts (`counted` and `allows` are `null` while runtimes are not
+        // listed; the start is checked again as it begins).
         let limit = self.defaults().max_concurrent_sessions.max(1);
         let counted = self.counted_toward_limit();
         let allows = counted.as_ref().map(|c| (c.len() as u32) < limit);
@@ -694,6 +759,7 @@ impl AppState {
         }))
     }
 
+    /// `stop`: a runtime on any saved account, named as `sessions` lists it.
     pub(super) fn control_stop(
         &mut self,
         args: StopArgs,
@@ -734,6 +800,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// `extend`: moves a runtime's auto-stop later by what the card's Extend adds, once no more
+    /// than that is left.
     pub(super) fn control_extend(
         &mut self,
         args: ExtendArgs,
@@ -741,6 +809,8 @@ impl AppState {
     ) -> Result<Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
+        // Where the card offers Extend. The backend gives a runtime without an auto-stop a new
+        // one, which is the card's "Set auto-stop", not an extension.
         if runtime.id.name.is_none() || runtime.auto_stop_at.is_none() {
             let why = if runtime.managed {
                 "its auto-stop is off (it was started without one, or it was cancelled), so it \
@@ -757,7 +827,8 @@ impl AppState {
         let Some(by) = self.rearm_duration() else {
             return Refusal::err(Code::NoAutoStop, "no runtime limit is set to extend by");
         };
-        // Checked again in core against live remaining time in case the listing is stale.
+        // From the listing, which can be older than the last extension: core checks again with
+        // the time it reads as it extends, and the operation fails with `extension_not_due`.
         let left = runtime
             .auto_stop_at
             .zip(self.backend_now())
@@ -776,6 +847,8 @@ impl AppState {
                 ),
             );
         }
+        // Preview gives `extend_by`, not the new time: the backend reads the time left when it
+        // extends, and the listing can be older than the last extension.
         if !args.yes {
             return Ok(self.reply_preview(json!({
                 "runtime": self.runtime_answer(runtime),
@@ -800,6 +873,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// `forward`: forwards a port of a runtime on the active account to this computer, as the
+    /// card's "Forward a port" does.
     pub(super) fn control_forward(
         &mut self,
         args: ForwardArgs,
@@ -807,6 +882,8 @@ impl AppState {
     ) -> Result<Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
+        // The CLI reaches a runtime by its session name; the label can be a name from the Colab
+        // CLI, which this app cannot reach it by.
         let Some(session) = runtime.id.name.clone() else {
             return Refusal::err(
                 Code::UnnamedRuntime,
@@ -876,6 +953,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// `close-forward`: closes the forward on a port of this computer, as its button in the
+    /// window does. The runtime keeps running and billing.
     pub(super) fn control_close_forward(
         &mut self,
         args: CloseForwardArgs,
@@ -895,6 +974,7 @@ impl AppState {
         if !args.yes {
             return Ok(self.reply_preview(json!({
                 "forward": ShownForward::of(tunnel),
+                // Always false: the runtime keeps running and billing, as the window says.
                 "stops_billing": false,
             })));
         }
@@ -909,6 +989,7 @@ impl AppState {
         );
         log::info!("control: closing the forward at localhost:{port} as operation {id}");
         if failed {
+            // The window shows a failed forward until it is dismissed; nothing is left to close.
             self.dismiss_forward(tunnel_id, cx);
             self.operation_ended(&id, Ok(None));
         } else {
@@ -918,6 +999,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// `set-auto-stop`: gives a runtime on the active account whose auto-stop is off one, the
+    /// runtime limit from now, as the card's "Set auto-stop in …" does.
     pub(super) fn control_set_auto_stop(
         &mut self,
         args: SetAutoStopArgs,
@@ -925,12 +1008,19 @@ impl AppState {
     ) -> Result<Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
+        // Only where there is none, as the card offers it: one that is there moves only by
+        // `extend`, never back to a runtime limit from now, which can cut short time someone
+        // added in the window. From the listing, which can be older than an auto-stop just
+        // set: core checks again with what it reads as it sets, and the operation fails with
+        // `has_auto_stop`.
         if runtime.auto_stop_at.is_some() {
             return Refusal::err(
                 Code::HasAutoStop,
                 format!("{label} has an auto-stop already; `extend` moves it later"),
             );
         }
+        // Where the card offers it: the stop goes on the runtime through the watchdog this app
+        // started there, which a runtime opened elsewhere does not have.
         if !runtime.managed || runtime.id.name.is_none() {
             return Refusal::err(
                 Code::NotManaged,
@@ -971,6 +1061,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// `refresh`: fetches the usage of every saved account and lists their runtimes again, as
+    /// the window's refresh does, with the cost-guard round that comes with it.
     pub(super) fn control_refresh(
         &mut self,
         args: RefreshArgs,
@@ -978,8 +1070,12 @@ impl AppState {
     ) -> Result<Value, Refusal> {
         self.changes_refusal()?;
         let accounts = self.refresh_refusal()?;
+        // As the fetch decides it when it begins: a cost-guard round comes with the refresh while
+        // the app manages runtimes, or cannot tell yet whether it does.
         let guard_round = self.has_managed_runtimes();
         if !args.yes {
+            // An account whose runtimes could not be listed may have some the round checks, so
+            // `guarded` is `null` while runtimes are not listed or any account failed to list.
             let guarded: Option<Vec<RuntimeAnswer<'_>>> = self
                 .sessions
                 .runtimes
@@ -1049,12 +1145,16 @@ impl AppState {
         Ok(accounts)
     }
 
+    /// `switch-account`: makes a saved account the active one, as the window's switch does.
     pub(super) fn control_switch_account(
         &mut self,
         args: SwitchAccountArgs,
         cx: &mut Context<Self>,
     ) -> Result<Value, Refusal> {
         self.changes_refusal()?;
+        // Each holds what someone is doing with the accounts in the window: a switch lists what
+        // it affects as it was when it opened, and a removal is meant for an account that is
+        // not the active one.
         if matches!(
             self.dialog,
             Some(
@@ -1074,6 +1174,9 @@ impl AppState {
                  accounts only once that has ended or been cancelled",
             );
         }
+        // These act on the active account: a start from the form would land on the account
+        // switched to, and a forward, or cancelling an auto-stop, would be refused there. The
+        // window's own switch closes them, as whoever switches there is the one who opened them.
         let open = if self.new_session_holds_a_form() {
             Some("the New session dialog")
         } else {
@@ -1135,6 +1238,8 @@ impl AppState {
                 .filter(|t| !t.state.is_terminal())
                 .map(ShownForward::of)
                 .collect();
+            // Runtimes on the account switched from keep running and billing until their
+            // auto-stop or manual stop; `null` when that account's runtimes are not known.
             let runtimes_left_running = from.as_ref().and_then(|f| self.runtimes_of(f.id));
             return Ok(self.reply_preview(json!({
                 "from": from,
@@ -1160,6 +1265,7 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// The runtimes on `account`, as `sessions` lists them; `None` while they are not known.
     fn runtimes_of(&self, account: &AccountId) -> Option<Vec<RuntimeAnswer<'_>>> {
         let view = self.sessions.runtimes.ready()?;
         if view.errors.iter().any(|f| &f.account == account) {
@@ -1174,6 +1280,8 @@ impl AppState {
         )
     }
 
+    /// Why nothing that needs the backend can begin: it could not start, or the app is setting
+    /// it up again.
     fn backend_refusal(&self) -> Result<(), Refusal> {
         if let Some(error) = self.backend_error() {
             return Refusal::err(
@@ -1190,6 +1298,10 @@ impl AppState {
         Ok(())
     }
 
+    /// The one listed runtime with `wanted` as its session name, its name in the Colab CLI or its
+    /// endpoint, on the account `account` names (by email or id) when given. Never a guess: none,
+    /// or more than one, is refused, such as a session and a runtime the CLI started that both
+    /// show one name.
     fn find_runtime(&self, wanted: &str, account: Option<&str>) -> Result<&Runtime, Refusal> {
         let view = match &self.sessions.runtimes {
             Load::Ready(view) => view,
@@ -1265,6 +1377,8 @@ impl AppState {
         self.operation_reply(id)
     }
 
+    /// `cancel`: stops a start that is under way, which gives back any runtime it got, or code
+    /// that runs.
     pub(super) fn control_cancel(
         &mut self,
         args: CancelArgs,
@@ -1327,6 +1441,7 @@ impl AppState {
         };
         let name = name.clone();
         log::info!("control: cancelling operation {}", args.id);
+        // While its record runs, its start does: the start's end ends the record.
         if let Some(start) = self.start_of(&args.id).map(|s| s.id) {
             self.ops.cancel(Op::Provision(start));
         }
@@ -1335,6 +1450,8 @@ impl AppState {
         self.operation_reply(&args.id)
     }
 
+    /// The extension, or the auto-stop set where there was none, that operation `id` follows
+    /// ended with `result`.
     pub(in crate::state) fn operation_extended(
         &mut self,
         id: &str,
@@ -1356,6 +1473,7 @@ impl AppState {
         self.operation_ended(id, result.map(|_| None));
     }
 
+    /// The usage that refresh `id` fetched is back; it waits for a listing begun from now on.
     pub(in crate::state) fn operation_usage_back(&mut self, id: &str) {
         let begun = self.sessions.listings;
         if let Some(Operation {
@@ -1367,8 +1485,13 @@ impl AppState {
         }
     }
 
-    /// Ends any refresh whose usage returned once a subsequent listing finishes (or fails if no
-    /// listing could run because the CLI or accounts disappeared).
+    /// A listing ended, the one begun as number `listing`, with `error` when it failed as a
+    /// whole; or, with neither, a refresh's usage came back and asked for its listing. A refresh
+    /// whose usage is back ends once no listing runs or follows: the last one began after its
+    /// usage did, so it shows what its cost-guard round left, and the refresh fails when that
+    /// one failed. When none began after it, because what a listing needs (the CLI, a saved
+    /// account) went away meanwhile, the refresh fails too: `sessions` still shows what was
+    /// there before.
     pub(in crate::state) fn operations_listed(
         &mut self,
         listing: Option<u64>,
@@ -1426,6 +1549,8 @@ impl AppState {
         }
     }
 
+    /// Forward `tunnel` reached `state`. Every backend reports a forward's last state before it
+    /// stops reporting, so an operation that opens one always ends here.
     pub(in crate::state) fn operation_tunnel_state(
         &mut self,
         tunnel: TunnelId,

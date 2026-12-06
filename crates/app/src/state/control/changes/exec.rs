@@ -221,17 +221,23 @@ pub(super) struct ExecAnswer<'a> {
     runtime: TargetRuntime<'a>,
     language: CodeLanguage,
     code_bytes: usize,
+    /// All of the output, a file on the runtime; `null` until the code runs.
     output_file: Option<String>,
+    /// The end of the output: standard output and standard error together, as written.
     output: &'a str,
+    /// Bytes of output before `output` that the answer leaves out.
     output_skipped_bytes: u64,
+    /// `null` while the code runs, and when it was ended without one.
     exit_code: Option<i32>,
 }
 
+/// The backend calls about operation `id`'s code: one at a time.
 fn code_op(id: &str) -> Op {
     Op::Code(key_of(&id))
 }
 
 impl AppState {
+    /// `exec`: runs code on a named runtime of the active account and follows it.
     pub(in crate::state::control) fn control_exec(
         &mut self,
         args: ExecArgs,
@@ -239,7 +245,10 @@ impl AppState {
     ) -> Result<Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
-        // The CLI reaches a runtime by its session name, and this app passes only validated names.
+        // The CLI reaches a runtime by its session name, and this app passes it only a name it
+        // could have given itself. The label can be a name from the Colab CLI, which this app
+        // cannot reach it by, and a session name the CLI took before its account was added can
+        // hold what this app does not pass on, such as a space.
         let reachable = runtime
             .id
             .name
@@ -304,6 +313,8 @@ impl AppState {
         self.operation_reply(&id)
     }
 
+    /// `cancel` of an operation that runs code: stops the code, and what it started in its
+    /// process group.
     pub(super) fn control_cancel_exec(
         &mut self,
         id: &str,

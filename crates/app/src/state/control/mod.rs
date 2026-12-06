@@ -71,8 +71,11 @@ struct SessionsAnswer<'a> {
     now: Option<SystemTime>,
     #[serde(flatten)]
     listing: LoadState<'a, Value>,
+    /// A listing is under way: what is shown may change when it is back.
     refreshing: bool,
+    /// The last cost-guard round failed, so no limit was checked then.
     guard_error: Option<&'a Error>,
+    /// Runtimes that ended while the app watched, newest first.
     ended: Vec<Value>,
 }
 
@@ -95,15 +98,19 @@ pub(super) struct RuntimeAnswer<'a> {
     estimated_spend_cu: Option<f64>,
     #[serde(serialize_with = "serde_secs::option::serialize")]
     auto_stop_at: Option<SystemTime>,
-    /// Separate from `auto_stop_at`: the watchdog counts from its own start; `None` means the stop
-    /// holds only while the app is open.
+    /// When the runtime stops itself, also with the app closed. Its own time, not a flag on
+    /// `auto_stop_at`: the watchdog counts from its start, a little after the session's.
+    /// `None`: nothing on the runtime stops it, so the stop holds only while the app is open.
     #[serde(serialize_with = "serde_secs::option::serialize")]
     auto_stop_on_runtime_at: Option<SystemTime>,
+    /// When the app connected the user's Google Drive to it. `None` says only that the app did
+    /// not, not that nothing else did.
     #[serde(serialize_with = "serde_secs::option::serialize")]
     drive_connected_at: Option<SystemTime>,
     policy: Option<&'a GuardPolicy>,
     stopping: bool,
     warnings: &'a [Concern],
+    /// The cost guard tried to stop it and failed: it is still billing.
     stop_failure: Option<&'a Error>,
     tunnels: Vec<&'a TunnelInfo>,
 }
@@ -117,12 +124,14 @@ struct UsageAnswer<'a> {
     refreshing: bool,
 }
 
+/// Sums over the accounts whose usage is known; `null` while none is.
 #[derive(Serialize)]
 struct UsageTotal {
     balance_cu: Option<f64>,
     rate_cu_per_hour: Option<f64>,
     runtimes: Option<u32>,
     known_accounts: usize,
+    /// Accounts left out of the sums.
     unknown_accounts: usize,
     stale: bool,
 }
@@ -132,10 +141,13 @@ struct AccountUsageAnswer<'a> {
     account: &'a AccountId,
     email: Option<&'a str>,
     active: bool,
+    /// `null`: not known (not fetched yet, or every fetch failed).
     snapshot: Option<&'a UsageSnapshot>,
+    /// The window marks these values stale: a later fetch failed, or they are old.
     stale: Option<bool>,
     #[serde(serialize_with = "serde_dur::option::serialize")]
     eta_secs: Option<Duration>,
+    /// Runtimes on the account the app does not manage; `null` when that is not known.
     unmanaged_runtimes: Option<u32>,
     error: Option<&'a Error>,
     history: &'a [BalancePoint],
@@ -235,6 +247,7 @@ impl AppState {
         json!({
             "now": self.backend_now().map(unix_secs),
             "version": env!("CARGO_PKG_VERSION"),
+            // The backend could not be built; nothing else can load.
             "backend_error": self.backend_error(),
             "environment": load_state(&self.probe, |r| json!({
                 "cli_installed": r.colab.is_some(),
@@ -246,10 +259,12 @@ impl AppState {
                     "id": &a.id,
                     "email": a.email.as_deref(),
                 })),
+                // The CLI is signed in to an account the app has not saved.
                 "unadopted": view.unadopted,
             })),
             "runtimes": load_state(&self.sessions.runtimes, |view| json!({
                 "running": view.runtimes.len(),
+                // Accounts whose runtimes could not be listed: `running` does not count theirs.
                 "unlisted_accounts": view.errors.len(),
             })),
             "usage": load_state(&self.accounts, |_| self.usage_total()),
@@ -310,6 +325,7 @@ impl AppState {
             json!({
                 "listed_at": self.sessions.now.map(unix_secs),
                 "runtimes": runtimes,
+                // Accounts that could not be listed: their runtimes are unknown, not absent.
                 "unlisted_accounts": unlisted_accounts,
             })
         });
@@ -433,6 +449,7 @@ impl AppState {
                 })
                 .collect();
             json!({
+                // The last refresh failed as a whole.
                 "error": self.usage_error(),
                 "total": self.usage_total(),
                 "accounts": accounts,
