@@ -1,3 +1,11 @@
+//! Connecting the user's Google Drive to a runtime, for a plugin that asks for it
+//! (`needs = ["drive"]`).
+//!
+//! `colab drivemount` runs under `assets/drive_mount.py`, which turns the CLI's terminal prompt
+//! into lines read here and answered when the user says they allowed access. Only a look at the
+//! runtime ([`check_snippet`]) says whether Drive is connected: the CLI exits 0 whether or not
+//! the mount worked.
+
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard};
@@ -15,13 +23,17 @@ use crate::host::{HostChild, ScriptOutput, ScriptRequest, Stream, tail};
 use crate::paths::HostPath;
 use crate::sessions::validate_session_name;
 
-// Constant because the CLI embeds this path directly into generated Python.
+/// Where Drive is mounted on the runtime. A constant, never a manifest's or an input's value:
+/// the CLI writes it into the Python it runs.
 pub const MOUNT_POINT: &str = "/content/drive";
 
+/// The folder holding the user's files, under [`MOUNT_POINT`], in the order they are looked for.
 const FOLDERS: [&str; 2] = ["MyDrive", "My Drive"];
 
+/// Runs `colab drivemount` with the app answering its prompt.
 const DRIVE_MOUNT_PY: &str = include_str!("../assets/drive_mount.py");
 
+/// What [`DRIVE_MOUNT_PY`] prints for the app.
 const CONSENT: &str = "[colab-playground] drive consent:";
 const REQUESTED: &str = "[colab-playground] drive consent requested";
 const HANDED_OVER: &str = "[colab-playground] drive consent handed over";
@@ -30,30 +42,44 @@ const CANCELLED: &str = "[colab-playground] drive mount cancelled";
 const FAILED: &str = "[colab-playground] drive consent failed:";
 const UNSUPPORTED: &str = "[colab-playground] unsupported colab CLI";
 
-// Colab waits 2 min for consent before mounting without it (a retry fixes it); CLI times out at 10 min.
+/// How long a run waits for the user to say they allowed access. Colab waits two minutes for
+/// the consent and then mounts Drive without it, which a second try puts right; the CLI gives
+/// up on the whole mount after ten minutes.
 pub const CONSENT_WAIT: Duration = Duration::from_secs(9 * 60);
 
+/// The longest one `colab drivemount` may take: the CLI's own ten minutes, and some to spare.
 const ATTEMPT_LIMIT: Duration = Duration::from_secs(12 * 60);
 
+/// How long the CLI gets to end once it was told to cancel: it waits for the kernel's answer.
 const CANCEL_GRACE: Duration = Duration::from_secs(15);
 
+/// Times Colab may miss the consent before connecting gives up.
 const MAX_MISSES: u32 = 5;
 
 const POLL: Duration = Duration::from_millis(100);
 
+/// Where connecting Drive is, as a run reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum DriveStep {
+    /// Asking Colab to connect it.
     Connecting,
+    /// The user allows access on this Google page, then says so with
+    /// [`crate::backend::Backend::confirm_drive_access`].
     Consent { url: String },
+    /// Colab did not get the consent (not given yet, or handing it over failed); a new
+    /// [`DriveStep::Consent`] follows.
     Missed,
+    /// Connected: the user's files are in `folder` on the runtime.
     Connected { folder: String },
 }
 
+/// Connections waiting for the user to allow access, by account and session.
 #[derive(Debug, Default)]
 pub struct Consents(Mutex<HashMap<(AccountId, String), Sender<()>>>);
 
 impl Consents {
+    /// The user says they allowed access for the connection waiting on `session`.
     pub fn confirm(&self, account: &AccountId, session: &str) -> Result<()> {
         let waiting = self
             .lock()
@@ -84,6 +110,7 @@ impl Consents {
     }
 }
 
+/// A connection waiting for the user; it stops waiting when dropped.
 pub(crate) struct Waiting<'a> {
     consents: &'a Consents,
     key: (AccountId, String),
@@ -91,6 +118,7 @@ pub(crate) struct Waiting<'a> {
 }
 
 impl Waiting<'_> {
+    /// The user said they allowed access.
     pub(crate) fn confirmed(&self) -> bool {
         self.rx.try_recv().is_ok()
     }
@@ -102,10 +130,13 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// Connecting failed. `detail` says why, for the details pane.
 pub fn not_connected(detail: impl Into<String>) -> Error {
     Error::new(ErrorKind::DriveNotConnected).detail(detail)
 }
 
+/// Python for `colab exec`: whether Drive is mounted, which folder holds the user's files, and
+/// what was seen on the way (the mount table's lines about Drive, what the mount point holds).
 pub fn check_snippet() -> String {
     let folders: Vec<String> = FOLDERS.iter().map(|f| format!("{f:?}")).collect();
     format!(
@@ -139,9 +170,12 @@ print("{RESULT_MARKER}" + json.dumps({{"mounted": _mounted, "folder": _folder,
     )
 }
 
+/// What [`check_snippet`] found on the runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveCheck {
+    /// The folder holding the user's files; `None` when Drive is not mounted.
     pub folder: Option<String>,
+    /// What the check saw, for an error's details.
     pub seen: String,
 }
 
@@ -181,6 +215,8 @@ pub fn parse_check(v: &serde_json::Value) -> Result<DriveCheck> {
     }
 }
 
+/// The end of what `colab drivemount` printed, for an error's details, without the address of
+/// the consent page.
 fn said(out: &ScriptOutput) -> String {
     let lines: Vec<&str> = out
         .stdout
@@ -191,6 +227,8 @@ fn said(out: &ScriptOutput) -> String {
     tail(&lines.join("\n"), 800)
 }
 
+/// `colab --config <state> drivemount -s <session>` under [`DRIVE_MOUNT_PY`], run by `python`
+/// (the CLI's interpreter), with stdin kept open for the answers.
 pub fn mount_request(
     cli: &Cli,
     python: &str,
@@ -215,6 +253,7 @@ pub fn mount_request(
     Ok(req)
 }
 
+/// A line [`DRIVE_MOUNT_PY`] printed for the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     Consent(String),
@@ -251,26 +290,37 @@ fn mark(line: &str) -> Option<Mark> {
         .then(|| Mark::Unsupported(line.to_owned()))
 }
 
+/// How one `colab drivemount` ended.
 #[derive(Debug, Default)]
 struct Attempt {
     out: ScriptOutput,
+    /// The user said they allowed access on the page it showed.
     consented: bool,
+    /// Colab did not get the consent.
     missed: bool,
     failed: Option<String>,
     unsupported: Option<String>,
 }
 
+/// One session's Drive, connected through the CLI.
 pub struct Connection<'a> {
     pub cli: &'a Cli,
+    /// The CLI's interpreter.
     pub python: &'a str,
+    /// The account's CLI state file.
     pub state: &'a HostPath,
     pub account: &'a AccountId,
     pub session: &'a str,
     pub consents: &'a Consents,
+    /// Called when Colab may have the consent: from then on code on the runtime can reach the
+    /// user's Drive, whatever becomes of the mount or the run.
     pub handed_over: &'a dyn Fn(),
 }
 
 impl Connection<'_> {
+    /// Connects Drive, asking the user through `step` when Colab needs their consent, and
+    /// returns the folder holding their files. A runtime that has it connected already
+    /// is not asked again.
     pub fn connect(&self, step: &dyn Fn(DriveStep), cancel: &CancelToken) -> Result<String> {
         step(DriveStep::Connecting);
         if let Some(folder) = self.check(cancel)?.folder {
@@ -492,6 +542,7 @@ impl Connection<'_> {
     }
 }
 
+/// The CLI has no usable sign-in and asks for one, which only the app's own sign-in gives.
 fn auth_failure(child: &mut HostChild, out: Vec<String>, err: Vec<String>) -> Error {
     child.kill();
     let e = classify_failure(&ScriptOutput {

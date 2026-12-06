@@ -1,3 +1,5 @@
+//! Adding an account: the simulated sign-in.
+
 use crate::accounts::Account;
 use crate::backend::*;
 use crate::clock::CancelToken;
@@ -12,6 +14,7 @@ struct MockLoginFlow {
 }
 
 impl MockBackend {
+    /// [`Backend::begin_add_account`] on the simulated world.
     pub(super) fn begin_login(&self, cancel: &CancelToken) -> Result<Box<dyn LoginFlow>> {
         self.ready()?;
         self.step(cancel)?;
@@ -41,6 +44,7 @@ impl MockBackend {
 }
 
 impl Drop for MockLoginFlow {
+    /// Like the real flow: anything but success restores the previous account.
     fn drop(&mut self) {
         if !self.finished {
             let mut w = self.m.w();

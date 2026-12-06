@@ -1,3 +1,6 @@
+//! The credential slot lock of the [module doc](super): shared by CLI operations, held alone
+//! while accounts change.
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 

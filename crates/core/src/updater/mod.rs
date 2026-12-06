@@ -1,5 +1,11 @@
-// Safety order: verify signed SHA256SUMS before downloading, verify hash before touching installed
-// files, and build download URLs locally from repo + tag rather than trusting reply URLs.
+//! Installing an update in place when the user asks for it: download this computer's release
+//! file, check it, put it where the running copy is, and start it again.
+//!
+//! The order is the safety. The signed checksum list is fetched and checked before the large
+//! download; the download is checked before anything installed is touched; and only the last
+//! step, a rename ([`replace`]), changes what is installed. Release files are fetched from URLs
+//! built here from the repository and the tag, never from a reply.
+
 pub mod download;
 pub mod layout;
 pub mod replace;
@@ -23,15 +29,22 @@ use crate::update::{Release, Version};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum UpdateProgress {
+    /// Fetching and checking the release's signed checksum list.
     Preparing,
-    Downloading { received: u64, total: Option<u64> },
+    Downloading {
+        received: u64,
+        total: Option<u64>,
+    },
+    /// Checking the download (on macOS also unpacking it and checking the app's signature).
     Verifying,
+    /// Putting the new version in place; no longer cancellable.
     Installing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installed {
     pub version: String,
+    /// What to start to run the new version; `None` when nothing was installed (demo data).
     pub relaunch: Option<Relaunch>,
 }
 
@@ -39,15 +52,22 @@ pub struct Installed {
 pub struct Relaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
+    /// `program` only asks the system to start the app and exits (macOS `open`): it is waited
+    /// for, since its exit status is the only sign of a refused start.
     #[serde(default)]
     pub launcher: bool,
 }
 
+/// What macOS needs to unpack a bundle and check it, kept apart so the rest runs anywhere.
 pub trait MacTools {
+    /// Unpacks the zip `archive` into `into`, keeping everything the code signature covers.
     fn unpack(&self, archive: &Path, into: &Path) -> Result<()>;
+    /// Fails unless `app`'s code signature is intact.
     fn check_signature(&self, app: &Path) -> Result<()>;
 }
 
+/// [`MacTools`] with the system's `ditto` (the release workflow zips with it) and `codesign`,
+/// run through [`Host`].
 pub struct SystemMacTools<'a> {
     pub host: &'a Host,
     pub cancel: &'a CancelToken,
@@ -98,6 +118,8 @@ fn path_arg(path: &Path) -> Result<String> {
     })
 }
 
+/// Where release `tag`'s files are. Only a `v<version>` tag is accepted, so the URL cannot be
+/// steered anywhere else.
 pub fn download_base(owner: &str, repo: &str, tag: &str) -> Result<String> {
     let valid = tag.starts_with('v')
         && Version::parse(tag).is_some()
@@ -114,6 +136,8 @@ pub fn download_base(owner: &str, repo: &str, tag: &str) -> Result<String> {
     ))
 }
 
+/// The arguments this process started with, for the version that replaces it. (Old macOS
+/// launchers add a process serial number, which is not ours to pass on.)
 pub fn restart_args() -> Vec<String> {
     std::env::args_os()
         .skip(1)
@@ -122,20 +146,27 @@ pub fn restart_args() -> Vec<String> {
         .collect()
 }
 
+/// Everything one update needs.
 pub struct Update<'a> {
     pub http: &'a dyn HttpClient,
     pub mac: &'a dyn MacTools,
     pub install: Install,
     pub platform: Platform,
+    /// Target triple of this computer's release download.
     pub target: &'a str,
     pub owner: &'a str,
     pub repo: &'a str,
     pub release: Release,
     pub keys: Vec<verify::PublicKey>,
+    /// What the new version is started with.
     pub args: Vec<String>,
 }
 
 impl Update<'_> {
+    /// Downloads, checks and installs the release, reporting each phase on `events`. Cancel
+    /// works until [`UpdateProgress::Installing`]. On any error the installed version is the
+    /// old one and nothing of the attempt is left, except where a failed undo had to keep the
+    /// old version in the staging folder (the error's `previous` names it).
     pub fn run(&self, events: &Sender<UpdateProgress>, cancel: &CancelToken) -> Result<Installed> {
         let send = |progress| {
             let _ = events.send(progress);
@@ -277,6 +308,7 @@ mod tests {
         }
     }
 
+    /// Unpacks a "zip" whose bytes are the new program into the layout the workflow zips.
     struct FakeMac {
         signature_ok: bool,
     }
@@ -348,6 +380,7 @@ mod tests {
             layout::asset_name(self.target, self.platform)
         }
 
+        /// The download as the release workflow makes it, holding program `program`.
         fn download(&self, program: &[u8]) -> Vec<u8> {
             match self.platform {
                 Platform::Linux => linux_archive(&layout::archive_root(self.target), program, &[]),
@@ -355,6 +388,8 @@ mod tests {
             }
         }
 
+        /// A release as the workflow publishes it (signed for `tag`), serving `served` as the
+        /// download while the list names `listed`.
         fn release_files(&self, tag: &str, listed: &[u8], served: &[u8]) -> Files {
             let sums = sums_line(listed, &self.asset());
             let signature = sign(&self.key, tag, sums.as_bytes());
@@ -393,6 +428,7 @@ mod tests {
             }
         }
 
+        /// What is in the folder besides the app: staging folders.
         fn staging(&self) -> Vec<PathBuf> {
             fs::read_dir(self.dir.path().join("apps"))
                 .unwrap()

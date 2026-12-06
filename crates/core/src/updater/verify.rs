@@ -1,13 +1,22 @@
-// The release tag is signed alongside SHA256SUMS because release asset filenames are version-less;
-// without the tag, an older signed list and binary could be replayed for a newer release.
+//! Whether downloaded release files are the ones the project published.
+//!
+//! The release workflow signs, with the project's Ed25519 key, a line naming the release tag
+//! followed by the release's `SHA256SUMS` ([`signed_message`]). The app checks that signature
+//! against the keys compiled into it, then the download's SHA-256 against the list. The tag is
+//! part of what is signed because every release lists the same version-less file names: without
+//! it, an older release's signed list and files would pass for a newer release.
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::error::{Error, ErrorKind, Result};
 
+/// The public keys an update may be signed with (see the file for its format). The release
+/// workflow checks every new signature against the same file.
 pub const TRUSTED_KEYS: &str = include_str!("../../update-keys.txt");
 
+/// A raw Ed25519 public key.
 pub type PublicKey = [u8; 32];
 
 pub type Sha256 = [u8; 32];
@@ -16,13 +25,15 @@ fn unverified(detail: impl Into<String>) -> Error {
     Error::new(ErrorKind::UpdateUnverified).detail(detail)
 }
 
+/// The bytes the release workflow signs for release `tag`.
 pub fn signed_message(tag: &str, sums: &[u8]) -> Vec<u8> {
     let mut message = format!("colab-playground {tag}\n").into_bytes();
     message.extend_from_slice(sums);
     message
 }
 
-// Malformed key lines fail rather than skip so a typo cannot silently shrink the trusted key set.
+/// Parses text in the format of [`TRUSTED_KEYS`]. A line that is not a valid key is an error,
+/// never skipped: a typo must not leave a build trusting fewer keys than intended.
 pub fn parse_keys(text: &str) -> Result<Vec<PublicKey>> {
     text.lines()
         .map(|line| line.split('#').next().unwrap_or_default().trim())
@@ -48,6 +59,8 @@ pub fn trusted_keys() -> Result<Vec<PublicKey>> {
     parse_keys(TRUSTED_KEYS)
 }
 
+/// Checks `signature` (64 raw bytes) over `message`; a match with any one of `keys` is enough,
+/// so a new key can be added before the old one is retired.
 pub fn check_signature(message: &[u8], signature: &[u8], keys: &[PublicKey]) -> Result<()> {
     let signature: [u8; 64] = signature
         .try_into()
@@ -67,6 +80,8 @@ pub fn check_signature(message: &[u8], signature: &[u8], keys: &[PublicKey]) -> 
     }
 }
 
+/// The SHA-256 that `sums` (the format `sha256sum` writes) lists for `name`; `None` when the
+/// list does not name it. A list that is not in that format is an error.
 pub fn listed_hash(sums: &[u8], name: &str) -> Result<Option<Sha256>> {
     let text = std::str::from_utf8(sums).map_err(|_| unverified("SHA256SUMS is not text"))?;
     for line in text.lines().map(|line| line.trim_end_matches('\r')) {
@@ -123,6 +138,7 @@ pub(crate) mod tests {
 
     use super::*;
 
+    /// A key pair made at run time: no private key is ever committed.
     pub(crate) fn key_pair() -> (SigningKey, PublicKey) {
         let seed: String = (0..4).map(|_| crate::accounts::nonce()).collect();
         let seed: [u8; 32] = (0..32)
@@ -230,6 +246,8 @@ pub(crate) mod tests {
         }
     }
 
+    /// Made with OpenSSL exactly as the release workflow signs (`openssl pkeyutl -sign -rawin`),
+    /// with a key that was thrown away afterwards: proves the two agree on the format.
     #[test]
     fn a_signature_made_by_openssl_verifies() {
         const PUBLIC: &str = include_str!("../../tests/data/update-openssl/public.txt");

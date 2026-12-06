@@ -1,3 +1,8 @@
+//! Small file operations on the host side (inside WSL on Windows).
+//!
+//! All paths and contents travel as positional arguments or stdin, never in
+//! script text.
+
 use std::time::Duration;
 
 use crate::clock::CancelToken;
@@ -37,6 +42,7 @@ impl<'a> HostFs<'a> {
         r
     }
 
+    /// Reads a text file; `None` if it does not exist.
     pub fn read(&self, path: &HostPath, cancel: &CancelToken) -> Result<Option<String>> {
         if self.host.is_local_posix() {
             if cancel.is_cancelled() {
@@ -93,6 +99,7 @@ impl<'a> HostFs<'a> {
         }
     }
 
+    /// Atomically writes a file (owner-only), creating parent directories.
     pub fn write(&self, path: &HostPath, content: &[u8], cancel: &CancelToken) -> Result<()> {
         if self.host.is_local_posix() {
             if cancel.is_cancelled() {
@@ -114,6 +121,7 @@ impl<'a> HostFs<'a> {
         }
     }
 
+    /// Removes a file (missing is fine).
     pub fn remove(&self, path: &HostPath, cancel: &CancelToken) -> Result<()> {
         if self.host.is_local_posix() {
             if cancel.is_cancelled() {

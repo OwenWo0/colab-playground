@@ -1,3 +1,19 @@
+//! Live compute-unit usage per account.
+//!
+//! Colab only reports account totals (balance, burn rate, number of
+//! assignments). This module turns successive readings into what the UI shows:
+//!
+//! * [`UsageSnapshot`] — the last reading, marked `stale` when a later fetch
+//!   failed. Unknown is never treated as zero.
+//! * [`poll_due`] — the cadence from [`Defaults`] (30 s while the account has
+//!   sessions, 5 min otherwise by default; manual refresh is always allowed).
+//! * [`RateAttribution`] — an *estimated* per-session burn rate, taken from the
+//!   change of the account rate observed when sessions start or stop, split
+//!   evenly when ambiguous, and measured from the account rate itself: a
+//!   session that is the account's only runtime burns all of it, and one whose
+//!   only neighbours are sessions measured before burns what they leave. All
+//!   per-session figures are estimates (`≈`).
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, SystemTime};
 
@@ -8,22 +24,31 @@ use crate::defaults::Defaults;
 use crate::error::Error;
 use crate::provision::ProvisionSpec;
 use crate::sessions::{Accelerator, HardwareRate};
+/// Default capacity of [`BalanceHistory`] (one hour at 30 s).
 pub const HISTORY_CAPACITY: usize = 120;
 
+/// A rate (CU/h) at or below this is rounding error, not a runtime burning.
 const NO_RATE: f64 = 1e-9;
 
-// Runtimes stopped together can drop off Colab's account burn rate at different times, so the rate
-// must hold steady before measuring a session from it.
+/// How long the account rate must hold, after it last moved, before a
+/// session is measured from it. Runtimes that go together can each leave the
+/// account rate at a time of their own, so the first fall need not be the
+/// last.
 const MEASURE_HOLD: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub balance_cu: f64,
+    /// Current burn rate of the whole account in CU per hour.
     pub rate_cu_per_hour: f64,
+    /// Active assignments (runtimes) on the account, managed or not.
     pub assignments: u32,
 }
 
 impl Usage {
+    /// The session this reading measures: the only managed session of an
+    /// account with a single runtime burns the whole account rate. `None`
+    /// while nothing burns (the account rate can lag behind a new runtime).
     pub fn sole_session<'a>(&self, live: &'a BTreeSet<String>) -> Option<&'a str> {
         let burning = self.rate_cu_per_hour.is_finite() && self.rate_cu_per_hour > NO_RATE;
         if self.assignments != 1 || live.len() != 1 || !burning {
@@ -33,6 +58,24 @@ impl Usage {
     }
 }
 
+/// What users who measured this hardware published as its burn rate (CU/h),
+/// for hardware the app has not measured itself. Colab publishes no rates and
+/// changes them, so this is only where the figure starts: a reading of the
+/// app's own replaces it ([`Usage::sole_session`]). `vram_gib` is the card's
+/// size where the accelerator comes in several ([`HardwareRate::vram_gib`]).
+///
+/// From the table measured at
+/// <https://mcp-tool-shop-org.github.io/rnd/handbook/colab-golden-path/>; the
+/// TPUs from <https://note.com/okakutech/n/nfb368939d8d4>, the high-RAM T4 and
+/// the H100 from <https://www.gkbrk.com/google-colab>. Both tables have an
+/// A100 of 40 GB on the standard machine shape and one of 80 GB on the
+/// high-RAM shape, and no other pairing: for the other two there is no figure.
+/// The A100 and G4 rates rose since (`docs/COLAB_NOTES.md`, Billing), so theirs
+/// are newer readings: the 40 GB A100 as users reported it on Reddit
+/// (2026-12-03); the 80 GB one as it burned alone on this project's account
+/// (2026-12-05), in line with the 13.1 an A100 burned in
+/// <https://github.com/googlecolab/colabtools/issues/6379>; the G4 from that
+/// issue too.
 pub fn published_rate(
     accelerator: Accelerator,
     high_mem: bool,
@@ -56,9 +99,12 @@ pub fn published_rate(
     Some(rate)
 }
 
+/// Where a burn rate expected before a runtime runs comes from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RateFigure {
+    /// The app measured it on a runtime with the same hardware.
     Measured(RateReading),
+    /// Other users published it ([`published_rate`]).
     Published(f64),
 }
 
@@ -71,12 +117,18 @@ impl RateFigure {
     }
 }
 
+/// What a runtime is expected to burn on one card it can get.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExpectedRate {
+    /// The card's size where the accelerator comes in several ([`HardwareRate::vram_gib`]).
     pub vram_gib: Option<u32>,
+    /// `None` while the app has not measured it and nobody published it.
     pub figure: Option<RateFigure>,
 }
 
+/// What a runtime started with `spec` is expected to burn: one figure for each card size it
+/// can end up with ([`ProvisionSpec::possible_vram_gib`]), or one for hardware that comes in a
+/// single size. `measured` is what the app measured ([`crate::sessions::Ledger::measured_rates`]).
 pub fn expected_rates(spec: &ProvisionSpec, measured: &[HardwareRate]) -> Vec<ExpectedRate> {
     let sizes: Vec<Option<u32>> = match spec.accelerator.vram_choices_gib() {
         [_, _, ..] => spec.possible_vram_gib().into_iter().map(Some).collect(),
@@ -99,6 +151,7 @@ pub fn expected_rates(spec: &ProvisionSpec, measured: &[HardwareRate]) -> Vec<Ex
         .collect()
 }
 
+/// A burn rate Colab reported, and when.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RateReading {
     pub cu_per_hour: f64,
@@ -113,6 +166,7 @@ pub struct UsageSnapshot {
     pub assignments: u32,
     #[serde(with = "serde_secs")]
     pub fetched_at: SystemTime,
+    /// A later fetch failed: the values are the last known ones.
     pub stale: bool,
 }
 
@@ -135,6 +189,8 @@ impl UsageSnapshot {
         }
     }
 
+    /// Time until the balance reaches zero at the current rate: `balance / rate`.
+    /// `None` when nothing is burning; zero when the balance is exhausted.
     pub fn eta(&self) -> Option<Duration> {
         if self.balance_cu <= 0.0 {
             return Some(Duration::ZERO);
@@ -147,6 +203,7 @@ impl UsageSnapshot {
         ))
     }
 
+    /// Balance extrapolated to `now` with the sampled rate.
     pub fn projected_balance(&self, now: SystemTime) -> f64 {
         let age_h = now
             .duration_since(self.fetched_at)
@@ -156,11 +213,14 @@ impl UsageSnapshot {
         self.balance_cu - self.rate_cu_per_hour.max(0.0) * age_h
     }
 
+    /// Not stale and at most `max_age` old.
     pub fn is_fresh(&self, now: SystemTime, max_age: Duration) -> bool {
         !self.stale && now.duration_since(self.fetched_at).unwrap_or_default() <= max_age
     }
 }
 
+/// True when a poll is due given the last attempt (successful or not) and
+/// the cadence in `defaults`.
 pub fn poll_due(
     last_attempt: Option<SystemTime>,
     now: SystemTime,
@@ -182,6 +242,7 @@ pub struct BalancePoint {
     pub balance_cu: f64,
 }
 
+/// A bounded history of balances (oldest dropped first).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BalanceHistory {
     capacity: usize,
@@ -195,6 +256,7 @@ impl Default for BalanceHistory {
 }
 
 impl BalanceHistory {
+    /// An empty history keeping at most `capacity` points (minimum 1).
     pub fn with_capacity(capacity: usize) -> Self {
         BalanceHistory {
             capacity: capacity.max(1),
@@ -202,6 +264,7 @@ impl BalanceHistory {
         }
     }
 
+    /// Appends a point; a point at the same instant replaces the last one.
     pub fn push(&mut self, at: SystemTime, balance_cu: f64) {
         if let Some(last) = self.points.back_mut()
             && last.at == at
@@ -215,6 +278,7 @@ impl BalanceHistory {
         }
     }
 
+    /// Points, oldest first.
     pub fn points(&self) -> Vec<BalancePoint> {
         self.points.iter().copied().collect()
     }
@@ -232,24 +296,47 @@ impl BalanceHistory {
 pub struct RateAttribution {
     last_rate: Option<f64>,
     rates: BTreeMap<String, Option<f64>>,
+    /// What a session burns, measured from the account rate while its only
+    /// neighbours on the account were sessions measured before, or none. It
+    /// stands in for the estimate in `rates`, which stays as it was so that
+    /// every other estimate is worked out as before.
     #[serde(default)]
     measured: BTreeMap<String, f64>,
+    /// Runtimes on the account at the previous reading.
     #[serde(skip)]
     last_assignments: Option<u32>,
     #[serde(skip)]
     remainder: Option<Remainder>,
 }
 
+/// The session that burns what the account rate leaves beside the sessions
+/// measured before, since the reading that found every other runtime of the
+/// account to be one of those.
 #[derive(Debug, Clone, PartialEq)]
 struct Remainder {
     name: String,
+    /// Every session of the account then, this one included.
     sessions: BTreeSet<String>,
+    /// The account rate has moved since a runtime last came or went. Until
+    /// it does, it can still hold what a runtime that went burned.
     followed: bool,
+    /// When the rate last moved, or this began.
     since: SystemTime,
+    /// What the first measurement of this spell replaced, to put back if the
+    /// rate moves afterwards.
     replaced: Option<Option<f64>>,
 }
 
 impl RateAttribution {
+    /// `live` are the app-managed sessions running now. Sessions that appeared
+    /// since the previous reading share the rate increase (plus whatever the
+    /// sessions that disappeared were estimated at) evenly. Sessions without
+    /// an estimate (first reading, no positive increase) share whatever rate
+    /// is not yet explained, evenly with the unmanaged runtimes
+    /// (`assignments` beyond `live`). A zero share leaves a session unknown,
+    /// to be worked out again at the next reading: the account rate can lag
+    /// behind a new runtime, and a zero kept for good would hide its spend
+    /// from the cost guard.
     pub fn observe(&mut self, account_rate: f64, assignments: u32, live: &BTreeSet<String>) {
         let rate = account_rate.max(0.0);
         let mut freed = 0.0;
@@ -296,6 +383,12 @@ impl RateAttribution {
         self.last_rate = Some(rate);
     }
 
+    /// [`Self::observe`], and a measurement of a session whose only
+    /// neighbours on the account are sessions measured before, or none: what
+    /// the account rate leaves beside them is what it burns, once that rate
+    /// has followed the last runtime that came or went and then held for
+    /// [`MEASURE_HOLD`]. `verified` says the listing taken with this reading
+    /// matched each session in `live` to a runtime of the account.
     pub fn observe_at(
         &mut self,
         now: SystemTime,
@@ -384,6 +477,7 @@ impl RateAttribution {
         self.remainder = Some(remainder);
     }
 
+    /// Estimated rate of a session (CU/h).
     pub fn rate_of(&self, name: &str) -> Option<f64> {
         self.measured
             .get(name)
@@ -402,18 +496,22 @@ impl RateAttribution {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountUsage {
     pub snapshot: Option<UsageSnapshot>,
+    /// Managed runtimes when the snapshot was recorded; absent in older caches.
     #[serde(default)]
     pub managed_at_reading: Option<usize>,
     #[serde(default)]
     pub ownership_verified: bool,
     pub history: BalanceHistory,
     pub attribution: RateAttribution,
+    /// Last fetch attempt (successful or not), for [`poll_due`].
     #[serde(default, with = "serde_secs::option")]
     pub last_attempt: Option<SystemTime>,
     pub last_error: Option<Error>,
 }
 
 impl AccountUsage {
+    /// `verified`: the listing taken with this reading matched each session
+    /// in `live` to a runtime of the account.
     pub fn record_success(
         &mut self,
         usage: Usage,
@@ -444,6 +542,7 @@ impl AccountUsage {
         self.last_error = Some(error);
     }
 
+    /// Runtimes beyond those managed at the reading (`known` is a legacy-cache fallback).
     pub fn unmanaged_runtimes(&self, known: usize) -> u32 {
         self.snapshot
             .map(|s| {
@@ -454,6 +553,8 @@ impl AccountUsage {
     }
 }
 
+/// Sums balances and rates of the accounts whose usage is known. Unknown
+/// accounts are skipped, never counted as zero; `complete` says whether all were known.
 pub fn totals<'a>(snapshots: impl IntoIterator<Item = Option<&'a UsageSnapshot>>) -> UsageTotals {
     let mut t = UsageTotals {
         balance_cu: 0.0,
@@ -481,7 +582,9 @@ pub struct UsageTotals {
     pub balance_cu: f64,
     pub rate_cu_per_hour: f64,
     pub accounts: u32,
+    /// False if some account's usage is unknown.
     pub complete: bool,
+    /// True if some included snapshot is stale.
     pub any_stale: bool,
 }
 
@@ -757,14 +860,18 @@ mod tests {
         assert_eq!(a.rate_of("h"), Some(18.3));
     }
 
+    /// A reading at `at` seconds whose listing showed the runtimes.
     fn read(a: &mut RateAttribution, at: u64, rate: f64, assignments: u32, live: &[&str]) {
         a.observe_at(t(at), rate, assignments, &set(live), true);
     }
 
+    /// The estimate of a session, to a millionth of a CU/h.
     fn rate(a: &RateAttribution, name: &str) -> Option<f64> {
         a.rate_of(name).map(|r| (r * 1e6).round() / 1e6)
     }
 
+    /// An A100 (11.77) and a T4 (1.76) that start in the same reading share
+    /// 6.765 each.
     fn a100_and_t4_together() -> RateAttribution {
         let mut a = RateAttribution::default();
         read(&mut a, 0, 0.0, 0, &[]);
@@ -801,6 +908,9 @@ mod tests {
         assert_eq!(rate(&a, "t4"), Some(1.76));
     }
 
+    /// An A100 and a T4 start together beside an unmanaged CPU (0.08), then
+    /// the A100 and the CPU stop. The rate falls by the A100 at 600 s and by
+    /// the CPU at `cpu_falls`.
     fn two_runtimes_leave(cpu_falls: u64) -> RateAttribution {
         let mut a = RateAttribution::default();
         read(&mut a, 0, 0.08, 1, &[]);
@@ -915,6 +1025,8 @@ mod tests {
         assert_eq!(rate(&a, "t4"), Some(6.765));
     }
 
+    /// The T4 of [`a100_and_t4_together`], measured once the A100 stopped at
+    /// 600 s. Its estimate behind the measurement is still 6.765.
     fn t4_measured_after_the_a100() -> RateAttribution {
         let mut a = a100_and_t4_together();
         read(&mut a, 600, 1.76, 1, &["t4"]);

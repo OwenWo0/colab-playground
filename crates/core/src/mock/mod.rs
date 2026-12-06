@@ -1,3 +1,20 @@
+//! A deterministic, clock-driven simulation of the whole backend.
+//!
+//! The mock keeps a small world model (accounts with balances that burn down
+//! while runtimes exist, managed and unmanaged runtimes on several accounts,
+//! tunnels, plugin runs) and reuses the real provisioning loop, guard, plugin
+//! validation and quantisation fitting. Time comes from the injected clock and
+//! every simulated step waits `step_delay` on it:
+//!
+//! * headless UI tests: [`MockConfig::headless`] uses a [`ManualClock`], so
+//!   everything completes instantly while virtual time advances;
+//! * interactive `--mock` runs: [`MockConfig::interactive`] uses the system
+//!   clock with a human-paced delay.
+//!
+//! [`MockFailures`] injects each failure the UI must handle.
+//!
+//! [`ManualClock`]: crate::clock::ManualClock
+
 mod backend;
 mod login;
 mod provisioning;
@@ -39,8 +56,11 @@ const _: () = assert!(
     "a release download is built without demo data: pass --no-default-features"
 );
 
+/// Simulated hourly rate of an 80 GB A100 (CU/h): Colab bills it above a 40 GB one.
 pub const MOCK_A100_80_GB_RATE: f64 = 14.13;
 
+/// Simulated hourly rate of an accelerator (CU/h); an 80 GB A100 burns
+/// [`MOCK_A100_80_GB_RATE`].
 pub fn mock_rate(a: Accelerator) -> f64 {
     match a {
         Accelerator::None => 0.08,
@@ -100,7 +120,9 @@ struct MRuntime {
     high_mem: bool,
     vram_mib: Option<u32>,
     region: String,
+    /// Its VM watchdog is running (a cancelled one exits).
     watchdog_alive: bool,
+    /// Its record in the Colab CLI, for one a user started there.
     cli_session: Option<CliSession>,
 }
 
@@ -140,15 +162,19 @@ struct World {
     tunnels: BTreeMap<TunnelId, TunnelInfo>,
     next_tunnel: u64,
     ssh_busy_left: u32,
+    /// "No free machine" answers still to give ([`MockFailures::unavailable`]).
     unavailable_left: u32,
     plugins: PluginStore,
     secrets: BTreeMap<String, String>,
     a100_attempt: usize,
     defaults: Defaults,
+    /// Names of the starts under way.
     starting: Vec<String>,
     next_id: u32,
     failures: MockFailures,
+    /// The slot holds this not-yet-saved credential (email).
     unadopted_email: Option<String>,
+    /// An add-account backup is pending: the account that was in the slot.
     pending_add: Option<Option<AccountId>>,
     login_live: bool,
     update_checks: u32,
@@ -156,29 +182,39 @@ struct World {
     plugin_listings: u32,
     update_installs: u32,
     update_relaunches: u32,
+    /// Code started on runtimes, by run id.
     code_runs: BTreeMap<String, MCodeRun>,
 }
 
+/// How long code run on a mock runtime runs before it ends on its own.
 pub const MOCK_CODE_RUN: Duration = Duration::from_secs(20);
 
+/// Code run on a mock runtime ([`Backend::start_code`]).
 struct MCodeRun {
     account: AccountId,
     session: String,
     started_at: SystemTime,
     output: String,
+    /// Its exit code once it ended: `None` inside when it was stopped.
     ended: Option<Option<i32>>,
 }
 
+/// The session of [`MockScenario::left_running`].
 pub const LEFT_RUNNING_SESSION: &str = "a100-3f9c";
 
+/// Email of the credential `MockFailures::unadopted_slot` puts in the slot.
 pub const MOCK_UNADOPTED_EMAIL: &str = "pat@example.com";
 
+/// The folder [`MockFailures::plugin_unloadable`] puts in the plugins directory.
 pub const UNLOADABLE_PLUGIN: &str = "image-studio";
 
+/// The consent page a simulated Google Drive connection asks the user to open.
 pub const MOCK_DRIVE_CONSENT_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo.apps.googleusercontent.com&scope=drive";
 
+/// Where a simulated Google Drive connection puts the user's files.
 pub const MOCK_DRIVE_FOLDER: &str = "/content/drive/MyDrive";
 
+/// How often a simulated Drive connection looks whether the user allowed access.
 const CONSENT_POLL: Duration = Duration::from_millis(250);
 
 fn unloadable_plugin() -> PluginFailure {
@@ -191,6 +227,8 @@ fn unloadable_plugin() -> PluginFailure {
 }
 
 impl World {
+    /// Applies switches that model state (rather than being read on use)
+    /// when they change from `old`.
     fn apply_switches(&mut self, old: &MockFailures) {
         let new = self.failures.clone();
         if new.cli_missing != old.cli_missing {
@@ -219,6 +257,7 @@ impl World {
         }
     }
 
+    /// Restores the account backed up by a pending add (no-op without one).
     fn rollback_add(&mut self) -> bool {
         match self.pending_add.take() {
             Some(previous) => {
@@ -302,6 +341,7 @@ impl World {
                 .is_some_and(|email| self.failures.unlisted_accounts.contains(&email))
     }
 
+    /// Burns balances up to `now`.
     fn settle(&mut self, now: SystemTime) {
         let hours = now
             .duration_since(self.balance_at)
@@ -341,6 +381,7 @@ impl World {
         format!("m-mock-{:04x}", self.next_id * 7919 % 65536)
     }
 
+    /// Where the runtime of the latest endpoint runs: the demo cycles through a few regions.
     fn region(&self) -> String {
         const REGIONS: [&str; 4] = ["us-west1", "europe-west4", "asia-east1", "us-central1"];
         let i = self.next_id.saturating_sub(1) as usize % REGIONS.len();
@@ -457,6 +498,7 @@ pub struct MockBackend {
     cfg: Arc<MockConfig>,
     world: Arc<Mutex<World>>,
     allocations: Arc<AllocationGate>,
+    /// Runs connecting Google Drive that wait for the user's consent.
     drive_consents: Arc<drive::Consents>,
 }
 
@@ -585,32 +627,43 @@ impl MockBackend {
         }
     }
 
+    /// How many update checks were made (the simulation never contacts GitHub).
     pub fn update_checks(&self) -> u32 {
         self.w().update_checks
     }
 
+    /// How many times the runtimes were listed for the app (`Backend::runtimes`).
     pub fn runtime_listings(&self) -> u32 {
         self.w().runtime_listings
     }
 
+    /// How many times the plugins were listed for the app (`Backend::plugins`).
     pub fn plugin_listings(&self) -> u32 {
         self.w().plugin_listings
     }
 
+    /// How many simulated updates completed (nothing is ever downloaded or replaced).
     pub fn update_installs(&self) -> u32 {
         self.w().update_installs
     }
 
+    /// How many times the app asked to start an updated version (nothing is started).
     pub fn update_relaunches(&self) -> u32 {
         self.w().update_relaunches
     }
 
+    /// Replaces the failure switches at runtime (UI tests flip them mid-test).
+    /// Every switch takes effect immediately: switches read on use apply to
+    /// the next call; state switches (`cli_missing`, `unadopted_slot`,
+    /// `interrupted_add`, `ssh_busy_attempts`, `a100_vram_sequence`) are
+    /// applied when they change.
     pub fn set_failures(&self, failures: MockFailures) {
         let mut w = self.w();
         let old = std::mem::replace(&mut w.failures, failures);
         w.apply_switches(&old);
     }
 
+    /// Adds an unmanaged runtime (as if opened in the browser) to `account`.
     pub fn add_unmanaged_runtime(&self, account: &AccountId, accelerator: Accelerator) -> String {
         let now = self.cfg.clock.now();
         let mut w = self.w();
@@ -643,6 +696,8 @@ impl MockBackend {
         self.cfg.clock.sleep(self.cfg.step_delay, cancel)
     }
 
+    /// Simulates connecting the user's Google Drive: the consent page, waiting for the user to
+    /// say they allowed access ([`Backend::confirm_drive_access`]), and the folder.
     fn connect_drive(
         &self,
         account: &AccountId,
@@ -789,6 +844,7 @@ fn catalog() -> Vec<(&'static str, f64)> {
     ]
 }
 
+/// The bundled plugin whose worker's outputs a simulated run reports.
 const LLAMA_CPP: &str = "llama-cpp";
 
 fn mock_listing(repo: &str) -> GgufListing {
@@ -886,6 +942,7 @@ impl MockBackend {
     }
 }
 
+/// The folder the simulation says holds the app (named when it "cannot write" there).
 pub fn mock_app_folder() -> &'static str {
     match crate::host::Platform::current() {
         Some(crate::host::Platform::Windows) => r"C:\Program Files\Colab Playground",
@@ -894,9 +951,11 @@ pub fn mock_app_folder() -> &'static str {
     }
 }
 
+/// The simulated download: its size and the steps it takes (long enough to watch).
 const MOCK_UPDATE_SIZE: u64 = 31_457_280;
 const MOCK_UPDATE_STEPS: u64 = 16;
 
+/// A plugin's endpoints on the ports its inputs default to.
 fn default_endpoints(manifest: &Manifest) -> Vec<crate::plugins::ResolvedEndpoint> {
     let values = manifest
         .inputs

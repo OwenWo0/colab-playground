@@ -1,3 +1,16 @@
+//! Where data lives.
+//!
+//! Two file systems are involved and are kept apart by type:
+//!
+//! * **App-side** files ([`PathBuf`]): `accounts.json`, the session ledger,
+//!   installed plugins. Read and written directly by Rust.
+//! * **Host-side** files ([`HostPath`]): the per-account CLI state files and
+//!   scratch files, which the `colab` CLI (inside WSL on Windows) must read.
+//!   They are touched through [`crate::hostfs::HostFs`].
+//!
+//! On Linux and macOS both live on the same disk, but the types still differ
+//! so code written on one platform does the right thing on the other.
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -5,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::AccountId;
 
+/// A POSIX path on the host where the `colab` CLI runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HostPath(pub String);
 
@@ -25,6 +39,7 @@ impl HostPath {
         &self.0
     }
 
+    /// The parent directory (`/` for top-level paths).
     pub fn parent(&self) -> HostPath {
         match self.0.trim_end_matches('/').rsplit_once('/') {
             Some(("", _)) | None => HostPath("/".into()),
@@ -42,6 +57,7 @@ impl std::fmt::Display for HostPath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataLayout {
     pub local: PathBuf,
+    /// Host-side data directory (inside WSL on Windows).
     pub host: HostPath,
 }
 
@@ -53,26 +69,32 @@ impl DataLayout {
         }
     }
 
+    /// `<local>/accounts.json`: non-secret account metadata.
     pub fn accounts_json(&self) -> PathBuf {
         self.local.join("accounts.json")
     }
 
+    /// `<local>/ledger.json`: sessions the app provisioned.
     pub fn ledger_json(&self) -> PathBuf {
         self.local.join("ledger.json")
     }
 
+    /// `<local>/plugins/`: user-installed plugins, one directory per id.
     pub fn plugins_dir(&self) -> PathBuf {
         self.local.join("plugins")
     }
 
+    /// `<local>/plugins.json`: enabled/disabled flags.
     pub fn plugins_json(&self) -> PathBuf {
         self.local.join("plugins.json")
     }
 
+    /// `<local>/staging/`: temporary plugin checkouts.
     pub fn staging_dir(&self) -> PathBuf {
         self.local.join("staging")
     }
 
+    /// `<host>/accounts/<id>/sessions.json`: the account's `--config` state file.
     pub fn account_state(&self, id: &AccountId) -> HostPath {
         self.host
             .join("accounts")
@@ -80,15 +102,20 @@ impl DataLayout {
             .join("sessions.json")
     }
 
+    /// `<host>/tmp`: scratch space for throw-away state files.
     pub fn host_scratch(&self) -> HostPath {
         self.host.join("tmp")
     }
 }
 
+/// The default app-side data directory (`<OS data dir>/colab-playground`).
+/// Only used by the real app; tests always pass explicit directories.
 pub fn default_local_data_dir() -> Option<PathBuf> {
     dirs::data_dir().map(|d| d.join("colab-playground"))
 }
 
+/// Writes `bytes` to `path` atomically (temporary file + rename), creating
+/// parent directories. Files are owner-only on unix.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,

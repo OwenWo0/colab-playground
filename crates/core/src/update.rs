@@ -1,3 +1,12 @@
+//! Update check: is a newer release of this app published on GitHub?
+//!
+//! One GET to the GitHub API for the latest release of this repository (the generic
+//! `colab-playground/<version>` User-Agent of [`crate::http`] is all it sends). Releases are
+//! tagged `v<version>`; versions compare by semantic-version rules (a pre-release is older than
+//! its release, build metadata is ignored) and only a strictly newer one is an update. The check
+//! downloads nothing; the result carries the release page, always a page under this repository's
+//! releases, and the tag that [`crate::updater`] installs from.
+
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
@@ -6,10 +15,12 @@ use crate::{CancelToken, Error, ErrorKind, Result, http::HttpClient};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The repository URL from the package metadata (the one home of that fact).
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 pub const API_BASE: &str = "https://api.github.com";
 
+/// `(owner, repo)` of a `https://github.com/<owner>/<repo>` URL.
 pub fn repo_slug(repository: &str) -> Option<(String, String)> {
     let rest = repository
         .trim()
@@ -30,18 +41,23 @@ pub fn latest_release_api(owner: &str, repo: &str) -> String {
     format!("{API_BASE}/repos/{owner}/{repo}/releases/latest")
 }
 
+/// The releases page every opened URL must sit under.
 pub fn releases_prefix(owner: &str, repo: &str) -> String {
     format!("https://github.com/{owner}/{repo}/releases/")
 }
 
+/// The page of the latest release (the fallback page).
 pub fn latest_release_page(owner: &str, repo: &str) -> String {
     format!("https://github.com/{owner}/{repo}/releases/latest")
 }
 
+/// The page of release `version` (tag `v<version>`).
 pub fn release_page(owner: &str, repo: &str, version: &str) -> String {
     format!("https://github.com/{owner}/{repo}/releases/tag/v{version}")
 }
 
+/// `url` if it is a page under this repository's releases, else the latest-release page. A URL
+/// from a reply is never opened unless it passes this check.
 pub fn safe_release_page(url: &str, owner: &str, repo: &str) -> String {
     let prefix = releases_prefix(owner, repo);
     let tail = url.strip_prefix(&prefix);
@@ -59,15 +75,18 @@ pub fn safe_release_page(url: &str, owner: &str, repo: &str) -> String {
     }
 }
 
+/// A semantic version: `major.minor.patch[-pre][+build]` (build metadata is dropped).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
+    /// Pre-release identifiers (empty for a release).
     pub pre: Vec<String>,
 }
 
 impl Version {
+    /// Parses `1.2.3`, `v1.2.3`, `1.2.3-rc.1`, `1.2.3+build.5`. `None` for anything else.
     pub fn parse(text: &str) -> Option<Version> {
         let text = text.trim();
         let text = text
@@ -159,14 +178,18 @@ fn compare_pre(a: &[String], b: &[String]) -> Ordering {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
+    /// Its version (without the `v`).
     pub version: String,
+    /// Its tag as published.
     pub tag: String,
+    /// The page to open (always under this repository's releases).
     pub page: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum UpdateStatus {
+    /// No newer release (or none published yet).
     UpToDate,
     Available(Release),
 }
@@ -178,6 +201,10 @@ struct LatestRelease {
     html_url: String,
 }
 
+/// Asks GitHub whether a release newer than `current` exists for `owner/repo`.
+///
+/// 404 (nothing published) is up to date. 403 and 429 are [`ErrorKind::RateLimited`]; other
+/// failures are [`ErrorKind::Http`]; a reply that cannot be read is [`ErrorKind::Parse`].
 pub fn check(
     http: &dyn HttpClient,
     owner: &str,
@@ -235,6 +262,8 @@ pub fn check_this_app(http: &dyn HttpClient, cancel: &CancelToken) -> Result<Upd
     check(http, &owner, &repo, CURRENT_VERSION, cancel)
 }
 
+/// The release page of `version` of this app; `None` if the package repository is not a GitHub
+/// URL.
 pub fn this_app_release_page(version: &str) -> Option<String> {
     let (owner, repo) = repo_slug(REPOSITORY)?;
     Some(release_page(&owner, &repo, version))

@@ -1,3 +1,15 @@
+//! The VM-side watchdog: deployment and control snippets.
+//!
+//! `assets/watchdog.py` runs detached on the VM and releases the runtime at its
+//! deadline (or when idle) even if the app is gone. These snippets are Python
+//! code sent with `colab exec`; numeric values travel through `--env` (the
+//! CLI quotes them), and the watchdog source is embedded as base64 so nothing
+//! user-controlled is interpolated into code.
+//!
+//! Deadlines are sent as *relative* seconds and turned into an absolute time
+//! on the VM clock; the VM replies with its own `now` so the app can map the
+//! deadline back onto the local clock without trusting either clock's offset.
+
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -9,19 +21,30 @@ use crate::sessions::WatchdogInfo;
 
 pub const WATCHDOG_PY: &str = include_str!("../assets/watchdog.py");
 
+/// Directory on the VM holding watchdog, heartbeat and plugin runs.
 pub const VM_BASE: &str = "/root/.colab-playground";
 
+/// Heartbeat file plugins touch to signal activity.
 pub const HEARTBEAT_PATH: &str = "/root/.colab-playground/heartbeat";
 
+/// Env var carrying the deadline in seconds from now (`none` = no deadline).
 pub const ENV_DEADLINE: &str = "CPG_WD_DEADLINE_S";
+/// Env var carrying the idle timeout in seconds (`none` = no idle rule).
 pub const ENV_IDLE: &str = "CPG_WD_IDLE_S";
+/// Env var carrying the wind-down grace period in seconds.
 pub const ENV_GRACE: &str = "CPG_WD_GRACE_S";
+/// Env var carrying the wind-down hooks (JSON); popped and piped to the
+/// watchdog's stdin, never written to disk.
 pub const ENV_HOOKS: &str = "CPG_WD_HOOKS";
 
+/// A command the watchdog runs during wind-down (before the deadline).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WatchdogHook {
+    /// Program and arguments (no shell).
     pub argv: Vec<String>,
+    /// Extra environment (kept in the watchdog's memory only).
     pub env: std::collections::BTreeMap<String, String>,
+    /// Time limit in seconds (capped by the time left before the deadline).
     pub timeout_s: u64,
 }
 
@@ -61,6 +84,7 @@ fn header() -> String {
     )
 }
 
+/// Code that installs and (re)starts the watchdog. Needs [`start_env`].
 pub fn start_snippet() -> String {
     let b64 = B64.encode(WATCHDOG_PY);
     format!(
@@ -127,6 +151,7 @@ fn start_env_basic(policy: &GuardPolicy) -> Vec<(String, String)> {
     ]
 }
 
+/// Code that moves the deadline to `CPG_WD_DEADLINE_S` seconds from now (VM clock).
 pub fn extend_snippet() -> String {
     format!(
         r#"{header}
@@ -141,6 +166,7 @@ _cpg_wd_status(_cfg, _cpg_wd_alive())
     )
 }
 
+/// Code that cancels the watchdog (it exits without releasing).
 pub fn cancel_snippet() -> String {
     format!(
         r#"{header}
@@ -153,6 +179,8 @@ _cpg_wd_status(_cfg, _cpg_wd_alive())
     )
 }
 
+/// Code that reports the watchdog state (a missing control file reads as
+/// cancelled, with no watchdog running).
 pub fn status_snippet() -> String {
     format!(
         r#"{header}
@@ -169,10 +197,15 @@ _cpg_wd_status(_cfg, _cpg_wd_alive())
 #[derive(Debug, Clone, PartialEq)]
 pub struct WatchdogReply {
     pub alive: bool,
+    /// It knows `TBE_RUNTIME_ADDR` (without it the release cannot work).
     pub can_release: bool,
+    /// State mapped onto the local clock. `info.armed` is `alive`,
+    /// `can_release` and not cancelled: a cancelled watchdog keeps running
+    /// until its next poll, then exits without releasing.
     pub info: WatchdogInfo,
 }
 
+/// Maps a snippet reply onto the local clock (`local_now` = when it arrived).
 pub fn parse_reply(v: &serde_json::Value, local_now: SystemTime) -> Result<WatchdogReply> {
     let vm_now = v
         .get("now")
@@ -212,6 +245,11 @@ pub fn parse_reply(v: &serde_json::Value, local_now: SystemTime) -> Result<Watch
     })
 }
 
+/// The policy for starting a watchdog again with a deadline `runtime` from
+/// now: the tracked session's idle rule (or, for a session without a ledger
+/// entry, the idle rule the VM still has, `vm_idle`) and its other limits.
+/// The tracked `max_runtime` is not used: it counts from the session start,
+/// while the watchdog's deadline counts from its own start.
 pub fn restart_policy(
     tracked: Option<&GuardPolicy>,
     vm_idle: Option<Duration>,
@@ -227,6 +265,10 @@ pub fn restart_policy(
     }
 }
 
+/// What the app records when a watchdog could not be started for `policy`:
+/// not armed and without a deadline, so nothing reads as a stop on the
+/// runtime; the app-side limit in the session's policy still applies while
+/// the app runs.
 pub fn start_failed(policy: &GuardPolicy) -> WatchdogInfo {
     WatchdogInfo {
         deadline: None,

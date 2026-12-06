@@ -1,11 +1,21 @@
+//! Where the running copy is, what an update replaces, and why a copy cannot update itself.
+//!
+//! Every platform's rules are ordinary functions over paths, compiled and tested on every
+//! operating system; which one applies comes from [`crate::host`], which owns what differs per
+//! operating system.
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Set by the release workflow when it builds a download. Without it the binary was built some
+/// other way (`cargo run`, a local release build, a distribution's package), and replacing it
+/// with a download would replace something the user or a package manager put there.
 pub const RELEASE_BUILD: Option<&str> = option_env!("COLAB_PLAYGROUND_RELEASE_BUILD");
 
 pub use crate::host::{Platform, release_target};
 
+/// The release file for `target`, as the release workflow names it.
 pub fn asset_name(target: &str, platform: Platform) -> String {
     let extension = match platform {
         Platform::Windows => ".exe",
@@ -15,19 +25,26 @@ pub fn asset_name(target: &str, platform: Platform) -> String {
     format!("colab-playground-{target}{extension}")
 }
 
+/// The folder at the top of the Linux and macOS archives.
 pub fn archive_root(target: &str) -> String {
     format!("colab-playground-{target}")
 }
 
+/// What an update replaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Install {
+    /// Windows: the program file, which is the whole app.
     Exe { path: PathBuf },
+    /// Linux: the program in the folder the archive unpacked.
     Binary { path: PathBuf },
+    /// macOS: the whole `.app` bundle (its signature seals everything inside).
     Bundle { app: PathBuf },
 }
 
 impl Install {
+    /// The folder that holds what is replaced; the download is unpacked next to it, on the
+    /// same file system, so the final step is a rename.
     pub fn folder(&self) -> Option<&Path> {
         match self {
             Install::Exe { path } | Install::Binary { path } => path.parent(),
@@ -36,15 +53,22 @@ impl Install {
     }
 }
 
+/// Why this copy cannot replace itself. The app then offers the download page instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Unsupported {
+    /// Not built by the release workflow (see [`RELEASE_BUILD`]).
     DevelopmentBuild,
+    /// No release download is built for this system and processor.
     NoDownload,
+    /// The folder holding the app cannot be written by this user.
     NotWritable { folder: String },
-    // macOS runs unzipped apps from a read-only App Translocation copy until moved to Applications.
+    /// macOS runs the app from a read-only copy because it was opened where it was unzipped
+    /// (App Translocation). Moving it to Applications ends that.
     Translocated,
+    /// macOS: the program does not run from inside its `.app` bundle.
     NotInBundle,
+    /// The files around the program are not the ones a release ships.
     UnexpectedLayout,
 }
 
@@ -55,6 +79,8 @@ pub enum SelfUpdate {
     Unsupported(Unsupported),
 }
 
+/// What an update would replace for the program at `exe` on `platform`. `writable` says
+/// whether a folder accepts new files (see [`probe_writable`]).
 pub fn locate(
     platform: Platform,
     exe: &Path,
@@ -118,6 +144,8 @@ pub fn locate(
     }
 }
 
+/// Whether this process can create files in `folder`: tries it with a file it removes again
+/// (permission bits and ACLs do not answer that reliably on every system).
 pub fn probe_writable(folder: &Path) -> bool {
     let probe = folder.join(format!(
         ".colab-playground-write-{}",
@@ -137,6 +165,7 @@ pub fn probe_writable(folder: &Path) -> bool {
     }
 }
 
+/// What an update would replace for this running copy, and the target of its download.
 pub fn this_copy() -> Result<(Install, Platform, &'static str), Unsupported> {
     if cfg!(debug_assertions) || RELEASE_BUILD.is_none_or(str::is_empty) {
         return Err(Unsupported::DevelopmentBuild);

@@ -1,3 +1,11 @@
+//! Python snippets executed on the VM with `colab exec`.
+//!
+//! Each snippet prints one `__CPG_RESULT__ <json>` line. Values reach the
+//! snippets through `--env` (quoted by the CLI); only base64 text and crate
+//! constants are interpolated into code. Snippets pop their `CPG_*` and
+//! `PLUGIN_*` variables from the kernel environment so that inputs (secrets in
+//! particular) do not linger in the long-lived kernel process.
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
@@ -6,6 +14,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::provision::Hardware;
 use crate::watchdog::{HEARTBEAT_PATH, VM_BASE};
 
+/// Probes the GPU name and total memory with `nvidia-smi`.
 pub const PROBE_HARDWARE: &str = r#"import json, subprocess
 _r = {"gpu": None, "vram_mib": None}
 try:
@@ -31,14 +40,24 @@ pub fn parse_hardware(v: &serde_json::Value) -> Hardware {
 
 pub const ENV_RUN_ID: &str = "CPG_RUN_ID";
 pub const ENV_SCRIPT_NAME: &str = "CPG_SCRIPT_NAME";
+/// Env var with the log byte offset for [`plugin_poll_snippet`].
 pub const ENV_LOG_OFFSET: &str = "CPG_LOG_OFFSET";
+/// Env var naming (comma-separated) the `PLUGIN_*` variables that hold
+/// secrets. The launcher keeps those values in kernel memory only, so that
+/// [`plugin_poll_snippet`] can scrub them from what it prints (and therefore
+/// from the CLI's local history of executed cells).
 pub const ENV_SECRET_KEYS: &str = "CPG_SECRET_KEYS";
+/// Env var set to `1` for [`plugin_poll_snippet`] when the run was given secrets. If the
+/// kernel no longer holds them (it restarted since the launch), the poll cannot scrub what it
+/// prints, so it prints nothing the script wrote: no log and no status text, only the state.
 pub const ENV_SCRUB_REQUIRED: &str = "CPG_SCRUB_REQUIRED";
 
 pub fn run_dir(run_id: &str) -> String {
     format!("{VM_BASE}/runs/{run_id}")
 }
 
+/// Code that writes the plugin script into its run directory and starts it
+/// detached (own session), passing `PLUGIN_*` variables only to the child.
 pub fn plugin_launch_snippet(script: &[u8]) -> String {
     let b64 = B64.encode(script);
     format!(
@@ -71,11 +90,18 @@ print("__CPG_RESULT__ " + json.dumps({{"pid": _p.pid, "run_dir": _d}}))
     )
 }
 
+/// Log bytes one poll returns at most: what a poll prints comes back through one `colab exec`
+/// and is recorded in the CLI's history.
 const LOG_CHUNK: u64 = 16 * 1024;
+/// The furthest the shown log may be behind the file. A script that writes faster than the
+/// polls read is shown from this far back, so the end of the log is always within reach.
 const LOG_BACKLOG: u64 = 16 * LOG_CHUNK;
-// A line-split chunk plus its successor together hold >1 chunk, so 2x chunks covers the backlog.
+/// Polls that read the whole backlog. A chunk cut short at a line end and the one after it
+/// hold more than one chunk together, so twice the chunks in the backlog are enough.
 pub const LOG_BACKLOG_READS: u32 = (2 * LOG_BACKLOG / LOG_CHUNK) as u32;
 
+/// Code that reads `status.json`, whether the script is alive, and the log
+/// from byte offset `CPG_LOG_OFFSET`.
 pub fn plugin_poll_snippet() -> String {
     format!(
         r#"import json, os
@@ -144,6 +170,7 @@ print("__CPG_RESULT__ " + json.dumps({{"status": _cpg_scrub(_st), "alive": _aliv
     )
 }
 
+/// Code that sends `SIGTERM` to the run's process group.
 pub fn plugin_kill_snippet() -> String {
     format!(
         r#"import json, os, signal
@@ -162,34 +189,48 @@ print("__CPG_RESULT__ " + json.dumps({{"signalled": _ok}}))
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
+    /// No `status.json` yet.
     #[default]
     Starting,
     Running,
+    /// Done; endpoints may be tunnelled.
     Ready,
     Failed,
 }
 
+/// Parsed `status.json` (all text is untrusted plugin output; display only).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunStatus {
     pub state: RunState,
+    /// Current stage id (should match a manifest stage).
     #[serde(default)]
     pub stage: Option<String>,
+    /// Progress of the stage, 0.0–1.0.
     #[serde(default)]
     pub progress: Option<f64>,
+    /// Human-readable message (from the plugin, not localised).
     #[serde(default)]
     pub message: Option<String>,
+    /// Arbitrary outputs (e.g. `model_id`).
     #[serde(default)]
     pub outputs: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunPoll {
+    /// `status.json` content, if present and valid.
     pub status: Option<RunStatus>,
     pub alive: bool,
+    /// New log text since the previous offset.
     pub log: String,
+    /// Offset to send next time.
     pub offset: u64,
+    /// Size of the log file; more than `offset` while there is more to read.
     pub size: u64,
+    /// Bytes left out before `log`, because the log grew faster than it was read.
     pub skipped: u64,
+    /// The kernel no longer holds the run's secrets, so the log and the status text were not
+    /// printed ([`ENV_SCRUB_REQUIRED`]).
     pub withheld: bool,
 }
 
@@ -215,6 +256,7 @@ pub fn parse_poll(v: &serde_json::Value) -> Result<RunPoll> {
     })
 }
 
+/// Parses a `status.json` object strictly enough to render it safely.
 pub fn parse_status(v: &serde_json::Value) -> Result<RunStatus> {
     let mut s: RunStatus = serde_json::from_value(v.clone())
         .map_err(|e| Error::new(ErrorKind::Parse).detail(format!("status.json: {e}")))?;
@@ -246,17 +288,26 @@ fn truncate(s: &mut String, max: usize) {
 // A shell around the code writes its exit code to a file, so it is known after the fact, even
 // when the kernel is gone.
 
+/// The folder of code started on the VM: the code, its output and its exit code.
 pub fn code_dir(run_id: &str) -> String {
     format!("{VM_BASE}/code/{run_id}")
 }
 
+/// The code's output in its folder: standard output and error together, as written.
 pub const CODE_OUTPUT: &str = "output.log";
 
+/// Where code runs, when the folder is there: Colab's own, as for notebook cells.
 pub const CODE_WORKDIR: &str = "/content";
 
+/// Output bytes one poll returns at most: it comes back through one `colab exec` and is
+/// recorded in the CLI's history.
 const CODE_CHUNK: u64 = 16 * 1024;
+/// The furthest a poll lets the output it returns be behind the file: code that writes faster
+/// than it is read is shown from this far back, so its last output is always within reach.
 pub const CODE_BACKLOG: u64 = 4 * CODE_CHUNK;
 
+/// Python functions over `/proc`: whether process `pid` still runs, and is the one that started
+/// at `start` (field 22 of its `stat`) rather than a later process given the same number.
 const PROC_HELPERS: &str = r#"def _cpg_stat(pid):
     try:
         with open("/proc/%d/stat" % pid) as fh:
@@ -275,6 +326,10 @@ def _cpg_pid(d):
         return None, ""
 "#;
 
+/// Code that writes `code` into its own folder and starts it detached, in a session of its
+/// own (so that stopping it reaches what it started too), under a shell that writes its exit
+/// code to a file when it ends. It gets the kernel's environment, without the `CPG_*`
+/// variables.
 pub fn code_launch_snippet(language: crate::backend::CodeLanguage, code: &[u8]) -> String {
     use crate::backend::CodeLanguage;
     let b64 = B64.encode(code);
@@ -311,6 +366,9 @@ print("__CPG_RESULT__ " + json.dumps({{"dir": _d, "pid": _p.pid}}))
     )
 }
 
+/// Code that tells whether the code still runs, its exit code once it has exited, and its
+/// output from byte offset `CPG_LOG_OFFSET`. The output stops short of a character that is not
+/// whole yet, unless the file ends there once the code has ended.
 pub fn code_poll_snippet() -> String {
     format!(
         r#"import json, os
@@ -370,9 +428,13 @@ print("__CPG_RESULT__ " + json.dumps({{"found": _found, "running": _running, "ex
     )
 }
 
-// Grace wait holds the runtime's single Jupyter kernel (and other snippets) for at most this long.
+/// How long stopping code waits after `SIGTERM` before it sends `SIGKILL` to what is left.
 pub const CODE_STOP_GRACE_SECS: u32 = 5;
 
+/// Code that ends the code, if it still runs, and what it started in its process group:
+/// `SIGTERM`, then `SIGKILL` for what is left after [`CODE_STOP_GRACE_SECS`]. A process that
+/// left the group (a daemon) is not reached. The wait holds the kernel, and so every other
+/// snippet on that runtime, for at most that long.
 pub fn code_stop_snippet() -> String {
     format!(
         r#"import json, os, signal, time
@@ -402,6 +464,7 @@ print("__CPG_RESULT__ " + json.dumps({{"signalled": _signalled}}))
     )
 }
 
+/// The folder [`code_launch_snippet`] reports.
 pub fn parse_code_launch(v: &serde_json::Value) -> Result<String> {
     v.get("dir")
         .and_then(|dir| dir.as_str())
@@ -409,6 +472,8 @@ pub fn parse_code_launch(v: &serde_json::Value) -> Result<String> {
         .ok_or_else(|| Error::new(ErrorKind::Parse).detail("the code's start named no folder"))
 }
 
+/// What [`code_poll_snippet`] reports. A folder that is gone is an error: nothing is left to
+/// read, and whatever ran there is not known.
 pub fn parse_code_poll(v: &serde_json::Value) -> Result<crate::backend::CodePoll> {
     if v.get("found").and_then(|found| found.as_bool()) == Some(false) {
         return Err(Error::new(ErrorKind::CodeFailed).detail("its folder on the runtime is gone"));

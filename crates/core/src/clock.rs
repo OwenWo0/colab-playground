@@ -1,3 +1,9 @@
+//! Injected time and cooperative cancellation.
+//!
+//! Retry delays, polling intervals and guard decisions all read time through a
+//! [`Clock`], so tests and the mock backend can run them instantly with a
+//! [`ManualClock`] while the real app uses [`SystemClock`].
+
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -7,9 +13,13 @@ use crate::error::{Error, Result};
 pub trait Clock: Send + Sync {
     fn now(&self) -> SystemTime;
 
+    /// Returns `Err(Cancelled)` if the token fired before the time elapsed.
+    /// Implementations must never block forever: [`ManualClock`] advances its
+    /// own time and returns immediately.
     fn sleep(&self, duration: Duration, cancel: &CancelToken) -> Result<()>;
 }
 
+/// `sleep` waits in short slices so cancellation is prompt.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;
 
@@ -33,6 +43,12 @@ impl Clock for SystemClock {
     }
 }
 
+/// A deterministic clock for tests and the headless mock.
+///
+/// `sleep` advances the clock by the requested duration and returns at once,
+/// so code that "waits 20 s between retries" completes instantly while still
+/// observing the time it would have taken. [`ManualClock::advance`] moves time
+/// forward from the outside (e.g. a UI test fast-forwarding an hour of usage).
 #[derive(Debug, Clone)]
 pub struct ManualClock {
     now: Arc<Mutex<SystemTime>>,
@@ -45,6 +61,8 @@ impl ManualClock {
         }
     }
 
+    /// A clock starting at a fixed, arbitrary instant (2026-01-01T00:00:00Z),
+    /// so test output is reproducible.
     pub fn fixed() -> Self {
         ManualClock::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600))
     }
@@ -79,6 +97,8 @@ impl Clock for ManualClock {
     }
 }
 
+/// Cloning shares the state. Work with a point of no return [commits](CancelToken::commit)
+/// there, and a cancel after that no longer applies.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken(Arc<AtomicU8>);
 
@@ -91,6 +111,7 @@ impl CancelToken {
         CancelToken::default()
     }
 
+    /// Idempotent. False when the work has already committed: it runs to its end.
     pub fn cancel(&self) -> bool {
         match self
             .0
@@ -101,10 +122,15 @@ impl CancelToken {
         }
     }
 
+    /// True once [`CancelToken::cancel`] has taken effect on any clone.
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::SeqCst) == CANCELLED
     }
 
+    /// The work's point of no return: from here on it finishes whatever a cancel says, and the
+    /// caller of [`CancelToken::cancel`] learns that it did not apply. Fails as cancelled when a
+    /// cancel came first. Deciding both in one step leaves no moment in which a cancel is
+    /// accepted while the work carries on.
     pub fn commit(&self) -> Result<()> {
         match self
             .0
@@ -125,6 +151,7 @@ impl CancelToken {
     }
 }
 
+/// Seconds since the Unix epoch (saturating at 0 for earlier times).
 pub fn unix_secs(t: SystemTime) -> u64 {
     t.duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -135,6 +162,7 @@ pub fn from_unix_secs(secs: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
 }
 
+/// Serde helpers storing a `SystemTime` as integer Unix seconds.
 pub mod serde_secs {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::time::SystemTime;
@@ -147,6 +175,7 @@ pub mod serde_secs {
         Ok(super::from_unix_secs(u64::deserialize(d)?))
     }
 
+    /// Same for `Option<SystemTime>`.
     pub mod option {
         use serde::{Deserialize, Deserializer, Serializer};
         use std::time::SystemTime;
@@ -166,6 +195,7 @@ pub mod serde_secs {
     }
 }
 
+/// Serde helpers storing a `Duration` as integer seconds.
 pub mod serde_dur {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::time::Duration;
@@ -178,6 +208,7 @@ pub mod serde_dur {
         Ok(Duration::from_secs(u64::deserialize(d)?))
     }
 
+    /// Same for `Option<Duration>`.
     pub mod option {
         use serde::{Deserialize, Deserializer, Serializer};
         use std::time::Duration;

@@ -1,3 +1,13 @@
+//! Plugins: declarative manifests whose script runs on the Colab VM.
+//!
+//! A plugin never runs anything on the user's machine. It is a directory with
+//! `plugin.toml` and one script (`.py` or `.sh`) that the host uploads with
+//! `colab exec` and starts detached on the VM. Manifests are validated
+//! strictly (`api = 1`, unknown fields rejected). Bundled plugins are embedded
+//! in the binary; user plugins are copied into `<data>/plugins/<id>/` from a
+//! folder or a `git clone --depth 1` checkout made by the *local* `git`.
+//! See `docs/PLUGINS.md` for the author guide.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,15 +19,20 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::host::{Host, is_env_key, tail};
 use crate::sessions::Accelerator;
 
+/// Manifest API version understood by this build.
 pub const API_VERSION: u32 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+/// Largest accepted script (it travels inside a `colab exec` payload).
 pub const MAX_SCRIPT_BYTES: u64 = 512 * 1024;
 
+/// Text with translations, keyed by locale (`en`, `zh-CN`, `zh-TW`, …).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct LocalizedText(pub BTreeMap<String, String>);
 
 impl LocalizedText {
+    /// The text for `locale`: exact match, then same language, then `en`,
+    /// then any. `None` only when empty.
     pub fn get(&self, locale: &str) -> Option<&str> {
         let lang = locale.split('-').next().unwrap_or(locale);
         self.0
@@ -44,11 +59,13 @@ impl LocalizedText {
     }
 }
 
+/// Default hardware for runs (user-editable in the run form).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProvisionDefaults {
     #[serde(default)]
     pub accelerator: Option<Accelerator>,
+    /// Minimum GPU memory (0 = any).
     #[serde(default)]
     pub min_vram_mib: u32,
     #[serde(default)]
@@ -62,28 +79,37 @@ pub enum InputKind {
     Number,
     Bool,
     Select,
+    /// A secret (never written to disk or logs by the host).
     Secret,
+    /// A Hugging Face model repo id (`owner/name`) with host-side search.
     HfModel,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputSpec {
+    /// Id: `[a-z][a-z0-9_-]*`, at most 32 chars. Reaches the script as `PLUGIN_INPUT_<ID>`.
     pub id: String,
     #[serde(rename = "type")]
     pub kind: InputKind,
+    /// Must be non-empty.
     #[serde(default)]
     pub required: bool,
+    /// Label (falls back to the id).
     #[serde(default)]
     pub label: LocalizedText,
     #[serde(default)]
     pub help: LocalizedText,
+    /// Default value (not allowed for secrets).
     #[serde(default)]
     pub default: Option<InputValue>,
+    /// Choices for `select`.
     #[serde(default)]
     pub options: Vec<String>,
+    /// Lower bound for `number`.
     #[serde(default)]
     pub min: Option<f64>,
+    /// Upper bound for `number`.
     #[serde(default)]
     pub max: Option<f64>,
 }
@@ -94,6 +120,7 @@ impl InputSpec {
     }
 }
 
+/// `PLUGIN_INPUT_<ID>` with the id upper-cased and `-` mapped to `_`.
 pub fn env_key(id: &str) -> String {
     format!("PLUGIN_INPUT_{}", id.to_ascii_uppercase().replace('-', "_"))
 }
@@ -103,6 +130,7 @@ pub fn env_key(id: &str) -> String {
 pub enum InputValue {
     Bool(bool),
     Number(f64),
+    /// Text, select choice, secret or repo id.
     Text(String),
 }
 
@@ -120,29 +148,39 @@ impl InputValue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
+    /// Script file in the plugin directory (`.py` runs with the VM's Python,
+    /// `.sh` with bash).
     pub script: String,
 }
 
+/// A progress stage shown in the run view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageSpec {
+    /// Id the script reports in `status.json`.
     pub id: String,
     #[serde(default)]
     pub label: LocalizedText,
 }
 
+/// A port the host can forward once the run is ready.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointSpec {
     pub id: String,
+    /// Number input holding the VM port.
     #[serde(default)]
     pub port_input: Option<String>,
+    /// Fixed VM port (instead of `port_input`).
     #[serde(default)]
     pub port: Option<u16>,
+    /// Base path shown to the user (e.g. `/v1`).
     #[serde(default = "root_path")]
     pub path: String,
+    /// Health path probed through the tunnel.
     #[serde(default)]
     pub health: Option<String>,
+    /// `openai`, `http`, … (lower-case word; informs the endpoint card).
     #[serde(default = "http_kind")]
     pub kind: String,
     #[serde(default)]
@@ -156,9 +194,12 @@ fn http_kind() -> String {
     "http".into()
 }
 
+/// A VM path whose contents the user may want to keep (hook for the
+/// persistence feature; not acted upon yet).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeepSpec {
+    /// Absolute path on the VM.
     pub path: String,
     #[serde(default)]
     pub label: LocalizedText,
@@ -167,11 +208,16 @@ pub struct KeepSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
+    /// The user's saved Hugging Face token, passed as `PLUGIN_HF_TOKEN`
+    /// when one is stored (optional for the plugin).
     HfToken,
+    /// The user's Google Drive, connected to the runtime when the user chooses to for a run;
+    /// its folder is passed as `PLUGIN_DRIVE_DIR` (optional for the plugin).
     Drive,
 }
 
 impl Capability {
+    /// Vault secret name holding the value, for a capability that is a saved secret.
     pub fn secret_name(self) -> Option<&'static str> {
         match self {
             Capability::HfToken => Some("hf_token"),
@@ -179,6 +225,7 @@ impl Capability {
         }
     }
 
+    /// Environment variable the script receives.
     pub fn env_key(self) -> &'static str {
         match self {
             Capability::HfToken => "PLUGIN_HF_TOKEN",
@@ -187,12 +234,16 @@ impl Capability {
     }
 }
 
+/// A parsed, validated `plugin.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// Must be [`API_VERSION`].
     pub api: u32,
+    /// Id: `[a-z0-9][a-z0-9-]*`, at most 48 chars (also the directory name).
     pub id: String,
     pub version: String,
+    /// Display name (`en` required).
     pub name: LocalizedText,
     #[serde(default)]
     pub description: LocalizedText,
@@ -205,6 +256,7 @@ pub struct Manifest {
     pub stages: Vec<StageSpec>,
     #[serde(default)]
     pub endpoints: Vec<EndpointSpec>,
+    /// Paths worth keeping (persistence hook).
     #[serde(default)]
     pub keep: Vec<KeepSpec>,
     #[serde(default)]
@@ -264,6 +316,7 @@ fn check_vm_path(field: &str, p: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validates the script file name (relative, no traversal, `.py`/`.sh`).
 pub fn check_script_name(script: &str) -> Result<()> {
     let ok_chars = script
         .chars()
@@ -303,6 +356,7 @@ impl Manifest {
         Ok(m)
     }
 
+    /// Checks every rule documented in `docs/PLUGINS.md`.
     pub fn validate(&self) -> Result<()> {
         if self.api != API_VERSION {
             return Err(invalid("api", "unsupported api version"));
@@ -462,13 +516,18 @@ impl Manifest {
     }
 }
 
+/// Values for a run, after defaults and validation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResolvedInputs {
+    /// `PLUGIN_INPUT_*` pairs for `colab exec --env`.
     pub env: Vec<(String, String)>,
+    /// Secret values to redact from logs.
     pub secrets: Vec<String>,
+    /// Final values by input id (secrets included; never persist this).
     pub values: BTreeMap<String, InputValue>,
 }
 
+/// Validates repo ids like `owner/name`.
 pub fn is_repo_id(s: &str) -> bool {
     let mut parts = s.split('/');
     let ok = |p: Option<&str>| {
@@ -483,6 +542,7 @@ pub fn is_repo_id(s: &str) -> bool {
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }
 
+/// Applies defaults, checks types and requirements, and maps inputs to env.
 pub fn resolve_inputs(
     m: &Manifest,
     provided: &BTreeMap<String, InputValue>,
@@ -562,16 +622,19 @@ pub fn resolve_inputs(
     Ok(out)
 }
 
+/// An endpoint with its port resolved from the inputs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedEndpoint {
     pub id: String,
     pub remote_port: u16,
     pub path: String,
     pub health: Option<String>,
+    /// Kind (`openai`, `http`, …).
     pub kind: String,
     pub label: LocalizedText,
 }
 
+/// Resolves endpoint ports from the final input values.
 pub fn resolve_endpoints(
     m: &Manifest,
     values: &BTreeMap<String, InputValue>,
@@ -609,7 +672,9 @@ pub fn resolve_endpoints(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginSource {
+    /// Embedded in the binary (cannot be removed, only disabled).
     Bundled,
+    /// Installed under the data directory (or in memory for the mock).
     User,
 }
 
@@ -627,13 +692,17 @@ pub struct PluginInfo {
     pub enabled: bool,
 }
 
+/// A folder in the plugins directory that holds no plugin this build can load.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginFailure {
+    /// The folder's name.
     pub folder: String,
+    /// Where the folder is: a name that is not UTF-8 lost bytes in `folder`.
     pub(crate) path: PathBuf,
     pub error: Error,
 }
 
+/// What the plugins directory holds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginList {
     pub plugins: Vec<PluginInfo>,
@@ -643,19 +712,31 @@ pub struct PluginList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginOrigin {
-    Folder { path: String },
-    Git { url: String },
+    Folder {
+        /// Path as given.
+        path: String,
+    },
+    /// A Git URL (cloned with the local `git`).
+    Git {
+        /// URL as given.
+        url: String,
+    },
 }
 
+/// What the confirmation dialog shows before installing. Installing runs the
+/// script on the user's paid runtime later; nothing runs locally.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginPreview {
     pub manifest: Manifest,
     pub origin: PluginOrigin,
     pub script_bytes: u64,
+    /// Version currently installed with the same id, if any.
     pub replaces_version: Option<String>,
+    /// Staged copy of the files (manifest + script) to install from.
     pub staged_dir: PathBuf,
 }
 
+/// Bundled plugins: (manifest, script bytes).
 pub fn bundled() -> Vec<(&'static str, &'static [u8])> {
     vec![
         (
@@ -669,6 +750,8 @@ pub fn bundled() -> Vec<(&'static str, &'static [u8])> {
     ]
 }
 
+/// Reads and validates a plugin directory (no symlinked or oversized files,
+/// script confined to the directory).
 pub fn load_dir(dir: &Path) -> Result<(Manifest, Vec<u8>)> {
     let manifest_path = dir.join("plugin.toml");
     let text = read_regular(&manifest_path, MAX_MANIFEST_BYTES, "plugin.toml")?;
@@ -697,6 +780,7 @@ fn read_regular(path: &Path, max: u64, field: &str) -> Result<Vec<u8>> {
     Ok(std::fs::read(path)?)
 }
 
+/// Validates a Git URL: `https://…`, `ssh://…` or `user@host:path`.
 pub fn validate_git_url(url: &str) -> Result<()> {
     let bad = || {
         Error::invalid("url", "use an https://, ssh:// or user@host:path Git URL")
@@ -747,7 +831,9 @@ pub fn validate_git_url(url: &str) -> Result<()> {
     Err(bad())
 }
 
-// Disables command/local-file protocols, hooks, and symlinks when cloning untrusted plugin repos.
+/// `git clone` arguments (pure). Protocols that can run commands or read
+/// local files are disabled; hooks are never cloned; symlinks are checked out
+/// as plain files.
 pub fn git_clone_args(url: &str, dest: &str) -> Result<Vec<String>> {
     validate_git_url(url)?;
     Ok([
@@ -771,6 +857,9 @@ pub fn git_clone_args(url: &str, dest: &str) -> Result<Vec<String>> {
     .collect())
 }
 
+/// Clones `url` with the **local** `git` into a new directory under `staging`
+/// and returns that directory. A clone that does not finish (git fails, a
+/// cancel, the timeout) leaves no directory behind.
 pub fn clone_git(url: &str, staging: &Path, cancel: &CancelToken) -> Result<PathBuf> {
     let dest = staging.join(format!("{CHECKOUT_PREFIX}{}", crate::accounts::nonce()));
     std::fs::create_dir_all(staging)?;
@@ -793,6 +882,8 @@ pub fn clone_git(url: &str, staging: &Path, cancel: &CancelToken) -> Result<Path
     finished_checkout(dest, cloned)
 }
 
+/// A cancel or the timeout kills git in the middle of a clone, so every failure can leave a
+/// partial checkout at `dest`, not only a non-zero exit.
 fn finished_checkout(dest: PathBuf, cloned: Result<()>) -> Result<PathBuf> {
     if let Err(error) = cloned {
         let _ = std::fs::remove_dir_all(&dest);
@@ -801,9 +892,14 @@ fn finished_checkout(dest: PathBuf, cloned: Result<()>) -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// The clean-up deletes only directories with these prefixes: the path it is given comes
+/// from the user's data folder or from a preview, which is plain data.
 const STAGE_PREFIX: &str = "stage-";
 const CHECKOUT_PREFIX: &str = "git-";
 
+/// Nothing in `staging` outlives the install dialog that made it, so what is
+/// found when the app starts is a leftover (the app quit or crashed with the
+/// dialog open).
 pub fn clear_staging(staging: &Path) {
     let Ok(entries) = std::fs::read_dir(staging) else {
         return;
@@ -817,6 +913,7 @@ pub fn clear_staging(staging: &Path) {
     }
 }
 
+/// For a preview that will not be installed (the dialog was closed).
 pub fn discard_preview(preview: &PluginPreview) {
     let staged = preview
         .staged_dir
@@ -837,6 +934,7 @@ pub struct PluginStore {
 }
 
 impl PluginStore {
+    /// Loads bundled plugins and, when `dir` is given, user plugins from it.
     pub fn load(dir: Option<&Path>, flags_path: Option<&Path>) -> Result<PluginStore> {
         let mut store = PluginStore {
             dir: dir.map(Path::to_owned),
@@ -913,6 +1011,9 @@ impl PluginStore {
         Ok(store)
     }
 
+    /// Reads the plugins directory again, so a change made there shows without a restart, and
+    /// lists what it holds. A store without a directory (the mock's) holds its user plugins in
+    /// memory only, so it keeps them.
     pub fn refresh(&mut self) -> Result<PluginList> {
         if self.dir.is_some() {
             *self = PluginStore::load(self.dir.as_deref(), self.flags_path.as_deref())?;
@@ -923,7 +1024,9 @@ impl PluginStore {
         })
     }
 
-    // Keeps the enabled flag because a failed folder may collide with a bundled plugin's id.
+    /// Deletes a folder that the last read could not load, at the path that read found. Only
+    /// such a folder: the name comes back from the UI. Its enabled flag stays, since the folder
+    /// may be named after a bundled plugin, whose flag it is.
     pub fn remove_failed(&mut self, folder: &str) -> Result<()> {
         let Some(at) = self.failures.iter().position(|f| f.folder == folder) else {
             return Err(Error::new(ErrorKind::PluginNotFound).with("plugin", folder));
@@ -938,6 +1041,7 @@ impl PluginStore {
         Ok(())
     }
 
+    /// For the mock, which has no directory to read a failure from.
     #[cfg(feature = "mock")]
     pub(crate) fn add_failure(&mut self, failure: PluginFailure) {
         self.failures.push(failure);
@@ -958,6 +1062,7 @@ impl PluginStore {
         self.plugins.iter().find(|p| p.manifest.id == id)
     }
 
+    /// Enabled unless explicitly disabled.
     pub fn enabled(&self, id: &str) -> bool {
         self.flags.get(id).copied().unwrap_or(true)
     }
@@ -987,6 +1092,7 @@ impl PluginStore {
         Ok(crate::backend::run_template(&info, defaults, taken))
     }
 
+    /// Validates a folder and stages a copy of its manifest and script.
     pub fn inspect_folder(
         &self,
         path: &Path,
@@ -1015,6 +1121,9 @@ impl PluginStore {
         })
     }
 
+    /// Installs a previewed plugin (replacing a user plugin with the same id).
+    /// The preview's staged copy is used up either way: a failed install
+    /// needs a new preview.
     pub fn install(&mut self, preview: &PluginPreview) -> Result<PluginInfo> {
         let installed = self.install_staged(preview);
         discard_preview(preview);
@@ -1067,6 +1176,7 @@ impl PluginStore {
         self.save_flags()
     }
 
+    /// Removes a user plugin (bundled ones can only be disabled).
     pub fn remove(&mut self, id: &str) -> Result<()> {
         match self.get(id).map(|p| p.source.clone()) {
             None => Err(Error::new(ErrorKind::PluginNotFound).with("plugin", id)),
@@ -1118,12 +1228,14 @@ pub fn redact_json(value: &mut serde_json::Value, secrets: &[String]) {
     }
 }
 
+/// True when `text` contains a secret that [`redact`] would replace.
 pub fn contains_secret(text: &str, secrets: &[String]) -> bool {
     secrets
         .iter()
         .any(|s| s.len() >= 4 && text.contains(s.as_str()))
 }
 
+/// Replaces every occurrence of a secret in `text` with `***`.
 pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut ordered: Vec<&String> = secrets.iter().filter(|s| s.len() >= 4).collect();
     // Longest first, so a secret that contains another is replaced whole.
@@ -1154,6 +1266,7 @@ script = "main.py"
         format!("{MINIMAL}\n{extra}")
     }
 
+    /// Inserts top-level keys before the first table.
     fn top(keys: &str) -> String {
         MINIMAL.replace("[name]", &format!("{keys}\n[name]"))
     }
@@ -1398,6 +1511,7 @@ kind = "openai"
         assert!(!data.join("plugins").join("demo").exists());
     }
 
+    /// A plugin folder as someone leaves it in the plugins directory by hand.
     fn put_plugin(plugins: &Path, folder: &str, manifest: &str) {
         let dir = plugins.join(folder);
         std::fs::create_dir_all(&dir).unwrap();

@@ -1,3 +1,5 @@
+//! Adding an account: the Colab CLI's sign-in, with the credential slot held alone.
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
@@ -23,6 +25,8 @@ struct RealLoginFlow {
 }
 
 impl RealBackend {
+    /// [`Backend::begin_add_account`]: starts the CLI's sign-in with the credential slot held
+    /// alone and returns the flow once the CLI prints the URL to open.
     pub(super) fn begin_login(&self, cancel: &CancelToken) -> Result<Box<dyn LoginFlow>> {
         if self.inner.login_active.swap(true, Ordering::SeqCst) {
             return Err(Error::new(ErrorKind::AddInProgress));

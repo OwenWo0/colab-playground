@@ -1,3 +1,5 @@
+//! [`Backend`] through the Colab CLI, the helper and the host.
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -1054,4 +1056,5 @@ impl Backend for RealBackend {
 
 const LEFTOVER_TRIES: u32 = 20;
 const LEFTOVER_RETRY: Duration = Duration::from_millis(500);
+/// How long `open` may take to hand the new version to Launch Services.
 const LAUNCHER_TIMEOUT: Duration = Duration::from_secs(60);

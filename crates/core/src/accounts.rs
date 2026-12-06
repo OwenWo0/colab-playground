@@ -1,3 +1,19 @@
+//! Accounts: non-secret metadata plus the keyring helper protocol.
+//!
+//! The CLI keeps exactly one OAuth token in the OS keyring
+//! (`google-colab-cli` / `oauth_token`). Switching accounts means copying
+//! another token into that slot. That copying is done by
+//! `assets/account_helper.py`, which runs with the CLI's own interpreter (so it
+//! has `keyring` and `google-auth`) and keeps saved tokens in the same keyring
+//! (`colab-playground` / `account:<id>`). **Tokens never leave that Python
+//! process**: this module only ever sees the helper's non-secret JSON.
+//!
+//! Adding an account is `begin-add` (back up the active token, verified by
+//! read-back, then clear the slot) → `colab whoami` login → `finish-add`
+//! (verify and save the new token) or `rollback-add` (restore the backup).
+//! A pending backup is never overwritten, and `status` reports it so an
+//! interrupted add can be rolled back on the next start.
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,8 +31,10 @@ use crate::host::{Host, HostChild, ScriptRequest, Stream, tail};
 use crate::outside::CliSession;
 use crate::usage::{Usage, UsageSnapshot};
 
+/// Source of the account helper, embedded at build time.
 pub const ACCOUNT_HELPER_PY: &str = include_str!("../assets/account_helper.py");
 
+/// A short opaque account id: `[a-z0-9][a-z0-9-]{0,31}`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AccountId(String);
@@ -41,6 +59,7 @@ impl AccountId {
         }
     }
 
+    /// A fresh random-looking id (`a` + 10 hex digits).
     pub fn generate() -> AccountId {
         AccountId(format!("a{}", &nonce()[..10]))
     }
@@ -69,6 +88,8 @@ impl std::fmt::Display for AccountId {
     }
 }
 
+/// A process-unique hex string (time, pid and a counter mixed together).
+/// Not cryptographic; used for scratch names and account ids.
 pub fn nonce() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let t = SystemTime::now()
@@ -84,9 +105,12 @@ pub fn nonce() -> String {
     format!("{x:016x}")
 }
 
+/// Non-secret metadata of a saved account.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
+    /// Opaque id (keyring key and state-file directory).
     pub id: AccountId,
+    /// Verified Google account email.
     pub email: Option<String>,
     #[serde(with = "serde_secs")]
     pub created_at: SystemTime,
@@ -99,10 +123,15 @@ pub struct Account {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountsView {
     pub accounts: Vec<Account>,
+    /// The saved account whose token is in the CLI slot.
     pub active: Option<AccountId>,
+    /// The CLI slot holds a credential.
     pub has_token: bool,
+    /// The slot's credential is not saved as an account yet (offer "adopt").
     pub unadopted: bool,
+    /// Email of the slot's credential when known (also for unadopted ones).
     pub active_email: Option<String>,
+    /// An interrupted add-account flow was found and rolled back.
     pub recovered_pending_add: bool,
 }
 
@@ -120,6 +149,7 @@ struct AccountsFile {
     accounts: Vec<Account>,
 }
 
+/// `accounts.json` on the app side (no secrets).
 #[derive(Debug)]
 pub struct AccountStore {
     path: Option<PathBuf>,
@@ -166,6 +196,7 @@ impl AccountStore {
         self.accounts.iter().find(|a| &a.id == id)
     }
 
+    /// Finds an account by (case-insensitive) email.
     pub fn by_email(&self, email: &str) -> Option<&Account> {
         self.accounts.iter().find(|a| {
             a.email
@@ -174,6 +205,7 @@ impl AccountStore {
         })
     }
 
+    /// Inserts or replaces an account and saves.
     pub fn upsert(&mut self, account: Account) -> Result<()> {
         match self.accounts.iter_mut().find(|a| a.id == account.id) {
             Some(a) => *a = account,
@@ -182,6 +214,7 @@ impl AccountStore {
         self.save()
     }
 
+    /// Removes an account and saves.
     pub fn remove(&mut self, id: &AccountId) -> Result<()> {
         self.accounts.retain(|a| &a.id != id);
         self.save()
@@ -209,13 +242,18 @@ impl AccountStore {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelperStatus {
+    /// The slot holds a credential.
     pub has_token: bool,
+    /// Its verified email (may be absent offline).
     #[serde(default)]
     pub email: Option<String>,
+    /// The saved account it matches (same refresh token).
     #[serde(default)]
     pub matches: Option<AccountId>,
+    /// A `begin-add` backup is pending.
     #[serde(default)]
     pub pending_add: bool,
+    /// The CLI's legacy plaintext token file exists.
     #[serde(default)]
     pub legacy_token: bool,
 }
@@ -227,7 +265,8 @@ const MAX_STDERR_BYTES: usize = 4096;
 #[derive(Debug)]
 struct HelperWorker {
     child: HostChild,
-    // Stdin writes run on a background thread so a full pipe never blocks past deadline/cancel.
+    /// Writes to the worker's stdin on a background thread so a full pipe during startup or
+    /// request writes never blocks `call_with_input` past its deadline or cancellation token.
     stdin_tx: mpsc::Sender<Vec<u8>>,
     stderr: String,
 }
@@ -373,14 +412,18 @@ pub struct Helper {
     worker: Arc<WorkerSlot>,
 }
 
-// Loader reads `<len>\n<source>` then secret/request payloads from stdin (never argv or env).
-// `-P` keeps cwd out of sys.path so a local file like `json.py` cannot shadow stdlib.
+/// Starts the helper: a fixed loader reads `<len>\n<source>` from stdin and
+/// executes it, leaving the rest of stdin for values such as secrets (which
+/// therefore never appear in argv or the environment). `-P` keeps the working
+/// directory out of the module path, where a file such as `json.py` would stand
+/// in for the module of that name.
 const RUN_HELPER: &str = r#"exec "$CPG_PY" -P -c 'import sys
 n = int(sys.stdin.buffer.readline())
 src = sys.stdin.buffer.read(n)
 exec(compile(src, "account_helper.py", "exec"), {"__name__": "__main__"})' "$@""#;
 
 impl Helper {
+    /// A helper using `python` (the CLI's interpreter) on `host`.
     pub fn new(host: Host, python: impl Into<String>, base_env: Vec<(String, String)>) -> Self {
         Helper {
             host,
@@ -391,10 +434,12 @@ impl Helper {
         }
     }
 
+    /// The request for `op args…` (pure; the helper source goes on stdin).
     pub fn request(&self, op: &str, args: &[String]) -> ScriptRequest {
         self.request_with_input(op, args, &[])
     }
 
+    /// Like [`Helper::request`] with `input` after the source on stdin.
     pub fn request_with_input(&self, op: &str, args: &[String], input: &[u8]) -> ScriptRequest {
         let mut stdin = format!("{}\n", self.source.len()).into_bytes();
         stdin.extend_from_slice(self.source.as_bytes());
@@ -409,6 +454,7 @@ impl Helper {
         req
     }
 
+    /// Runs one operation and returns its JSON object (errors mapped to [`Error`]).
     pub fn call(
         &self,
         op: &str,
@@ -418,6 +464,8 @@ impl Helper {
         self.call_with_input(op, args, &[], cancel)
     }
 
+    /// Runs one operation with extra stdin input. Stdout (which may hold a
+    /// secret for `secret-get`) is never copied into errors.
     pub fn call_with_input(
         &self,
         op: &str,
@@ -508,16 +556,20 @@ impl Helper {
         ids.iter().map(|i| i.as_str().to_owned()).collect()
     }
 
+    /// `status <known ids…>`.
     pub fn status(&self, known: &[AccountId], cancel: &CancelToken) -> Result<HelperStatus> {
         let v = self.call("status", &Self::ids(known), cancel)?;
         Ok(serde_json::from_value(v)?)
     }
 
+    /// `adopt <id>`: saves the slot's credential as account `id`; returns its email.
     pub fn adopt(&self, id: &AccountId, cancel: &CancelToken) -> Result<Option<String>> {
         let v = self.call("adopt", &[id.as_str().to_owned()], cancel)?;
         Ok(v.get("email").and_then(|e| e.as_str()).map(str::to_owned))
     }
 
+    /// `use <id> <known ids…>`: puts account `id` into the slot (saving the
+    /// current, possibly refreshed, credential back to its account first).
     pub fn use_account(
         &self,
         id: &AccountId,
@@ -530,12 +582,16 @@ impl Helper {
         Ok(v.get("email").and_then(|e| e.as_str()).map(str::to_owned))
     }
 
+    /// `remove <id> <known ids…>`: deletes a saved credential (never the active one).
     pub fn remove(&self, id: &AccountId, known: &[AccountId], cancel: &CancelToken) -> Result<()> {
         let mut args = vec![id.as_str().to_owned()];
         args.extend(Self::ids(known));
         self.call("remove", &args, cancel).map(|_| ())
     }
 
+    /// `usage <id>…`: compute-unit usage of any saved accounts, without
+    /// switching, in one helper invocation. Each account succeeds or fails
+    /// on its own.
     pub fn usage_many(
         &self,
         ids: &[AccountId],
@@ -563,30 +619,39 @@ impl Helper {
         Ok(out)
     }
 
+    /// `secret-set <name>`: stores an app secret (value via stdin).
     pub fn secret_set(&self, name: &str, value: &str, cancel: &CancelToken) -> Result<()> {
         validate_secret_name(name)?;
         self.call_with_input("secret-set", &[name.to_owned()], value.as_bytes(), cancel)
             .map(|_| ())
     }
 
+    /// `secret-get <name>`: the secret's value. Never log it.
     pub fn secret_get(&self, name: &str, cancel: &CancelToken) -> Result<Option<String>> {
         validate_secret_name(name)?;
         let v = self.call("secret-get", &[name.to_owned()], cancel)?;
         Ok(v.get("value").and_then(|x| x.as_str()).map(str::to_owned))
     }
 
+    /// `secret-has <name>`.
     pub fn secret_has(&self, name: &str, cancel: &CancelToken) -> Result<bool> {
         validate_secret_name(name)?;
         let v = self.call("secret-has", &[name.to_owned()], cancel)?;
         Ok(v.get("present").and_then(|x| x.as_bool()).unwrap_or(false))
     }
 
+    /// `secret-delete <name>`.
     pub fn secret_delete(&self, name: &str, cancel: &CancelToken) -> Result<()> {
         validate_secret_name(name)?;
         self.call("secret-delete", &[name.to_owned()], cancel)
             .map(|_| ())
     }
 
+    /// `history-redact <session>`: replaces `secrets` (sent as JSON on stdin,
+    /// never in argv or env) with `***` in the CLI's history file for that
+    /// session (`~/.config/colab-cli/history/<session>.jsonl` on the host),
+    /// rewriting it atomically with mode 0600. Values shorter than 4
+    /// characters are left alone. A missing file is not an error.
     pub fn history_redact(
         &self,
         session: &str,
@@ -605,6 +670,9 @@ impl Helper {
         })
     }
 
+    /// `assignments <id>…`: runtimes of saved accounts, listed through the
+    /// CLI's own API client without switching. Each account succeeds or
+    /// fails on its own (`UnsupportedCliVersion` if the CLI internals changed).
     pub fn assignments(
         &self,
         ids: &[AccountId],
@@ -634,6 +702,9 @@ impl Helper {
         Ok(out)
     }
 
+    /// `cli-sessions <endpoint>…`: the runtimes among `endpoints` that a user started with the
+    /// Colab CLI, by endpoint, with their names in its default state file and when it reported
+    /// them ready. Reads local files only.
     pub fn cli_sessions(
         &self,
         endpoints: &[String],
@@ -643,6 +714,7 @@ impl Helper {
         Ok(crate::outside::parse_cli_sessions(&v, endpoints))
     }
 
+    /// `unassign <id> <endpoint>`: releases a runtime of any saved account.
     pub fn unassign(&self, id: &AccountId, endpoint: &str, cancel: &CancelToken) -> Result<()> {
         self.call(
             "unassign",
@@ -652,6 +724,8 @@ impl Helper {
         .map(|_| ())
     }
 
+    /// `begin-add <known ids…>`: backs up and clears the slot. Returns whether
+    /// a credential was backed up.
     pub fn begin_add(&self, known: &[AccountId], cancel: &CancelToken) -> Result<bool> {
         let v = self.call("begin-add", &Self::ids(known), cancel)?;
         Ok(v.get("had_token")
@@ -659,6 +733,8 @@ impl Helper {
             .unwrap_or(false))
     }
 
+    /// `finish-add <id>`: verifies the new slot credential, saves it as `id`,
+    /// drops the backup. Returns the verified email.
     pub fn finish_add(&self, id: &AccountId, cancel: &CancelToken) -> Result<String> {
         let v = self.call("finish-add", &[id.as_str().to_owned()], cancel)?;
         v.get("email")
@@ -667,11 +743,14 @@ impl Helper {
             .ok_or_else(|| Error::new(ErrorKind::LoginVerificationFailed).detail("no email"))
     }
 
+    /// `rollback-add`: restores the backup (or clears the slot if there was
+    /// none). Returns whether a pending add was rolled back.
     pub fn rollback_add(&self, cancel: &CancelToken) -> Result<bool> {
         let v = self.call("rollback-add", &[], cancel)?;
         Ok(v.get("restored").and_then(|b| b.as_bool()).unwrap_or(false))
     }
 
+    /// `list <ids…>`: which ids have a stored credential.
     pub fn stored(
         &self,
         ids: &[AccountId],
@@ -690,17 +769,24 @@ impl Helper {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryRedaction {
+    /// The history file existed.
     pub present: bool,
+    /// Lines that contained a secret and were rewritten.
     pub redacted_lines: u32,
 }
 
+/// A runtime as listed by the CLI's API client (no secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAssignment {
     pub endpoint: String,
+    /// Parsed accelerator (`None` if the CLI reported something unknown).
     pub accelerator: Option<crate::sessions::Accelerator>,
+    /// Raw accelerator name (`NONE`, `A100`, …).
     pub accelerator_label: String,
+    /// `DEFAULT` / `GPU` / `TPU`.
     pub variant: String,
     pub high_mem: bool,
+    /// Google Cloud region, when the runtime's proxy host names one.
     #[serde(default)]
     pub region: Option<String>,
 }
@@ -786,6 +872,7 @@ fn per_account(reply: &serde_json::Value) -> impl Iterator<Item = (&str, &serde_
         .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
 }
 
+/// App secret names: `[a-z][a-z0-9_]*`, at most 32 chars (e.g. `hf_token`).
 pub fn validate_secret_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 32
@@ -818,6 +905,7 @@ pub fn classify_login_failure(stdout: &str, stderr: &str) -> Error {
     Error::new(kind).detail(tail(stderr, 600))
 }
 
+/// Extracts the authorisation URL from a stderr line of `colab whoami`.
 pub fn auth_url_from_line(line: &str) -> Option<String> {
     let t = line.trim();
     (t.starts_with("https://") && !t.contains(' ')).then(|| t.to_owned())

@@ -1,3 +1,6 @@
+//! Fetching release files: the small checksum list and its signature into memory, the large
+//! download to a file, hashed as it is written.
+
 use std::io::{Read, Write};
 
 use sha2::Digest as _;
@@ -8,8 +11,11 @@ use crate::http::HttpClient;
 
 use super::verify::Sha256;
 
+/// More than any release file needs (the downloads are tens of megabytes); a server sending
+/// more is not sending a release file.
 pub const MAX_DOWNLOAD: u64 = 1 << 30;
 
+/// More than `SHA256SUMS` or its signature needs.
 pub const MAX_SMALL: usize = 64 * 1024;
 
 const CHUNK: usize = 64 * 1024;
@@ -20,6 +26,7 @@ fn http_error(status: u16, url: &str) -> Error {
         .with("url", url)
 }
 
+/// GETs a small release file; `None` when the release does not have it (404).
 pub fn fetch_small(
     http: &dyn HttpClient,
     url: &str,
@@ -41,6 +48,9 @@ pub fn fetch_small(
     Ok(Some(response.body))
 }
 
+/// GETs `url` into `out` and returns the SHA-256 of what was written. `progress` gets the
+/// bytes received so far and the total when the server says it. Cancellation is checked
+/// between reads. A missing file (404) is [`ErrorKind::UpdateUnavailable`].
 pub fn fetch_to(
     http: &dyn HttpClient,
     url: &str,
@@ -112,12 +122,17 @@ pub(crate) mod tests {
     use crate::http::{HttpResponse, HttpStream};
     use crate::updater::verify::tests::sha256;
 
+    /// Serves fixed bodies by URL and records what was asked. Streams come in small chunks, so
+    /// progress and cancellation between reads are exercised.
     #[derive(Default)]
     pub(crate) struct Files {
         pub(crate) files: HashMap<String, Vec<u8>>,
+        /// URLs answered with this status instead.
         pub(crate) statuses: HashMap<String, u16>,
+        /// Claim this `Content-Length` instead of the real one.
         pub(crate) lengths: HashMap<String, u64>,
         pub(crate) asked: Mutex<Vec<String>>,
+        /// Cancels this token once this many bytes of a stream were read.
         pub(crate) cancel_after: Option<(u64, CancelToken)>,
     }
 
