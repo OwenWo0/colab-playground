@@ -137,7 +137,9 @@ impl Backend for RealBackend {
         log: Events<Line>,
         cancel: &CancelToken,
     ) -> Result<()> {
-        let mut req = ScriptRequest::new(install_script(method)).timeout(Duration::from_secs(1800));
+        let mut req = ScriptRequest::new(install_script(method))
+            .login_shell()
+            .timeout(Duration::from_secs(1800));
         req.env = self.inner.cfg.base_env.clone();
         let out = self.inner.cfg.host.run(req, cancel, &mut |l| {
             let _ = log.send(l.clone());

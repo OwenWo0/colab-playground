@@ -218,7 +218,9 @@ impl Inner {
         if let Some(h) = self.st().host_dir.clone() {
             return Ok(DataLayout::new(self.cfg.local_dir.clone(), h));
         }
-        let mut req = ScriptRequest::new(HOST_DATA_DIR).timeout(Duration::from_secs(60));
+        let mut req = ScriptRequest::new(HOST_DATA_DIR)
+            .login_shell()
+            .timeout(Duration::from_secs(60));
         req.env = self.cfg.base_env.clone();
         let out = self.cfg.host.run_quiet(req, cancel)?;
         let dir = out
