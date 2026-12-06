@@ -7,13 +7,12 @@ use std::time::{Duration, SystemTime};
 use crate::accounts::{Account, AccountId, AccountsView, RemoteAssignment};
 use crate::allocations::starting_limit;
 use crate::backend::*;
-use crate::cli::Cli;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
 use crate::error::{Error, ErrorKind, Result};
 use crate::guard::{Decision, SpendMeter, evaluate};
 use crate::hf::{HfClient, HfModel};
-use crate::host::{Host, Line, LineAction, ProbeReport, ScriptRequest, tail};
+use crate::host::{ConfiguredProbe, Host, Line, LineAction, ProbeReport, ScriptRequest, tail};
 use crate::plugins::{
     Capability, PluginInfo, PluginList, PluginOrigin, PluginPreview, clone_git, discard_preview,
     resolve_endpoints, resolve_inputs,
@@ -62,57 +61,41 @@ impl Backend for RealBackend {
     }
 
     fn probe(&self, cancel: &CancelToken) -> Result<ProbeReport> {
-        let mut report = self.inner.cfg.host.probe();
         let Some(configured) = self.inner.cfg.toolchain.clone() else {
+            let report = self.inner.cfg.host.probe_cancel(cancel)?;
             if let Some(t) = report.toolchain() {
                 self.inner.st().toolchain = Some(t);
             }
             return Ok(report);
         };
-        // Host::probe inspects PATH; a configured toolchain must win over any colab on PATH.
-        report.colab = None;
-        report.colab_version = None;
-        report.helper_python = None;
-        report.keyring_ok = false;
-        let host_ready = self.inner.cfg.host == Host::Local
-            || (report.wsl_installed && !report.wsl_distros.is_empty());
-        if !host_ready {
-            self.inner.st().toolchain = Some(configured);
-            return Ok(report);
-        }
-        let resolved =
-            match configured.resolve(&self.inner.cfg.host, &self.inner.cfg.base_env, cancel) {
-                Ok(r) => r,
-                Err(e) => {
-                    self.inner.st().toolchain = Some(configured);
-                    return Err(e);
-                }
-            };
+        let probed = match self.inner.cfg.host.probe_with_toolchain(
+            &configured,
+            &self.inner.cfg.base_env,
+            cancel,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.inner.st().toolchain = Some(configured);
+                return Err(e);
+            }
+        };
+        let (mut report, resolved, version) = match probed {
+            ConfiguredProbe::HostNotReady(report) => {
+                self.inner.st().toolchain = Some(configured);
+                return Ok(report);
+            }
+            ConfiguredProbe::Ready {
+                report,
+                toolchain,
+                version,
+            } => (report, toolchain, version),
+        };
         self.inner.keepalive.ensure();
-        let cli = Cli::new(
-            self.inner.cfg.host.clone(),
-            resolved.colab.clone(),
-            self.inner.cfg.base_env.clone(),
-        );
-        match cli.version(cancel) {
+        match crate::cli::parse_version_output(&version) {
             Ok(ver) => {
-                let mut keyring_req =
-                    ScriptRequest::new("\"$1\" -c \"import keyring\" >/dev/null 2>&1")
-                        .arg(&resolved.helper_python)
-                        .timeout(Duration::from_secs(30));
-                keyring_req.env = self.inner.cfg.base_env.clone();
-                let keyring_ok = match self.inner.cfg.host.run_quiet(keyring_req, cancel) {
-                    Ok(out) => out.success(),
-                    Err(e) if e.is(ErrorKind::Cancelled) => {
-                        self.inner.st().toolchain = Some(resolved);
-                        return Err(e);
-                    }
-                    Err(_) => false,
-                };
                 report.colab = Some(resolved.colab.clone());
                 report.colab_version = Some(ver);
                 report.helper_python = Some(resolved.helper_python.clone());
-                report.keyring_ok = keyring_ok;
                 self.inner.st().toolchain = Some(resolved);
                 Ok(report)
             }
@@ -219,10 +202,14 @@ impl Backend for RealBackend {
                 .and_then(|results| results.into_iter().find(|(a, _)| a == f))
                 .and_then(|(_, res)| res.ok());
             unmanaged_left_running = listed.map(|assignments| {
-                let names = self
-                    .inner
-                    .state_names(f, &CancelToken::new())
-                    .unwrap_or_default();
+                let needs_names = assignments.iter().any(|a| !tracked.contains(&a.endpoint));
+                let names = if needs_names {
+                    self.inner
+                        .state_names(f, &CancelToken::new())
+                        .unwrap_or_default()
+                } else {
+                    std::collections::BTreeMap::new()
+                };
                 assignments
                     .into_iter()
                     .filter_map(|a| {
@@ -350,7 +337,20 @@ impl Backend for RealBackend {
                     continue;
                 }
             };
-            let names = self.inner.state_names(&account, cancel);
+            let needs_names = !list.is_empty() && {
+                let st = self.inner.st();
+                sample
+                    .get(&account)
+                    .is_some_and(|entries| entries.iter().any(|e| e.endpoint.is_none()))
+                    || list
+                        .iter()
+                        .any(|a| st.ledger.live_by_endpoint(&account, &a.endpoint).is_none())
+            };
+            let names = if needs_names {
+                self.inner.state_names(&account, cancel)
+            } else {
+                None
+            };
             self.inner
                 .reconcile(&account, &list, names.as_ref(), &sample);
             let names = names.unwrap_or_default();

@@ -540,12 +540,28 @@ impl Inner {
         let mut verified = BTreeSet::new();
         let mut vanished = Vec::new();
         let sample = self.reconciliation_sample();
+        let to_reconcile: Vec<AccountId> = ids
+            .iter()
+            .filter(|id| sample.contains_key(*id))
+            .cloned()
+            .collect();
+        if to_reconcile.is_empty() {
+            return (verified, vanished);
+        }
         if let Ok(helper) = self.helper()
-            && let Ok(listed) = helper.assignments(ids, cancel)
+            && let Ok(listed) = helper.assignments(&to_reconcile, cancel)
         {
             for (account, result) in listed {
                 if let Ok(list) = result {
-                    let names = self.state_names(&account, cancel);
+                    let needs_names = !list.is_empty()
+                        && sample
+                            .get(&account)
+                            .is_some_and(|entries| entries.iter().any(|e| e.endpoint.is_none()));
+                    let names = if needs_names {
+                        self.state_names(&account, cancel)
+                    } else {
+                        None
+                    };
                     vanished.extend(self.reconcile(&account, &list, names.as_ref(), &sample));
                     if !self
                         .st()

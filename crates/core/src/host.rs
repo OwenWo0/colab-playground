@@ -610,12 +610,74 @@ impl Host {
     /// Reports what is available on this host. Spawns real processes; never
     /// call it from tests.
     pub fn probe(&self) -> ProbeReport {
+        self.probe_cancel(&CancelToken::new()).unwrap_or_default()
+    }
+
+    pub(crate) fn probe_cancel(&self, cancel: &CancelToken) -> Result<ProbeReport> {
+        if cancel.is_cancelled() {
+            return Err(Error::new(ErrorKind::Cancelled));
+        }
+        let (mut report, host_ready) = self.probe_wsl(cancel)?;
+        if !host_ready {
+            return Ok(report);
+        }
+        let req = ScriptRequest::new(with_shebang_python(PROBE_SCRIPT))
+            .login_shell()
+            .timeout(Duration::from_secs(60));
+        match self.run_quiet(req, cancel) {
+            Ok(out) => report.apply_probe_output(&out.stdout),
+            Err(e) if e.is(ErrorKind::Cancelled) => return Err(e),
+            Err(e) => report.errors.push(e.to_string()),
+        }
+        Ok(report)
+    }
+
+    /// Probes host tools alongside a configured `colab` toolchain in one host
+    /// script, skipping PATH `colab` discovery and combining resolution,
+    /// `colab version`, and the `keyring` import check.
+    pub(crate) fn probe_with_toolchain(
+        &self,
+        configured: &Toolchain,
+        env: &[(String, String)],
+        cancel: &CancelToken,
+    ) -> Result<ConfiguredProbe> {
+        if cancel.is_cancelled() {
+            return Err(Error::new(ErrorKind::Cancelled));
+        }
+        let (mut report, host_ready) = self.probe_wsl(cancel)?;
+        if !host_ready {
+            return Ok(ConfiguredProbe::HostNotReady(report));
+        }
+        if configured.needs_resolution() && !configured.colab.starts_with('/') {
+            return Err(colab_path_error(&configured.colab, "not_absolute", None));
+        }
+        let mut req = ScriptRequest::new(with_shebang_python(PROBE_CONFIGURED_SCRIPT))
+            .arg(&configured.colab)
+            .arg(&configured.helper_python)
+            .login_shell()
+            .timeout(Duration::from_secs(60));
+        req.env = env.to_vec();
+        let out = self.run_quiet(req, cancel)?;
+        report.apply_probe_output(&out.stdout);
+        let resolved = if configured.needs_resolution() {
+            parse_resolution(&configured.colab, &out.stdout)?
+        } else {
+            configured.clone()
+        };
+        let version = parse_probe_version_output(&out.stdout);
+        Ok(ConfiguredProbe::Ready {
+            report,
+            toolchain: resolved,
+            version,
+        })
+    }
+
+    fn probe_wsl(&self, cancel: &CancelToken) -> Result<(ProbeReport, bool)> {
         let mut report = ProbeReport::default();
-        let cancel = CancelToken::new();
         if let Host::Wsl { .. } = self {
             if !cfg!(windows) {
                 report.errors.push("wsl requires Windows".into());
-                return report;
+                return Ok((report, false));
             }
             let inv = Invocation {
                 program: "wsl.exe".into(),
@@ -632,7 +694,7 @@ impl Host {
                     match collect(
                         &mut child,
                         Some(Duration::from_secs(30)),
-                        &cancel,
+                        cancel,
                         &mut |_| LineAction::Continue,
                     ) {
                         Ok(out) => {
@@ -649,26 +711,50 @@ impl Host {
                                 ));
                             }
                         }
+                        Err(e) if e.is(ErrorKind::Cancelled) => return Err(e),
                         Err(e) => report.errors.push(e.to_string()),
                     }
                 }
                 Err(e) => {
                     report.errors.push(format!("wsl.exe: {e}"));
-                    return report;
+                    return Ok((report, false));
                 }
             }
             if report.wsl_distros.is_empty() {
-                return report;
+                return Ok((report, false));
             }
         }
-        let req = ScriptRequest::new(with_shebang_python(PROBE_SCRIPT))
-            .login_shell()
-            .timeout(Duration::from_secs(60));
-        match self.run_quiet(req, &cancel) {
-            Ok(out) => report.apply_probe_output(&out.stdout),
-            Err(e) => report.errors.push(e.to_string()),
+        Ok((report, true))
+    }
+}
+
+pub(crate) enum ConfiguredProbe {
+    HostNotReady(ProbeReport),
+    Ready {
+        report: ProbeReport,
+        toolchain: Toolchain,
+        version: ScriptOutput,
+    },
+}
+
+fn parse_probe_version_output(stdout: &str) -> ScriptOutput {
+    let mut code = None;
+    let mut lines = Vec::new();
+    for line in stdout.lines() {
+        let Some(rest) = line.strip_prefix("CPG ") else {
+            continue;
+        };
+        if let Some(c) = rest.strip_prefix("colab_version_code=") {
+            code = c.trim().parse().ok();
+        } else if let Some(l) = rest.strip_prefix("colab_version_out=") {
+            lines.push(l);
         }
-        report
+    }
+    ScriptOutput {
+        code,
+        stdout: lines.join("\n"),
+        stderr: String::new(),
+        killed: false,
     }
 }
 
@@ -708,15 +794,59 @@ for t in bash ssh ssh-keygen git uv python3 colab; do
   p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
 done
 if c=$(command -v colab 2>/dev/null); then
-  v=$("$c" version 2>/dev/null | head -n 1)
-  printf 'CPG colab_version=%s\n' "${v#Version: }"
   r=$(readlink -f "$c" 2>/dev/null || printf %s "$c")
   py=$(shebang_python "$r")
   [ -n "$py" ] && printf 'CPG helper_python=%s\n' "$py"
-  [ -n "$py" ] && "$py" -c 'import keyring' >/dev/null 2>&1 && printf 'CPG keyring=ok\n'
+  if [ -n "$py" ]; then
+    "$py" -c 'import keyring' >/dev/null 2>&1 &
+    kr_pid=$!
+  fi
+  v=$("$c" version 2>/dev/null | head -n 1)
+  printf 'CPG colab_version=%s\n' "${v#Version: }"
+  if [ -n "$py" ]; then
+    wait "$kr_pid" && printf 'CPG keyring=ok\n'
+  fi
 fi
 [ -f "$HOME/.ssh/id_ed25519.pub" ] || [ -f "$HOME/.ssh/id_ecdsa.pub" ] && printf 'CPG ssh_key=present\n'
 printf 'CPG home=%s\n' "$HOME"
+"#;
+
+/// Combined probe script when a `colab` toolchain is configured: probes host
+/// tools without touching any `colab` on PATH, optionally resolves
+/// `helper_python` from `$1`, runs `"$1" version`, and checks `import keyring`.
+const PROBE_CONFIGURED_SCRIPT: &str = r#"orig_path=$PATH
+PATH="$PATH:$HOME/.local/bin"
+for t in bash ssh ssh-keygen git uv python3; do
+  p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
+done
+PATH=$orig_path
+[ -f "$HOME/.ssh/id_ed25519.pub" ] || [ -f "$HOME/.ssh/id_ecdsa.pub" ] && printf 'CPG ssh_key=present\n'
+printf 'CPG home=%s\n' "$HOME"
+c=$1
+py=$2
+if [ -z "$py" ]; then
+  [ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
+  r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
+  [ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
+  [ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
+  py=$(shebang_python "$r")
+  case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
+  [ -x "$py" ] || { printf 'CPG interpreter=%s\nCPG reason=interpreter_missing\n' "$py"; exit 0; }
+  printf 'CPG helper_python=%s\n' "$py"
+fi
+"$py" -c 'import keyring' >/dev/null 2>&1 &
+kr_pid=$!
+v_out=$("$c" version 2>&1)
+v_code=$?
+wait "$kr_pid"
+kr_code=$?
+printf 'CPG colab_version_code=%s\n' "$v_code"
+while IFS= read -r v_line || [ -n "$v_line" ]; do
+  printf 'CPG colab_version_out=%s\n' "$v_line"
+done <<<"$v_out"
+if [ "$v_code" -eq 0 ] && [ "$kr_code" -eq 0 ]; then
+  printf 'CPG keyring=ok\n'
+fi
 "#;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1793,6 +1923,12 @@ mod tests {
         assert!(r.keyring_ok);
         let tc = r.toolchain().unwrap();
         assert!(tc.helper_python.ends_with("/bin/python"));
+
+        let ver = parse_probe_version_output(
+            "CPG colab_version_code=0\nCPG colab_version_out=Version: 0.8.0\n",
+        );
+        assert_eq!(ver.code, Some(0));
+        assert_eq!(ver.stdout, "Version: 0.8.0");
     }
 
     #[test]

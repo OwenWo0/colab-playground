@@ -3190,6 +3190,42 @@ fn stopping_code_ends_what_it_started_too() {
 }
 
 #[test]
+fn refresh_usage_skips_assignments_for_accounts_without_live_sessions() {
+    let f = fixture();
+    let alice = f.adopt_alice();
+    let bob = f.add_bob();
+    let assignment_calls = |state: &Path| -> Vec<Vec<String>> {
+        std::fs::read_to_string(state.join("helper_calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|c| c["op"] == "assignments")
+            .map(|c| serde_json::from_value(c["args"].clone()).unwrap())
+            .collect()
+    };
+
+    let before = assignment_calls(&f.state).len();
+    let views = f.b.refresh_usage(&[], &nc()).unwrap();
+    assert_eq!(views.len(), 2);
+    assert!(views.iter().all(|v| v.ownership_verified));
+    assert_eq!(
+        assignment_calls(&f.state).len(),
+        before,
+        "no live sessions means no assignments lookup"
+    );
+
+    // Provision a session on the active account (bob); alice still has none.
+    f.provision("sess-bob", Accelerator::T4);
+    let before = assignment_calls(&f.state).len();
+    let views = f.b.refresh_usage(&[], &nc()).unwrap();
+    assert!(views.iter().all(|v| v.ownership_verified));
+    let new_calls = &assignment_calls(&f.state)[before..];
+    assert_eq!(new_calls.len(), 1);
+    assert_eq!(new_calls[0], vec![bob.id.as_str().to_owned()]);
+    assert!(!new_calls[0].iter().any(|a| a == alice.id.as_str()));
+}
+
+#[test]
 fn plugin_run_polls_immediately_then_backs_off_to_run_poll_interval() {
     use colab_playground_core::clock::Clock;
 

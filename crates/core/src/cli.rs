@@ -208,6 +208,20 @@ pub fn find_result(stdout: &str) -> Option<serde_json::Value> {
         .and_then(|j| serde_json::from_str(j.trim()).ok())
 }
 
+pub fn parse_version_output(out: &ScriptOutput) -> Result<String> {
+    if !out.success() {
+        return Err(classify_failure(out));
+    }
+    out.stdout
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("Version:")
+                .map(|v| v.trim().to_owned())
+        })
+        .ok_or_else(|| Error::new(ErrorKind::Parse).detail(tail(&out.stdout, 200)))
+}
+
 pub fn classify_failure(out: &ScriptOutput) -> Error {
     let all = format!("{}\n{}", out.stdout, out.stderr);
     let has = |s: &str| all.contains(s);
@@ -534,17 +548,7 @@ impl Cli {
 
     pub fn version(&self, cancel: &CancelToken) -> Result<String> {
         let out = self.run_simple(None, &CliCommand::Version, 60, cancel)?;
-        if !out.success() {
-            return Err(classify_failure(&out));
-        }
-        out.stdout
-            .lines()
-            .find_map(|l| {
-                l.trim()
-                    .strip_prefix("Version:")
-                    .map(|v| v.trim().to_owned())
-            })
-            .ok_or_else(|| Error::new(ErrorKind::Parse).detail(tail(&out.stdout, 200)))
+        parse_version_output(&out)
     }
 
     /// Releases an assignment that has no local record, by endpoint.
