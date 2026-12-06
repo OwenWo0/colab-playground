@@ -39,7 +39,9 @@ pub use run::{
     RUN_SESSION_UNKNOWN_SELECTOR, RUN_STOP,
 };
 
+/// Selector of the install source's Check button.
 pub const INSTALL_CHECK: &str = "plugin-check";
+/// Selector of the link to the list of community plugins.
 pub const COMMUNITY_LINK: &str = "plugin-community";
 /// Released apps keep opening this path on `main`, so the list must stay where it is.
 pub const COMMUNITY_PLUGINS_PAGE: &str = concat!(
@@ -47,6 +49,7 @@ pub const COMMUNITY_PLUGINS_PAGE: &str = concat!(
     "/blob/main/docs/COMMUNITY_PLUGINS.md"
 );
 
+/// Selector of a plugin's card: `plugin <id>`.
 pub fn plugin_selector(id: &str) -> String {
     format!("plugin {id}")
 }
@@ -59,9 +62,11 @@ pub fn remove_selector(id: &str) -> String {
 pub fn enable_selector(id: &str) -> String {
     format!("plugin-enabled {id}")
 }
+/// Selector of a plugin's "Show on Overview" switch: `plugin-overview <id>`.
 pub fn overview_selector(id: &str) -> String {
     format!("plugin-overview {id}")
 }
+/// Selector of the card of a folder that failed to load: `plugin-failed <folder>`.
 pub fn failed_selector(folder: &str) -> String {
     format!("plugin-failed {folder}")
 }
@@ -244,6 +249,8 @@ fn plugin_card(
     .into_any_element()
 }
 
+/// A folder of the plugins directory that holds no plugin this version can load: why, a way to
+/// read it again once fixed, and a way to delete it.
 fn failed_card(
     failure: &PluginFailure,
     state: &AppState,

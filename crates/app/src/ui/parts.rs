@@ -1,4 +1,4 @@
-//! Shared UI building blocks.
+//! Small pieces that more than one view draws the same way.
 
 use std::rc::Rc;
 
@@ -23,9 +23,12 @@ use crate::{
 
 type DialogClose = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// What is drawn over the window and closed by its own buttons.
 #[derive(Clone, Copy)]
 pub enum Layer {
+    /// An account dialog (`ui::dialogs`).
     Dialog,
+    /// Any other dialog (`ui::overlays`).
     Overlay,
 }
 

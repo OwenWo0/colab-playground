@@ -25,6 +25,7 @@ use crate::{
 };
 
 pub const FORWARD_SUBMIT: &str = "forward-submit";
+/// Selector of the note shown for the reserved port.
 pub const RESERVED_NOTE: &str = "forward-reserved";
 pub const FORWARD_BODY: &str = "forward-body";
 

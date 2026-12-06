@@ -33,6 +33,7 @@ pub const UPDATE_RETRY: &str = "update-retry";
 pub const UPDATE_OPEN_PAGE: &str = "update-open-page";
 pub const UPDATE_QUIT: &str = "update-quit";
 
+// Positions in the row of steps.
 const STEP_DOWNLOAD: usize = 0;
 const STEP_CHECK: usize = 1;
 const STEP_INSTALL: usize = 2;
@@ -130,9 +131,13 @@ fn confirm(
 /// What the dialog shows while it works.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgressLine {
+    /// The step on show: download, check, install, restart.
     pub step: usize,
+    /// Name in the selector `update-phase <name>`.
     pub name: &'static str,
+    /// What happens now.
     pub text: SharedString,
+    /// How much of the download has arrived (0 to 1), when the size is known.
     pub share: Option<f32>,
 }
 
@@ -333,6 +338,7 @@ fn failed(error: &colab_playground_core::Error, handle: &Entity<AppState>, cx: &
 const FAILED_KEPT: &str = "kept";
 const FAILED_OTHER: &str = "error";
 
+/// The failure the dialog names (its selector suffix) and the message key for it.
 fn failure(error: &colab_playground_core::Error) -> (&'static str, &'static str) {
     if error.param("previous").is_some() {
         // The new version could not be put in place and the undo failed too.

@@ -37,26 +37,32 @@ pub const LANGUAGE_SELECTOR: &str = "settings-language";
 /// Selector around the appearance segmented control. Its segments carry Ely's own selectors
 /// `segment theme.light`, `segment theme.dark` and `segment theme.system`.
 pub const APPEARANCE_SELECTOR: &str = "settings-appearance";
+/// Selector around the settings file row's control (path, copy, open folder).
 pub const FILE_SELECTOR: &str = "settings-file";
 pub const FILE_PATH_SELECTOR: &str = "settings-file-path";
 pub const OPEN_FOLDER_SELECTOR: &str = "settings-file-open";
 pub const TRAY_SELECTOR: &str = "settings-tray";
 pub const CONTROL_SELECTOR: &str = "settings-cli-control";
 pub const CONTROL_CHANGES_SELECTOR: &str = "settings-cli-changes";
+/// Selector around the program row's control (path and copy).
 pub const PROGRAM_SELECTOR: &str = "settings-cli-program";
 pub const PROGRAM_PATH_SELECTOR: &str = "settings-cli-program-path";
 pub const PROGRAM_COPY_SELECTOR: &str = "settings-cli-program-copy";
 pub const UPDATE_CHECK_SELECTOR: &str = "update-check";
+/// Selector of "Open download page" in About (a copy that cannot replace itself).
 pub const UPDATE_OPEN_SELECTOR: &str = "update-open";
+/// Selector of "Download and restart" in About.
 pub const UPDATE_INSTALL_SELECTOR: &str = "update-install";
 pub const UPDATE_AUTO_SELECTOR: &str = "update-auto";
 pub const PROJECT_LINK_SELECTOR: &str = "about-project";
 pub const FEEDBACK_LINK_SELECTOR: &str = "about-feedback";
 pub const SPONSOR_LINK_SELECTOR: &str = "about-sponsor";
 
+/// The states of the update status that also decide what "Check for updates" shows.
 const STATUS_CHECKING: &str = "checking";
 const STATUS_FAILED: &str = "failed";
 
+/// The label of a language choice in the shown language.
 pub fn language_label(pref: LanguagePref, state: &AppState, cx: &App) -> SharedString {
     match pref {
         LanguagePref::System => {
@@ -201,6 +207,7 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
         ))
 }
 
+/// The tray row's text, as message keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrayText {
     pub title: &'static str,
@@ -309,6 +316,8 @@ fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElem
         .row(SettingsRow::new(tr(cx, keys::SETTINGS_FILE_TITLE)).control(file))
 }
 
+/// The settings file's path with copy and "Open folder". It drops under the row's title when the
+/// row is narrow.
 fn settings_file(path: String, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
     tagged(
         FILE_SELECTOR,

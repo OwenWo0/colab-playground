@@ -35,9 +35,12 @@ use crate::{
 };
 
 pub const RUN_START: &str = "run-start";
+/// Selector of the switch that connects Google Drive for the run.
 pub const RUN_DRIVE: &str = "run-drive";
+/// Selector of the warning that the session picked to run on has Google Drive connected.
 pub const RUN_TARGET_DRIVE: &str = "run-target-drive";
 
+/// Selector of a Hugging Face search result: `hf-result <repo>`.
 pub fn hf_result_selector(repo: &str) -> String {
     format!("hf-result {repo}")
 }
@@ -237,6 +240,7 @@ fn input_row(
     item.into_any_element()
 }
 
+/// Search, results, and the quantisation preview for the chosen repo.
 fn hf_lookup(
     input: &InputSpec,
     form: &RunForm,
@@ -415,6 +419,8 @@ fn quant_preview(
         .into_any_element()
 }
 
+/// Whether to connect the user's Google Drive for the run, and what that gives code on the
+/// runtime.
 fn drive_card(form: &RunForm, state: &AppState, handle: &Entity<AppState>, cx: &App) -> AnyElement {
     let connected = form
         .existing
@@ -442,6 +448,7 @@ fn drive_card(form: &RunForm, state: &AppState, handle: &Entity<AppState>, cx: &
         .into_any_element()
 }
 
+/// Where to run: a new session (its options and name) or an existing one.
 fn target_card(
     form: &RunForm,
     state: &AppState,

@@ -61,9 +61,13 @@ pub enum TargetLost {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunForm {
     pub plugin: String,
+    /// Non-text values (number, bool, select) by input id.
     pub values: std::collections::BTreeMap<String, InputValue>,
+    /// The fresh session's options (kept while an existing session is chosen).
     pub provision: ProvisionSpec,
+    /// An existing session to run on instead.
     pub existing: Option<String>,
+    /// The account of the session picked above, when it was picked from the list.
     pub(crate) existing_account: Option<AccountId>,
     /// The session picked above that can no longer be run on: the run would now start a new
     /// one, and the form says so until a target is picked again.
@@ -79,6 +83,7 @@ pub struct RunForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunPhase {
+    /// Provisioning or running.
     Running,
     Ready(Box<PluginRunOutcome>),
     Failed(Error),
@@ -88,13 +93,17 @@ pub enum RunPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginRun {
     pub plugin: String,
+    /// It provisions its own session.
     pub provisions: bool,
+    /// Provisioning progress (fresh sessions only).
     pub provision: ProvisionProgress,
+    /// Session it runs on, once known.
     pub session: Option<String>,
     pub account: Option<AccountId>,
     pub status: Option<RunStatus>,
     pub log: RunLog,
     pub phase: RunPhase,
+    /// Connecting the user's Google Drive, for a run that asked for it.
     pub drive: Option<DriveProgress>,
 }
 
@@ -133,6 +142,7 @@ impl RunLog {
         self.0.is_empty()
     }
 
+    /// Oldest first.
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &str> {
         self.0.iter().map(String::as_str)
     }
@@ -147,6 +157,7 @@ impl AppState {
         self.run_form.as_ref()
     }
 
+    /// The current (or last) run.
     pub fn plugin_run(&self) -> Option<&PluginRun> {
         self.plugin_run.as_ref()
     }
@@ -222,6 +233,7 @@ impl AppState {
         cx.notify();
     }
 
+    /// Edits the form's non-text values, target or provisioning options.
     pub fn edit_run_form(&mut self, edit: impl FnOnce(&mut RunForm), cx: &mut Context<Self>) {
         if let Some(form) = &mut self.run_form {
             edit(form);
@@ -233,6 +245,7 @@ impl AppState {
         }
     }
 
+    /// Picks the form's target: an existing session by name, or a new one.
     pub fn pick_run_target(&mut self, existing: Option<String>, cx: &mut Context<Self>) {
         let account = existing.as_ref().and_then(|name| {
             self.runtimes()
@@ -314,6 +327,7 @@ impl AppState {
         cx.notify();
     }
 
+    /// Searches Hugging Face; only the latest query's results are kept.
     pub fn search_hf(&mut self, query: String, cx: &mut Context<Self>) {
         let Some(form) = &mut self.run_form else {
             return;
@@ -344,6 +358,7 @@ impl AppState {
         self.load_hf_files(repo, cx);
     }
 
+    /// Lists `repo`'s GGUF files (for the quantisation preview).
     pub fn load_hf_files(&mut self, repo: String, cx: &mut Context<Self>) {
         let repo = repo.trim().to_owned();
         let Some(form) = &mut self.run_form else {
@@ -615,6 +630,8 @@ impl AppState {
         }
     }
 
+    /// `reattached`: the run was started before the app was last closed. Its readiness is not
+    /// counted, as the app cannot tell whether the copy that started it counted it already.
     fn finish_run(
         &mut self,
         result: Result<PluginRunOutcome>,
@@ -669,6 +686,7 @@ impl AppState {
         self.after_runtime_change(cx);
     }
 
+    /// The user says they allowed access on the Google Drive consent page the run showed.
     pub fn confirm_drive_access(&mut self, cx: &mut Context<Self>) {
         let Some(run) = &mut self.plugin_run else {
             return;
@@ -700,6 +718,7 @@ impl AppState {
         cx.notify();
     }
 
+    /// Asks the run to stop; a session it provisioned is stopped too.
     pub fn cancel_run(&mut self, cx: &mut Context<Self>) {
         self.ops.cancel(Op::PluginRun);
         cx.notify();
@@ -709,10 +728,12 @@ impl AppState {
         self.ops.is_running(Op::PluginRun)
     }
 
+    /// Whether a run's cancel was asked and it is still winding down.
     pub fn is_cancelling_run(&self) -> bool {
         self.ops.is_cancelling(Op::PluginRun)
     }
 
+    /// The runtime a run used, as listed (to stop it from the run view).
     pub fn run_runtime(&self) -> Option<colab_playground_core::backend::RuntimeRef> {
         let run = self.plugin_run.as_ref()?;
         let session = run.session.as_ref()?;
@@ -727,8 +748,8 @@ impl AppState {
             .map(|r| r.id.clone())
     }
 
-    /// Runs `work` outside the one-per-kind rule; `done` decides whether the result is still
-    /// wanted (latest-wins lookups).
+    /// Runs `work` on the background executor outside the one-per-kind rule; `done` decides
+    /// whether the result is still wanted (latest-wins lookups).
     pub(crate) fn run_latest<R: Send + 'static>(
         &mut self,
         cx: &mut Context<Self>,

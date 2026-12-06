@@ -33,6 +33,7 @@ use crate::{
 
 pub const SWITCH_NOTHING_SELECTOR: &str = "switch-nothing";
 pub const SWITCH_UNMANAGED_UNKNOWN_SELECTOR: &str = "switch-unmanaged-unknown";
+/// Selector of the line saying that Colab may end a runtime the switch leaves running.
 pub const SWITCH_COLAB_MAY_END_SELECTOR: &str = "switch-colab-may-end";
 
 pub fn switch_session_selector(name: &str) -> String {
@@ -210,6 +211,7 @@ fn switch(
         .into_any_element()
 }
 
+/// What switching affects: tunnels that close and runtimes that keep billing.
 fn impact_list(impact: &SwitchImpact, now: SystemTime, state: &AppState, cx: &App) -> AnyElement {
     let theme = cx.theme();
     // "Nothing is running" needs a list that came back empty: runtimes that could not be

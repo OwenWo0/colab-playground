@@ -37,12 +37,19 @@ use crate::{
     },
 };
 
+/// Selector of Cancel while running.
 pub const RUN_CANCEL: &str = "run-cancel";
+/// Selector of "Stop and end billing" after a failure.
 pub const RUN_STOP: &str = "run-stop";
+/// Selector of the line saying the app could not check whether the run's runtime still runs.
 pub const RUN_SESSION_UNKNOWN_SELECTOR: &str = "run-session-unknown";
+/// Selector around an endpoint card: `endpoint <id>`.
 pub const ENDPOINT_SELECTOR: &str = "endpoint";
+/// Selector of the Google Drive step: `drive-step connecting`, `consent`, `connected` or `ended`.
 pub const RUN_DRIVE_STEP: &str = "drive-step";
+/// Selector of "Open the authorization page".
 pub const DRIVE_OPEN: &str = "drive-open";
+/// Selector of Continue, once access is allowed.
 pub const DRIVE_CONTINUE: &str = "drive-continue";
 
 pub(super) fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
@@ -200,6 +207,8 @@ fn stages(run: &PluginRun, info: &PluginInfo, state: &AppState, cx: &App) -> Any
         .into_any_element()
 }
 
+/// Connecting the user's Google Drive: the consent page to open and Continue while the run
+/// waits for the user, then where the plugin finds the files.
 fn drive_card(
     run: &PluginRun,
     drive: &DriveProgress,
@@ -369,6 +378,7 @@ fn outcome(run: &PluginRun, state: &AppState, handle: &Entity<AppState>, cx: &Ap
     section.into_any_element()
 }
 
+/// After a failed or cancelled run: is anything still billing?
 fn billing_after_end(
     run: &PluginRun,
     state: &AppState,

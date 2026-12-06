@@ -32,6 +32,7 @@ use crate::{
     },
 };
 
+/// Selector around a runtime's card: `runtime <label>`.
 pub fn runtime_selector(label: &str) -> String {
     format!("runtime {label}")
 }
@@ -362,6 +363,7 @@ fn actions(
         .into_any_element()
 }
 
+/// One forward: state, address (copy, open) and close.
 pub fn forward_row(tunnel: &TunnelInfo, handle: &Entity<AppState>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let url = local_url(&tunnel.spec);

@@ -31,12 +31,17 @@ use crate::{
     },
 };
 
+/// Selector around "Add account" in the page header.
 pub const ADD_SELECTOR: &str = "accounts-add";
+/// Selector around "Use this account".
 pub const ADOPT_SELECTOR: &str = "accounts-adopt";
+/// Selector around the usage refresh button.
 pub const REFRESH_SELECTOR: &str = "accounts-refresh";
 pub const TOTALS_SELECTOR: &str = "accounts-totals";
+/// Selector of the note shown when a whole usage refresh failed.
 pub const USAGE_ERROR_SELECTOR: &str = "accounts-usage-error";
 
+/// The selector of an account row: `account <email>` (plus ` active` for the active one).
 pub fn row_selector(email: &str, active: bool) -> String {
     if active {
         format!("account {email} active")
@@ -339,6 +344,7 @@ fn account_card(
     .into_any_element()
 }
 
+/// Balance, burn rate, time left and when it was updated; unknown and stale marked.
 fn usage_stats(usage: Option<&AccountUsageView>, state: &AppState, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let snapshot = usage.and_then(|u| u.snapshot);

@@ -24,6 +24,7 @@ use crate::{
     i18n::{keys, tr, tr_args},
 };
 
+/// How many ended runtimes the Sessions page keeps listing.
 const ENDED_KEPT: usize = 20;
 
 #[derive(Default)]
@@ -43,20 +44,24 @@ pub struct SessionsState {
     pub(crate) guard_error: Option<Error>,
 }
 
+/// A runtime that ended while the app watched, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
     pub runtime: RuntimeRef,
     pub label: String,
     pub email: Option<String>,
     pub reason: EndReason,
+    /// When (backend clock).
     pub at: Option<SystemTime>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EndReason {
     User,
+    /// Stopped by a program the user allowed to, with `colab-playground ctl stop`.
     CommandLine,
     Guard(Concern),
+    /// It disappeared: its watchdog, Colab, or a stop elsewhere.
     Vanished,
 }
 
@@ -80,10 +85,12 @@ pub fn runtime_label(runtime: &Runtime) -> String {
 }
 
 impl AppState {
+    /// Runtimes on every saved account, as last listed.
     pub fn runtimes(&self) -> &Load<RuntimesView> {
         &self.sessions.runtimes
     }
 
+    /// The backend clock at the last listing.
     pub fn sessions_now(&self) -> Option<SystemTime> {
         self.sessions.now.or(self.usage_now())
     }
@@ -97,10 +104,12 @@ impl AppState {
             .find(|r| &r.id == target)
     }
 
+    /// Runtimes that ended while the app watched, newest first.
     pub fn ended(&self) -> &[Ended] {
         &self.sessions.ended
     }
 
+    /// What the guard last said about `target` (close to a limit, or cannot check).
     pub fn guard_warnings(&self, target: &RuntimeRef) -> &[Concern] {
         self.sessions
             .warnings
@@ -108,6 +117,7 @@ impl AppState {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// The guard tried to stop `target` and failed: it is still billing.
     pub fn guard_stop_failure(&self, target: &RuntimeRef) -> Option<&Error> {
         self.sessions.stop_failures.get(target)
     }
@@ -228,6 +238,7 @@ impl AppState {
         self.stop_runtime(target, cx);
     }
 
+    /// Stops `target` now (the caller has confirmed).
     pub(crate) fn stop_runtime(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
         self.stop_runtime_for(target, None, cx);
     }
@@ -338,6 +349,7 @@ impl AppState {
         );
     }
 
+    /// Asks before cancelling `target`'s auto-stop: afterwards it bills until stopped by hand.
     pub fn request_cancel_auto_stop(&mut self, target: RuntimeRef, cx: &mut Context<Self>) {
         if let Some(prompt) = self.stop_prompt(target) {
             self.overlay = Some(Overlay::CancelAutoStop(prompt));
@@ -585,6 +597,8 @@ impl AppState {
         cx.notify();
     }
 
+    /// A stop elsewhere, a provision or a switch changed what runs: list again and refresh
+    /// usage.
     pub(crate) fn after_runtime_change(&mut self, cx: &mut Context<Self>) {
         self.load_runtimes(cx);
         self.refresh_usage_after_change(cx);
@@ -645,6 +659,7 @@ impl AppState {
         self.toast(toast, cx);
     }
 
+    /// An error toast for a failed action, explained in the user's terms.
     pub(crate) fn toast_error(&self, error: &Error, cx: &mut Context<Self>) {
         let explained = errors::explain(error, false, cx);
         let mut toast = Toast::new(explained.message).severity(Severity::Danger);

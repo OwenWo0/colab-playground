@@ -17,6 +17,7 @@ use crate::{
     },
 };
 
+/// Selector of the prompt's text.
 pub const FEEDBACK_PROMPT: &str = "feedback-prompt";
 pub const FEEDBACK_STAR: &str = "feedback-star";
 pub const FEEDBACK_GIVE: &str = "feedback-give";

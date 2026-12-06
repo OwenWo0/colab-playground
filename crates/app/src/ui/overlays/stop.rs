@@ -64,6 +64,7 @@ pub(super) fn render(
         .into_any_element()
 }
 
+/// Cancel auto-stop, confirmed once: afterwards the runtime bills until stopped by hand.
 pub(super) fn cancel_auto_stop(
     prompt: &StopPrompt,
     state: &AppState,

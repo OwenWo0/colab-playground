@@ -21,6 +21,7 @@ use gpui::{AppContext, Context};
 
 use super::AppState;
 
+/// How often a streaming call's events are drained while it runs.
 const STREAM_TICK: Duration = Duration::from_millis(120);
 
 /// The kinds of backend call. One call per `Op` value runs at a time; calls aimed at one
@@ -28,38 +29,61 @@ const STREAM_TICK: Duration = Duration::from_millis(120);
 /// acting on another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Op {
+    /// Probe, then accounts, then usage.
     Environment,
     Install,
     Accounts,
+    /// Fetching usage (with a guard round while managed runtimes exist).
     Usage,
+    /// Starting or finishing a sign-in.
     Login,
     LoginRollback,
     SwitchImpact,
     Switch,
     Remove,
+    /// Saving the CLI's account.
     Adopt,
+    /// Rebuilding the backend after a host change.
     Rebuild,
+    /// Listing runtimes on every account.
     Runtimes,
     SessionName,
+    /// Starting one runtime (keyed by start).
     Provision(u64),
+    /// Stopping one runtime (keyed by runtime).
     Stop(u64),
+    /// Moving one runtime's auto-stop (keyed by runtime).
     Extend(u64),
+    /// Cancelling one runtime's auto-stop (keyed by runtime).
     CancelAutoStop(u64),
+    /// Opening a forward (keyed by runtime and remote port).
     Forward(u64),
+    /// Closing a forward (keyed by tunnel id).
     CloseForward(u64),
+    /// Starting, reading or stopping code run on a runtime (keyed by its operation).
     Code(u64),
     Plugins,
+    /// Checking a plugin folder or Git URL before installing.
     InspectPlugin,
+    /// Installing, enabling, disabling or removing a plugin (keyed by plugin id).
     PluginChange(u64),
     PluginRun,
     RunTemplate,
+    /// Reading, saving or deleting a stored secret.
     Secret,
+    /// Listing a Hugging Face repo's files (keyed by repo).
     HfFiles(u64),
+    /// Stopping every runtime before quitting.
     StopAll,
+    /// Checking GitHub for a newer release.
     UpdateCheck,
+    /// Finding out whether this copy can replace itself.
     UpdateSupport,
+    /// Deleting what an earlier update left beside the app.
     UpdateCleanup,
+    /// Downloading, checking and installing an update.
     UpdateInstall,
+    /// Starting the installed version.
     UpdateRestart,
 }
 
@@ -103,6 +127,7 @@ impl Op {
     }
 }
 
+/// A stable key for `value`, for the keyed [`Op`] variants.
 pub fn key_of(value: &impl std::hash::Hash) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -120,6 +145,7 @@ impl Ops {
         self.running.contains_key(&op)
     }
 
+    /// Whether the call of `op` has been asked to stop and has not finished yet.
     pub(crate) fn is_cancelling(&self, op: Op) -> bool {
         self.running.get(&op).is_some_and(CancelToken::is_cancelled)
     }
@@ -128,6 +154,7 @@ impl Ops {
         !self.running.is_empty()
     }
 
+    /// Whether a call of an `Op` that `matches` runs (for the keyed ones, on any key).
     pub(crate) fn any_of(&self, matches: impl Fn(Op) -> bool) -> bool {
         self.running.keys().any(|op| matches(*op))
     }
@@ -178,6 +205,7 @@ impl AppState {
         self.ops.is_running(op)
     }
 
+    /// Whether the call of `op` was cancelled and is still winding down.
     pub fn is_cancelling(&self, op: Op) -> bool {
         self.ops.is_cancelling(op)
     }

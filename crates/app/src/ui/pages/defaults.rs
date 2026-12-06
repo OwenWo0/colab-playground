@@ -32,12 +32,16 @@ use crate::{
 
 /// The most runtimes per account the field accepts (input sanity, not a policy).
 pub const MAX_CONCURRENT_FIELD: f64 = 20.0;
+/// Selector of the session-limit card shown at the top of Settings from the New session
+/// dialog.
 pub const LIMIT_FOCUS_SELECTOR: &str = "settings-limit-focus";
 
+/// The selector around a defaults row's control: `def <field>`.
 pub fn field_selector(field: &str) -> String {
     format!("def {field}")
 }
 
+/// The selector around an optional limit's switch: `def-switch <field>`.
 pub fn switch_selector(field: &str) -> String {
     format!("def-switch {field}")
 }
@@ -224,6 +228,7 @@ pub fn defaults_section(state: &AppState, handle: &Entity<AppState>, cx: &App) -
         .row(SettingsRow::new(tr(cx, keys::DEF_RESET)).control(reset))
 }
 
+/// Where the CLI lives: the WSL distribution (Windows) and the `colab` paths.
 pub fn host_section(
     state: &AppState,
     handle: &Entity<AppState>,
@@ -315,6 +320,8 @@ pub fn host_section(
         )
 }
 
+/// The session limit, called out at the top of Settings when the New session dialog sends
+/// the user here.
 pub fn limit_focus(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
     tagged(
         LIMIT_FOCUS_SELECTOR,

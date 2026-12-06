@@ -36,11 +36,15 @@ pub use card::{
 };
 
 pub const NEW_SESSION_SELECTOR: &str = "sessions-new";
+/// Selector of the cards of the starts that the dialog does not show.
 pub const PROVISIONING_SELECTOR: &str = "sessions-provisioning";
 pub const ENDED_SELECTOR: &str = "sessions-ended";
+/// Selector of the empty state when every account was listed and nothing runs.
 pub const EMPTY_SELECTOR: &str = "sessions-empty";
+/// Selector of the empty state when some accounts could not be listed.
 pub const EMPTY_PARTIAL_SELECTOR: &str = "sessions-empty-partial";
 
+/// Selector of the card of the start of `name`.
 pub fn start_selector(name: &str) -> String {
     format!("start {name}")
 }
@@ -50,6 +54,7 @@ pub fn start_show_selector(name: &str) -> String {
 pub fn start_cancel_selector(name: &str) -> String {
     format!("start-cancel {name}")
 }
+/// Selector of Close on the card of a start that failed.
 pub fn start_dismiss_selector(name: &str) -> String {
     format!("start-dismiss {name}")
 }
@@ -170,6 +175,7 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
     page.children(ended(state, handle, cx))
 }
 
+/// Runtimes grouped by account, the active account first.
 fn groups(
     runtimes: &[Runtime],
     state: &AppState,
@@ -331,6 +337,7 @@ fn start_card(
     )
 }
 
+/// Runtimes that ended while the app watched, with the reason.
 fn ended(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let ended = state.ended();
     if ended.is_empty() {
