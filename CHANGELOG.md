@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.8.0](https://github.com/scarletkc/colab-playground/compare/v0.7.0...v0.8.0) (2026-12-06)
+
+
+### Added
+
+* **app:** start another runtime while one is still starting ([#148](https://github.com/scarletkc/colab-playground/issues/148)) ([9f6d109](https://github.com/scarletkc/colab-playground/commit/9f6d109639e1bea4b6d31c6c7655a9849ba7d2b9))
+* **app:** wait for free hardware when Colab has none ([#147](https://github.com/scarletkc/colab-playground/issues/147)) ([206a41a](https://github.com/scarletkc/colab-playground/commit/206a41adfb63e3febe3991190f50d806c0061380))
+
+
+### Changed
+
+* **app:** speed up startup and UI rendering ([#162](https://github.com/scarletkc/colab-playground/issues/162)) ([d24e345](https://github.com/scarletkc/colab-playground/commit/d24e34546b5c6f7eb1c13848515fa455eead958f))
+* **core:** keep account_helper persistent and parallelize multi-account fetches ([#158](https://github.com/scarletkc/colab-playground/issues/158)) ([d099fc3](https://github.com/scarletkc/colab-playground/commit/d099fc3c865975ac87e812b6e4fe73e79c7d94b4))
+* **core:** report plugin run progress and completion sooner ([#159](https://github.com/scarletkc/colab-playground/issues/159)) ([8ef83c6](https://github.com/scarletkc/colab-playground/commit/8ef83c638acb90b818f5bb2bc90a8a3a38ccb1a2))
+* **core:** speed up local file and command operations ([#160](https://github.com/scarletkc/colab-playground/issues/160)) ([6a86442](https://github.com/scarletkc/colab-playground/commit/6a864424338c8cf8066d2afa0e5cb70a54ffec04))
+* **core:** speed up startup probe and usage/runtime polling ([#161](https://github.com/scarletkc/colab-playground/issues/161)) ([5a60471](https://github.com/scarletkc/colab-playground/commit/5a604719e9a3459155b4115c7dd1525875697441))
+
+
+### Fixed
+
+* **app:** name CPU runtimes on the Sessions page ([#144](https://github.com/scarletkc/colab-playground/issues/144)) ([656cc98](https://github.com/scarletkc/colab-playground/commit/656cc985794b29971e8c89b066f77c8365a94755))
+* **app:** say that Colab may end a runtime nothing is connected to ([#153](https://github.com/scarletkc/colab-playground/issues/153)) ([bfedd38](https://github.com/scarletkc/colab-playground/commit/bfedd389d556dcca36daee0bf9350b2be62efa81))
+* **app:** show an A100's burn rate for each card it can get ([#151](https://github.com/scarletkc/colab-playground/issues/151)) ([62d6bda](https://github.com/scarletkc/colab-playground/commit/62d6bda3310622d15733ff118da32844e189229e))
+* **core:** keep "High-RAM machine" from failing a G4 or H100 start ([#150](https://github.com/scarletkc/colab-playground/issues/150)) ([02caaa3](https://github.com/scarletkc/colab-playground/commit/02caaa3cc9891f7fd9fe185dbf0c4434e6fd8dce))
+
 ## [0.7.0](https://github.com/scarletkc/colab-playground/compare/v0.6.0...v0.7.0) (2026-12-01)
 
 
