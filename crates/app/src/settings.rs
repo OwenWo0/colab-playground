@@ -96,6 +96,10 @@ pub struct Settings {
     /// shows one.
     #[serde(default, deserialize_with = "lenient")]
     pub close_to_tray: OnByDefault,
+    /// Send an OS notification when a runtime or deployment becomes ready (or fails while
+    /// waiting in the background).
+    #[serde(default, deserialize_with = "lenient")]
+    pub notify_on_ready: OnByDefault,
     /// Policy defaults for new runtimes (core's `Defaults`; pushed to the backend). Read field by
     /// field: a bad value resets only that field, and the reset is reported.
     #[serde(default, skip_deserializing)]

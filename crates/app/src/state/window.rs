@@ -59,6 +59,24 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn notify_on_ready(&self) -> bool {
+        self.settings.notify_on_ready.0
+    }
+
+    pub fn set_notify_on_ready(&mut self, on: bool, cx: &mut Context<Self>) {
+        log::info!("notify: desktop notifications -> {on}");
+        self.settings.notify_on_ready = OnByDefault(on);
+        self.persist_settings(cx);
+        cx.notify();
+    }
+
+    /// Posts a desktop notification when the user has enabled alerts.
+    pub(super) fn notify_desktop(&self, title: &str, body: &str, cx: &gpui::App) {
+        if self.settings.notify_on_ready.0 {
+            crate::platform::send_notification(title, body, cx.is_test());
+        }
+    }
+
     pub fn tray_status(&self) -> TrayStatus {
         self.window.tray
     }

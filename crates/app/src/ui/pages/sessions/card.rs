@@ -3,7 +3,10 @@
 //! forwarding need the owning account to be active (the card offers to switch instead) and a
 //! named runtime (runtimes opened elsewhere show them disabled with the reason).
 
+use std::time::SystemTime;
+
 use colab_playground_core::{
+    accounts::RuntimeMetrics,
     backend::Runtime,
     guard::{Concern, Limit},
     tunnel::{TunnelInfo, TunnelState},
@@ -75,8 +78,18 @@ pub(super) fn render(
     let now = state.sessions_now();
     let unknown = || tr(cx, keys::SUMMARY_UNKNOWN);
     let tracked = runtime.tracked.as_ref();
+    let metrics = runtime.metrics.as_ref();
     let hardware = tracked
         .and_then(|t| format::hardware(cx, t.gpu.as_deref(), t.vram_mib))
+        .or_else(|| {
+            metrics.and_then(|m| {
+                format::hardware(
+                    cx,
+                    m.gpu_name.as_deref(),
+                    m.gpu_total_bytes.and_then(format::bytes_to_mib),
+                )
+            })
+        })
         .unwrap_or_else(|| runtime.hardware.clone().into());
     let location = runtime
         .region
@@ -145,6 +158,9 @@ pub(super) fn render(
         .child(stat(tr(cx, keys::RUNTIME_SPEND), spend, cx))
         .child(stat(tr(cx, keys::RUNTIME_AUTO_STOP), auto_stop, cx));
     let mut card = Card::new().child(header).child(stats);
+    if let Some(row) = metrics.and_then(|m| metrics_row(m, &label, now, cx)) {
+        card = card.child(row);
+    }
     if !runtime.managed {
         card = card.child(Caption::new(tr(cx, keys::RUNTIME_UNMANAGED_HINT)));
     }
@@ -242,6 +258,64 @@ pub(super) fn render(
     tagged(runtime_selector(&label), card)
         .w_full()
         .into_any_element()
+}
+
+fn metrics_row(
+    metrics: &RuntimeMetrics,
+    label: &str,
+    now: Option<SystemTime>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let mut items: Vec<SharedString> = Vec::new();
+    if let (Some(used), Some(total)) = (metrics.gpu_used_bytes, metrics.gpu_total_bytes) {
+        let used = format::memory_gib(cx, used);
+        let total = format::memory_gib(cx, total);
+        let text = match metrics.gpu_utilization_pct {
+            Some(util) => tr_args(
+                cx,
+                keys::RUNTIME_METRIC_GPU_UTIL,
+                &[
+                    ("used", &used),
+                    ("total", &total),
+                    ("util", &util.to_string()),
+                ],
+            ),
+            None => tr_args(
+                cx,
+                keys::RUNTIME_METRIC_GPU,
+                &[("used", &used), ("total", &total)],
+            ),
+        };
+        items.push(text);
+    }
+    if let (Some(used), Some(total)) = (metrics.ram_used_bytes, metrics.ram_total_bytes) {
+        let used = format::memory_gib(cx, used);
+        let total = format::memory_gib(cx, total);
+        items.push(tr_args(
+            cx,
+            keys::RUNTIME_METRIC_RAM,
+            &[("used", &used), ("total", &total)],
+        ));
+    }
+    if let (Some(last), Some(now)) = (metrics.last_activity, now) {
+        let idle = format::duration(cx, now.duration_since(last).unwrap_or_default());
+        items.push(tr_args(cx, keys::RUNTIME_METRIC_IDLE, &[("time", &idle)]));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(
+        tagged(
+            format!("runtime-metrics {label}"),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .children(items.into_iter().map(Caption::new)),
+        )
+        .into_any_element(),
+    )
 }
 
 fn actions(

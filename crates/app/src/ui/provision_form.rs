@@ -195,6 +195,14 @@ pub fn render(
     };
     let accelerator =
         controls.accelerator(spec.accelerator, set(&edit, |spec, v| spec.accelerator = v));
+    let fallback_edit = edit.clone();
+    let fallback_accelerators = controls.fallback_accelerators(
+        spec.accelerator,
+        &spec.fallback_accelerators,
+        move |list, _, cx| {
+            fallback_edit(cx, &|spec| spec.fallback_accelerators = list.clone());
+        },
+    );
     let high_mem = controls.high_mem(spec.high_mem, set(&edit, |spec, on| spec.high_mem = on));
     let gpu = spec.accelerator.is_gpu();
     let min_vram = controls.min_vram(
@@ -268,6 +276,13 @@ pub fn render(
         ),
     ];
     if gpu {
+        rows.push(row(
+            "fallback_accelerators",
+            tr(cx, keys::DEF_FALLBACK_ACCELERATORS),
+            Some(tr(cx, keys::DEF_FALLBACK_ACCELERATORS_HINT)),
+            fallback_accelerators,
+            cx,
+        ));
         rows.push(limit_row(
             "min_vram",
             spec.min_vram_mib.is_some(),

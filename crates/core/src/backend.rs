@@ -85,6 +85,9 @@ pub struct Runtime {
     /// Google Cloud region it runs in (`us-west1`), when its proxy host names one.
     #[serde(default)]
     pub region: Option<String>,
+    /// Live resource snapshot from `/api/colab/resources` and `/api/status` (no kernel exec).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<crate::accounts::RuntimeMetrics>,
     /// Created and tracked by this app.
     pub managed: bool,
     /// Ledger entry (start time, policy, spend, watchdog) when managed.

@@ -775,6 +775,72 @@ pub struct HistoryRedaction {
     pub redacted_lines: u32,
 }
 
+/// Best-effort live resource metrics read from a runtime's proxy endpoints
+/// (`/api/colab/resources` and `/api/status`) inside `account_helper.py` with zero kernel exec
+/// overhead. Never contains proxy URLs or tokens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_total_bytes: Option<u64>,
+    /// GPU compute utilisation percentage (`0..=100`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_utilization_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_bytes: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::clock::serde_secs::option"
+    )]
+    pub last_activity: Option<SystemTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernels: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections: Option<u32>,
+}
+
+impl RuntimeMetrics {
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let opt_u64 = |k: &str| obj.get(k).and_then(|x| x.as_u64());
+        let opt_u32 = |k: &str| opt_u64(k).and_then(|n| u32::try_from(n).ok());
+        let last_activity = obj
+            .get("last_activity_epoch")
+            .and_then(|x| x.as_f64())
+            .filter(|t| t.is_finite() && *t >= 0.0)
+            .and_then(|t| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs_f64(t)));
+        let metrics = RuntimeMetrics {
+            gpu_name: obj
+                .get("gpu_name")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            gpu_used_bytes: opt_u64("gpu_used_bytes"),
+            gpu_total_bytes: opt_u64("gpu_total_bytes").filter(|&n| n > 0),
+            gpu_utilization_pct: opt_u64("gpu_utilization_pct").map(|n| n.min(100) as u8),
+            ram_used_bytes: opt_u64("ram_used_bytes"),
+            ram_total_bytes: opt_u64("ram_total_bytes").filter(|&n| n > 0),
+            disk_used_bytes: opt_u64("disk_used_bytes"),
+            disk_total_bytes: opt_u64("disk_total_bytes").filter(|&n| n > 0),
+            last_activity,
+            kernels: opt_u32("kernels"),
+            connections: opt_u32("connections"),
+        };
+        (metrics != RuntimeMetrics::default()).then_some(metrics)
+    }
+}
+
 /// A runtime as listed by the CLI's API client (no secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteAssignment {
@@ -789,6 +855,9 @@ pub struct RemoteAssignment {
     /// Google Cloud region, when the runtime's proxy host names one.
     #[serde(default)]
     pub region: Option<String>,
+    /// Live resource usage fetched by the helper without executing kernel code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<RuntimeMetrics>,
 }
 
 impl RemoteAssignment {
@@ -817,6 +886,7 @@ impl RemoteAssignment {
                 .get("proxy_host")
                 .and_then(|h| h.as_str())
                 .and_then(crate::location::region_of_host),
+            metrics: v.get("metrics").and_then(RuntimeMetrics::from_json),
         })
     }
 }
@@ -1078,5 +1148,70 @@ mod tests {
             err.is(ErrorKind::NotInstalled),
             "expected NotInstalled, got {err:?}"
         );
+    }
+
+    #[test]
+    fn runtime_metrics_from_json_parses_clamps_and_drops_empty() {
+        assert_eq!(RuntimeMetrics::from_json(&serde_json::json!({})), None);
+        assert_eq!(
+            RuntimeMetrics::from_json(&serde_json::json!({
+                "gpu_name": "   ",
+                "gpu_total_bytes": 0,
+                "ram_total_bytes": 0,
+                "disk_total_bytes": 0,
+                "last_activity_epoch": -5.0,
+            })),
+            None
+        );
+        let m = RuntimeMetrics::from_json(&serde_json::json!({
+            "gpu_name": " NVIDIA A100-SXM4-80GB ",
+            "gpu_used_bytes": 12_884_901_888u64,
+            "gpu_total_bytes": 85_899_345_920u64,
+            "gpu_utilization_pct": 145,
+            "ram_used_bytes": 4_294_967_296u64,
+            "ram_total_bytes": 179_314_884_608u64,
+            "disk_used_bytes": 32_212_254_720u64,
+            "disk_total_bytes": 253_403_070_464u64,
+            "last_activity_epoch": 1_765_100_000.0,
+            "kernels": 2,
+            "connections": 1,
+        }))
+        .expect("non-empty metrics");
+        assert_eq!(m.gpu_name.as_deref(), Some("NVIDIA A100-SXM4-80GB"));
+        assert_eq!(m.gpu_used_bytes, Some(12_884_901_888));
+        assert_eq!(m.gpu_total_bytes, Some(85_899_345_920));
+        assert_eq!(m.gpu_utilization_pct, Some(100));
+        assert_eq!(m.ram_used_bytes, Some(4_294_967_296));
+        assert_eq!(m.ram_total_bytes, Some(179_314_884_608));
+        assert_eq!(m.disk_used_bytes, Some(32_212_254_720));
+        assert_eq!(m.disk_total_bytes, Some(253_403_070_464));
+        assert_eq!(
+            m.last_activity,
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_100_000))
+        );
+        assert_eq!(m.kernels, Some(2));
+        assert_eq!(m.connections, Some(1));
+
+        let with_metrics = RemoteAssignment::from_json(&serde_json::json!({
+            "endpoint": "m-s-abc",
+            "accelerator": "A100",
+            "variant": "GPU",
+            "shape": "HIGH_RAM",
+            "proxy_host": "8080-m-s-abc-b.us-west1.prod.r.colab.dev",
+            "metrics": { "ram_used_bytes": 1024, "ram_total_bytes": 4096 },
+        }))
+        .expect("assignment with metrics");
+        assert_eq!(with_metrics.region.as_deref(), Some("us-west1"));
+        assert_eq!(
+            with_metrics.metrics.as_ref().and_then(|x| x.ram_total_bytes),
+            Some(4096)
+        );
+
+        let without_metrics = RemoteAssignment::from_json(&serde_json::json!({
+            "endpoint": "m-s-def",
+            "accelerator": "NONE",
+        }))
+        .expect("assignment without metrics");
+        assert_eq!(without_metrics.metrics, None);
     }
 }

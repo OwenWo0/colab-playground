@@ -9,12 +9,13 @@ use std::{rc::Rc, time::Duration};
 
 use colab_playground_core::{
     Defaults,
-    provision::{MAX_ATTEMPTS_CAP, OnExhausted},
+    provision::{MAX_ATTEMPTS_CAP, OnExhausted, normalize_fallbacks},
     sessions::Accelerator,
 };
 use ely_gpui_component::{
+    buttons::{Button, ButtonVariant},
     forms::{Choice, NumberInput, Select, Switch},
-    theme::ActiveTheme,
+    theme::{ActiveTheme, ControlSize},
     typography::Caption,
 };
 use gpui::{AnyElement, App, IntoElement, ParentElement, SharedString, Styled, Window, div};
@@ -42,6 +43,14 @@ pub const MIB_PER_GIB: u32 = 1024;
 
 const EXHAUSTED_STOP: &str = "stop";
 const EXHAUSTED_KEEP: &str = "keep";
+/// GPU candidates shown in the backup-queue chip picker, high-to-low VRAM.
+const GPU_FALLBACK_ORDER: [Accelerator; 5] = [
+    Accelerator::G4,
+    Accelerator::H100,
+    Accelerator::A100,
+    Accelerator::L4,
+    Accelerator::T4,
+];
 
 /// Where a runtime limit starts when turned on: core's default limit.
 fn start_runtime() -> Duration {
@@ -247,6 +256,56 @@ impl Controls<'_> {
         Switch::new(self.id("high-mem"), on)
             .name(tr(self.cx, keys::DEF_HIGH_MEM))
             .on_change(set)
+            .into_any_element()
+    }
+
+    /// Priority-ordered backup GPU chips: clicking appends to the queue, clicking again removes.
+    pub fn fallback_accelerators(
+        &self,
+        primary: Accelerator,
+        selected: &[Accelerator],
+        set: impl Fn(Vec<Accelerator>, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let current = normalize_fallbacks(primary, selected.iter().copied());
+        let set: Rc<dyn Fn(Vec<Accelerator>, &mut Window, &mut App)> = Rc::new(set);
+        let chips = GPU_FALLBACK_ORDER
+            .into_iter()
+            .filter(|acc| *acc != primary)
+            .map(|acc| {
+                let pos = current.iter().position(|other| *other == acc);
+                let name = tr(self.cx, format::accelerator_key(acc));
+                let label: SharedString = match pos {
+                    Some(index) => format!("{}. {name}", index + 1).into(),
+                    None => name,
+                };
+                let id = self.id(&format!("fallback-{}", acc.as_str()));
+                let next_list = {
+                    let mut list = current.clone();
+                    if let Some(index) = pos {
+                        list.remove(index);
+                    } else {
+                        list.push(acc);
+                    }
+                    list
+                };
+                let set = set.clone();
+                let mut button = Button::new(id, label).size(ControlSize::Sm);
+                button = if pos.is_some() {
+                    button.primary()
+                } else {
+                    button.variant(ButtonVariant::Secondary)
+                };
+                tagged(
+                    format!("{}-fallback-{}", self.prefix, acc.as_str()),
+                    button.on_click(move |_, window, cx| set(next_list.clone(), window, cx)),
+                )
+            });
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_1p5()
+            .children(chips)
             .into_any_element()
     }
 

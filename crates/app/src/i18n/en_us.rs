@@ -1520,4 +1520,40 @@ pub(super) const MESSAGES: Messages = &[
         SWITCH_COLAB_MAY_END,
         "Colab may end any of them that nothing is connected to, and whatever runs there ends with it.",
     ),
+    (SETTINGS_NOTIFY_TITLE, "Desktop notifications"),
+    (
+        SETTINGS_NOTIFY_DESCRIPTION,
+        "Show a system notification when a session or deployment finishes starting or fails.",
+    ),
+    (DEF_FALLBACK_ACCELERATORS, "Backup GPUs"),
+    (
+        DEF_FALLBACK_ACCELERATORS_HINT,
+        "Click GPUs in priority order. When a candidate has no free capacity or isn't entitled, provisioning rotates to the next one.",
+    ),
+    (DEF_RETRY_JITTER, "Random wait jitter"),
+    (
+        DEF_RETRY_JITTER_HINT,
+        "Extra random delay added between capacity-wait requests (0 keeps fixed spacing).",
+    ),
+    (
+        PROV_WAITING_NEXT,
+        "Colab has no free {accelerator}; next trying {next} ({waited} so far, up to {max}; requests: {count})…",
+    ),
+    (
+        PROV_WAITING_NEXT_HEADLINE,
+        "No free {accelerator} · next {next}",
+    ),
+    (
+        PROV_NO_AUTOSTOP_WAIT_WARN,
+        "Waiting in the background with no auto-stop or idle limit: if a machine allocates while you're away, it will keep billing until stopped.",
+    ),
+    (NOTIFY_READY_TITLE, "Colab session ready"),
+    (NOTIFY_READY_BODY, "{name} is ready ({hardware})."),
+    (NOTIFY_FAILED_TITLE, "Colab start failed"),
+    (NOTIFY_FAILED_BODY, "{name}: {why}"),
+    (NOTIFY_RUN_READY_TITLE, "Colab deployment ready"),
+    (RUNTIME_METRIC_GPU, "VRAM {used} / {total}"),
+    (RUNTIME_METRIC_GPU_UTIL, "VRAM {used} / {total} ({util}%)"),
+    (RUNTIME_METRIC_RAM, "RAM {used} / {total}"),
+    (RUNTIME_METRIC_IDLE, "Idle {time}"),
 ];

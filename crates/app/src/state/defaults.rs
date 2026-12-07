@@ -26,6 +26,17 @@ pub fn sanitize(mut defaults: Defaults) -> Defaults {
     defaults.max_concurrent_sessions = defaults.max_concurrent_sessions.max(1);
     defaults.max_spend_cu = defaults.max_spend_cu.map(|cu| cu.max(0.0));
     defaults.min_balance_cu = defaults.min_balance_cu.map(|cu| cu.max(0.0));
+    defaults.fallback_accelerators = if defaults.accelerator.is_gpu() {
+        colab_playground_core::provision::normalize_fallbacks(
+            defaults.accelerator,
+            defaults
+                .fallback_accelerators
+                .into_iter()
+                .filter(|acc| acc.is_gpu()),
+        )
+    } else {
+        Vec::new()
+    };
     defaults
 }
 

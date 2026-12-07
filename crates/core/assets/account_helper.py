@@ -29,6 +29,7 @@ import base64
 import concurrent.futures
 import datetime
 import json
+import math
 import os
 import re
 import sys
@@ -44,6 +45,8 @@ TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 CCU_INFO_URL = "https://colab.research.google.com/tun/m/ccu-info"
 XSSI_PREFIX = ")]}'\n"
 LEGACY_TOKEN_PATH = os.path.expanduser("~/.config/colab-cli/token.json")
+PROXY_METRICS_TIMEOUT_S = 4.0
+PROXY_HOST_SUFFIX = ".prod.r.colab.dev"
 # Where the Colab CLI appends every executed cell (its HistoryLogger default;
 # independent of --config). Expanded with the same HOME as the CLI.
 CLI_HISTORY_DIR = "~/.config/colab-cli/history"
@@ -426,6 +429,191 @@ def op_usage(args):
     return _per_account(args, "usage <id>...", _usage_of)
 
 
+def _safe_proxy_base(url):
+    """Returns a normalized `https://<host>` base URL only for legitimate Colab runtime
+    proxy hosts on default HTTPS port 443, preventing SSRF or leaking the proxy token."""
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:  # noqa: BLE001
+        return None
+    if parts.scheme != "https" or parts.username is not None or parts.password is not None:
+        return None
+    host = (parts.hostname or "").lower()
+    if len(host) <= len(PROXY_HOST_SUFFIX) or not host.endswith(PROXY_HOST_SUFFIX):
+        return None
+    prefix = host[: -len(PROXY_HOST_SUFFIX)]
+    if not prefix or prefix.startswith(".") or prefix.endswith(".") or ".." in prefix:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port not in (None, 443):
+        return None
+    return "https://%s" % host
+
+
+def _strip_xssi(text):
+    if text.startswith(")]}'\r\n"):
+        return text[6:]
+    if text.startswith(XSSI_PREFIX):
+        return text[len(XSSI_PREFIX):]
+    return text
+
+
+def _non_neg_int(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value >= 0 else None
+    if isinstance(value, str):
+        s = value.strip()
+        if s.isdigit():
+            return int(s)
+    return None
+
+
+def _parse_utilization_pct(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    if 0 < num <= 1.0:
+        num *= 100.0
+    return max(0, min(100, int(round(num))))
+
+
+def _parse_iso_epoch(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    epoch = dt.timestamp()
+    return epoch if math.isfinite(epoch) and epoch >= 0 else None
+
+
+def _parse_resources_payload(text):
+    try:
+        data = json.loads(_strip_xssi(text))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    memory = data.get("memory")
+    if isinstance(memory, dict):
+        total = _non_neg_int(memory.get("totalBytes"))
+        free = _non_neg_int(memory.get("freeBytes"))
+        used = _non_neg_int(memory.get("usedBytes"))
+        if total is not None and total > 0:
+            out["ram_total_bytes"] = total
+            if free is not None:
+                out["ram_used_bytes"] = max(0, total - free)
+            elif used is not None:
+                out["ram_used_bytes"] = used
+    gpus = data.get("gpus")
+    if isinstance(gpus, list) and gpus and isinstance(gpus[0], dict):
+        gpu = gpus[0]
+        name = gpu.get("name")
+        if isinstance(name, str) and name.strip():
+            out["gpu_name"] = name.strip()
+        used = _non_neg_int(gpu.get("memoryUsedBytes"))
+        total = _non_neg_int(gpu.get("memoryTotalBytes"))
+        if used is not None:
+            out["gpu_used_bytes"] = used
+        if total is not None and total > 0:
+            out["gpu_total_bytes"] = total
+        util = _parse_utilization_pct(gpu.get("gpuUtilization"))
+        if util is not None:
+            out["gpu_utilization_pct"] = util
+    disks = data.get("disks")
+    if isinstance(disks, list) and disks and isinstance(disks[0], dict):
+        disk = disks[0]
+        fs = disk.get("filesystem") if isinstance(disk.get("filesystem"), dict) else disk
+        used = _non_neg_int(fs.get("usedBytes"))
+        total = _non_neg_int(fs.get("totalBytes"))
+        if used is not None:
+            out["disk_used_bytes"] = used
+        if total is not None and total > 0:
+            out["disk_total_bytes"] = total
+    return out
+
+
+def _parse_status_payload(text):
+    try:
+        data = json.loads(_strip_xssi(text))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    epoch = _parse_iso_epoch(data.get("last_activity"))
+    if epoch is not None:
+        out["last_activity_epoch"] = epoch
+    kernels = _non_neg_int(data.get("kernels"))
+    if kernels is not None:
+        out["kernels"] = kernels
+    connections = _non_neg_int(data.get("connections"))
+    if connections is not None:
+        out["connections"] = connections
+    return out
+
+
+def _proxy_get_text(requests_mod, url, token):
+    try:
+        response = requests_mod.get(
+            url,
+            headers={
+                "Accept": "application/json",
+                "X-Colab-Runtime-Proxy-Token": token,
+            },
+            timeout=PROXY_METRICS_TIMEOUT_S,
+            allow_redirects=False,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if getattr(response, "status_code", None) != 200:
+        return None
+    text = getattr(response, "text", None)
+    return text if isinstance(text, str) else None
+
+
+def _runtime_metrics(assignment):
+    """Best-effort resource & status snapshot from the runtime proxy. Token never leaves here."""
+    info = getattr(assignment, "runtime_proxy_info", None)
+    base = _safe_proxy_base(getattr(info, "url", None))
+    token = getattr(info, "token", None)
+    if not base or not isinstance(token, str) or not token:
+        return None
+    try:
+        import requests  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return None
+    metrics = {}
+    res_text = _proxy_get_text(requests, base + "/api/colab/resources", token)
+    if res_text:
+        metrics.update(_parse_resources_payload(res_text))
+    st_text = _proxy_get_text(requests, base + "/api/status", token)
+    if st_text:
+        metrics.update(_parse_status_payload(st_text))
+    return metrics or None
+
+
 def _assignments_of(account_id, slot_raw):
     client = colab_client(credential_for(account_id, slot_raw))
     try:
@@ -437,16 +625,27 @@ def _assignments_of(account_id, slot_raw):
         if type(exc).__name__ in ("ValidationError", "AttributeError", "TypeError"):
             raise Fail("unsupported_cli_version", "unexpected assignment shape (%s)" % type(exc).__name__)
         raise Fail("http", "listing runtimes failed (%s)" % type(exc).__name__)
+    listed = list(listed)
     try:
-        return {"assignments": [{
+        out = [{
             "endpoint": str(a.endpoint),
             "accelerator": _name(a.accelerator),
             "variant": _name(a.variant),
             "shape": _name(a.machine_shape),
             "proxy_host": _proxy_host(a),
-        } for a in listed]}
+        } for a in listed]
     except Exception as exc:  # noqa: BLE001
         raise Fail("unsupported_cli_version", "unexpected assignment shape (%s)" % type(exc).__name__)
+    if len(listed) == 1:
+        metrics = _runtime_metrics(listed[0])
+        if metrics:
+            out[0]["metrics"] = metrics
+    elif listed:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(listed), 6)) as pool:
+            for item, metrics in zip(out, pool.map(_runtime_metrics, listed)):
+                if metrics:
+                    item["metrics"] = metrics
+    return {"assignments": out}
 
 
 def op_assignments(args):
