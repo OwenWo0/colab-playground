@@ -46,6 +46,9 @@ use crate::sessions::{
 /// Hard cap on attempts (a safety limit, not a user default).
 pub const MAX_ATTEMPTS_CAP: u32 = 8;
 
+/// Cap on exponential backoff after consecutive HTTP 429 rate-limit replies during `colab new`.
+pub const RATE_LIMIT_BACKOFF_CAP: Duration = Duration::from_secs(180);
+
 pub const WATCHDOG_ATTEMPTS: u32 = 3;
 
 /// How long provisioning waits after killing `colab new` before it checks the
@@ -85,6 +88,10 @@ pub struct ProvisionSpec {
     /// Session name (must not exist yet).
     pub name: String,
     pub accelerator: Accelerator,
+    /// Backup accelerators tried in priority order when a candidate has no free machine (503/412)
+    /// or is not entitled on the active account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_accelerators: Vec<Accelerator>,
     /// Request the high-RAM shape.
     pub high_mem: bool,
     /// Minimum GPU memory, e.g. `Some(70_000)` to insist on an 80 GB A100.
@@ -95,6 +102,10 @@ pub struct ProvisionSpec {
     /// (pre-filled from `Defaults`).
     #[serde(with = "serde_dur")]
     pub retry_delay: Duration,
+    /// Extra random delay (`0..=retry_jitter`) added to capacity-wait pauses. Zero keeps
+    /// deterministic `retry_delay` spacing.
+    #[serde(default, with = "serde_dur")]
+    pub retry_jitter: Duration,
     /// How long to keep asking while Colab has no free machine with the accelerator
     /// (pre-filled from `Defaults`; zero fails on the first such answer). No request goes
     /// out after it; the answer to the last one can come about 30 s later.
@@ -112,15 +123,30 @@ impl ProvisionSpec {
         accelerator: Accelerator,
         defaults: &crate::defaults::Defaults,
     ) -> Self {
-        ProvisionSpec {
+        let mut spec = ProvisionSpec {
             accelerator,
             ..defaults.provision_spec(name)
-        }
+        };
+        spec.fallback_accelerators =
+            normalize_fallbacks(accelerator, spec.fallback_accelerators.iter().copied());
+        spec
+    }
+
+    /// Ordered, deduplicated candidates starting with `self.accelerator`.
+    pub fn candidate_accelerators(&self) -> Vec<Accelerator> {
+        let mut out = vec![self.accelerator];
+        out.extend(normalize_fallbacks(
+            self.accelerator,
+            self.fallback_accelerators.iter().copied(),
+        ));
+        out
     }
 
     pub fn validate(&self) -> Result<()> {
         validate_session_name(&self.name)?;
-        if self.min_vram_mib.is_some_and(|m| m > 0) && !self.accelerator.is_gpu() {
+        if self.min_vram_mib.is_some_and(|m| m > 0)
+            && !self.candidate_accelerators().iter().any(|a| a.is_gpu())
+        {
             return Err(Error::invalid(
                 "min_vram_mib",
                 "a VRAM minimum needs a GPU accelerator",
@@ -189,6 +215,9 @@ pub enum ProvisionEvent {
     WaitingForCapacity {
         attempt: u32,
         accelerator: Accelerator,
+        /// Next candidate to try when a fallback queue is active (`None` for a single choice).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<Accelerator>,
         /// Requests Colab answered this way so far.
         refused: u32,
         /// Since the first of them was sent.
@@ -254,6 +283,9 @@ pub enum ProvisionEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProvisionOutcome {
     pub name: String,
+    /// The accelerator Colab actually assigned (matches `spec.accelerator` unless a fallback won).
+    #[serde(default)]
+    pub accelerator: Accelerator,
     pub hardware: Hardware,
     pub attempts: u32,
     /// Kept although below spec.
@@ -263,6 +295,45 @@ pub struct ProvisionOutcome {
     /// When the kept VM was allocated.
     #[serde(with = "crate::clock::serde_secs")]
     pub started_at: SystemTime,
+}
+
+/// Drops duplicates and removes `primary` while preserving priority order.
+pub fn normalize_fallbacks(
+    primary: Accelerator,
+    fallbacks: impl IntoIterator<Item = Accelerator>,
+) -> Vec<Accelerator> {
+    let mut out = Vec::new();
+    for acc in fallbacks {
+        if acc != primary && !out.contains(&acc) {
+            out.push(acc);
+        }
+    }
+    out
+}
+
+/// Adds pseudo-random jitter in `0..=max_jitter` to `base` (exact `base` when `max_jitter` is
+/// zero, so tests using fixed retry delays stay deterministic).
+pub fn wait_delay(base: Duration, max_jitter: Duration, seed: u64) -> Duration {
+    let span_ms = max_jitter.as_millis();
+    if span_ms == 0 {
+        return base;
+    }
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let span_u64 = u64::try_from(span_ms).unwrap_or(u64::MAX);
+    let extra_ms = z % span_u64.saturating_add(1).max(1);
+    base.saturating_add(Duration::from_millis(extra_ms))
+}
+
+/// Exponential backoff base for consecutive HTTP 429 (`ErrorKind::SshBusy` on `colab new`)
+/// responses, floored at 1 s and capped at [`RATE_LIMIT_BACKOFF_CAP`].
+pub fn rate_limit_delay(base: Duration, streak: u32) -> Duration {
+    let unit = base.max(Duration::from_secs(1));
+    let shift = streak.saturating_sub(1).min(8);
+    unit.saturating_mul(1u32 << shift)
+        .min(RATE_LIMIT_BACKOFF_CAP)
 }
 
 /// The side effects [`provision`] needs.
@@ -539,6 +610,10 @@ fn run(
     let mut waiting: Option<(SystemTime, u32)> = None;
     // That answer to the request before this one, while the attempt asks again.
     let mut refused_by: Option<Error> = None;
+    let mut candidates = spec.candidate_accelerators();
+    let mut candidate_idx = 0usize;
+    let mut initial_tried = 0usize;
+    let mut rate_limit_streak: u32 = 0;
     let wait_to_retry = |attempt: u32| {
         events(ProvisionEvent::Retrying {
             attempt: attempt + 1,
@@ -576,8 +651,10 @@ fn run(
         }
         listed = false;
         let refused = refused_by.take();
+        let initial_sweep_done = initial_tried >= candidates.len();
         let check_wait = || -> Result<()> {
-            if let (Some(answer), Some((since, _))) = (&refused, waiting)
+            if initial_sweep_done
+                && let (Some(answer), Some((since, _))) = (&refused, waiting)
                 && clock.now().duration_since(since).unwrap_or_default() >= spec.max_wait
             {
                 events(ProvisionEvent::AllocationFailed {
@@ -590,6 +667,7 @@ fn run(
         };
         // The listing may have taken the wait past its end.
         check_wait()?;
+        let current = candidates[candidate_idx];
         events(ProvisionEvent::Allocating {
             attempt,
             max_attempts: max,
@@ -600,7 +678,7 @@ fn run(
             check_wait()?;
             (
                 clock.now(),
-                ops.create(name, spec.accelerator, spec.high_mem, cancel),
+                ops.create(name, current, spec.high_mem, cancel),
             )
         };
         if let Err(e) = created {
@@ -609,15 +687,53 @@ fn run(
                 cleanup_killed_create(ops, name, &before, clock, events)?;
                 return Err(e);
             }
-            if e.kind == ErrorKind::AcceleratorUnavailable {
-                // Colab answered, so the request got nothing: no assignment ever turned up
-                // after such an answer (2026-11-16 to 2026-12-05, neither the CLI's look by
-                // notebook nor a later listing). A runtime that showed up meanwhile was
-                // opened elsewhere.
+            if e.kind == ErrorKind::NotEntitled && candidates.len() > 1 {
+                // Drop only the unentitled candidate so the rest of the queue can keep trying.
+                rate_limit_streak = 0;
+                cleanup_failed_create(ops, name, &before, events)?;
+                candidates.remove(candidate_idx);
+                candidate_idx %= candidates.len();
+                continue;
+            }
+            let is_rate_limited = e.kind == ErrorKind::SshBusy;
+            let capacity_wait = e.kind == ErrorKind::AcceleratorUnavailable
+                || ((e.kind == ErrorKind::CapacityRefused || is_rate_limited)
+                    && (!spec.max_wait.is_zero() || candidates.len() > 1));
+            if capacity_wait {
+                if e.kind == ErrorKind::CapacityRefused || is_rate_limited {
+                    // HTTP 412/429 are not proven assignment-free like 503; reconcile before waiting.
+                    cleanup_failed_create(ops, name, &before, events)?;
+                }
+                let base_delay = if is_rate_limited {
+                    rate_limit_streak = rate_limit_streak.saturating_add(1);
+                    rate_limit_delay(spec.retry_delay, rate_limit_streak)
+                } else {
+                    rate_limit_streak = 0;
+                    spec.retry_delay
+                };
+                // HTTP 503 answers got nothing: no assignment ever turned up after such an answer
+                // (2026-11-16 to 2026-12-05, neither the CLI's look by notebook nor a later
+                // listing). A runtime that showed up meanwhile was opened elsewhere.
                 let (since, refused) = waiting.get_or_insert((asked_at, 0));
                 *refused += 1;
-                let waited = clock.now().duration_since(*since).unwrap_or_default();
-                if waited.saturating_add(spec.retry_delay) >= spec.max_wait {
+                initial_tried += 1;
+                candidate_idx = (candidate_idx + 1) % candidates.len();
+                let next = (candidates.len() > 1).then_some(candidates[candidate_idx]);
+                let now = clock.now();
+                let waited = now.duration_since(*since).unwrap_or_default();
+                let still_sweeping = initial_tried < candidates.len();
+                let seed = now
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0)
+                    ^ u64::from(*refused).rotate_left(17)
+                    ^ (candidate_idx as u64).rotate_left(7);
+                let delay = if !is_rate_limited && still_sweeping && spec.max_wait.is_zero() {
+                    Duration::ZERO
+                } else {
+                    wait_delay(base_delay, spec.retry_jitter, seed)
+                };
+                if !still_sweeping && waited.saturating_add(delay) >= spec.max_wait {
                     events(ProvisionEvent::AllocationFailed {
                         attempt,
                         error: e.clone(),
@@ -626,15 +742,19 @@ fn run(
                 }
                 events(ProvisionEvent::WaitingForCapacity {
                     attempt,
-                    accelerator: spec.accelerator,
+                    accelerator: current,
+                    next,
                     refused: *refused,
                     waited,
                     max_wait: spec.max_wait,
                 });
-                clock.sleep(spec.retry_delay, cancel)?;
+                if !delay.is_zero() {
+                    clock.sleep(delay, cancel)?;
+                }
                 refused_by = Some(e);
                 continue;
             }
+            rate_limit_streak = 0;
             events(ProvisionEvent::AllocationFailed {
                 attempt,
                 error: e.clone(),
@@ -656,6 +776,7 @@ fn run(
             attempt += 1;
             continue;
         }
+        rate_limit_streak = 0;
         events(ProvisionEvent::Allocated { attempt });
         let started_at = clock.now();
         give_back_if_cancelled(attempt)?;
@@ -715,6 +836,7 @@ fn run(
                         ));
                 }
                 wait_to_retry(attempt)?;
+                candidate_idx = (candidate_idx + 1) % candidates.len();
                 attempt += 1;
                 continue;
             }
@@ -746,6 +868,7 @@ fn run(
         });
         return Ok(ProvisionOutcome {
             name: name.to_owned(),
+            accelerator: current,
             hardware,
             attempts: attempt,
             below_spec,
@@ -790,6 +913,8 @@ mod tests {
         taken_on_listing: Option<usize>,
         /// Every `sessions` call moves this clock on by this much.
         slow_listing: Option<(ManualClock, Duration)>,
+        /// Accelerators passed to `create`, in call order.
+        asked: RefCell<Vec<Accelerator>>,
         gate: AllocationGate,
     }
 
@@ -825,8 +950,15 @@ mod tests {
             }
             Ok(self.live.borrow().clone())
         }
-        fn create(&self, name: &str, _: Accelerator, _: bool, cancel: &CancelToken) -> Result<()> {
+        fn create(
+            &self,
+            name: &str,
+            accelerator: Accelerator,
+            _: bool,
+            cancel: &CancelToken,
+        ) -> Result<()> {
             self.log.borrow_mut().push("create".into());
+            self.asked.borrow_mut().push(accelerator);
             if let Some(c) = &self.cancel_on_create {
                 c.cancel();
                 assert!(cancel.is_cancelled(), "`colab new` runs under the cancel");
@@ -1850,5 +1982,203 @@ mod tests {
         assert!(s.validate().is_err());
         s.max_attempts = 99;
         assert_eq!(s.attempts(), MAX_ATTEMPTS_CAP);
+    }
+
+    #[test]
+    fn fallback_queue_rotates_in_priority_order_and_records_assigned_accelerator() {
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::AcceleratorUnavailable),
+                Err(ErrorKind::AcceleratorUnavailable),
+                Err(ErrorKind::AcceleratorUnavailable),
+                Err(ErrorKind::AcceleratorUnavailable),
+                Ok(81_920),
+            ])),
+            ..Default::default()
+        };
+        let mut s = waiting_spec(Duration::from_secs(30 * 60));
+        s.accelerator = Accelerator::G4;
+        // Duplicate and primary entries are normalized away while keeping order.
+        s.fallback_accelerators = vec![
+            Accelerator::G4,
+            Accelerator::H100,
+            Accelerator::A100,
+            Accelerator::H100,
+        ];
+        let (r, ev, _) = run_fake(&f, &s, &CancelToken::new());
+        let outcome = r.expect("fifth request succeeds on H100");
+        assert_eq!(outcome.accelerator, Accelerator::H100);
+        assert_eq!(
+            *f.asked.borrow(),
+            vec![
+                Accelerator::G4,
+                Accelerator::H100,
+                Accelerator::A100,
+                Accelerator::G4,
+                Accelerator::H100,
+            ]
+        );
+        let pairs: Vec<(Accelerator, Option<Accelerator>)> = ev
+            .iter()
+            .filter_map(|e| match e {
+                ProvisionEvent::WaitingForCapacity {
+                    accelerator, next, ..
+                } => Some((*accelerator, *next)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (Accelerator::G4, Some(Accelerator::H100)),
+                (Accelerator::H100, Some(Accelerator::A100)),
+                (Accelerator::A100, Some(Accelerator::G4)),
+                (Accelerator::G4, Some(Accelerator::H100)),
+            ]
+        );
+    }
+
+    #[test]
+    fn fallback_queue_sweeps_every_candidate_once_when_max_wait_is_zero() {
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::AcceleratorUnavailable),
+                Err(ErrorKind::AcceleratorUnavailable),
+                Ok(24_576),
+            ])),
+            ..Default::default()
+        };
+        let mut s = waiting_spec(Duration::ZERO);
+        s.accelerator = Accelerator::G4;
+        s.fallback_accelerators = vec![Accelerator::H100, Accelerator::L4];
+        let (r, _, clock) = run_fake(&f, &s, &CancelToken::new());
+        assert_eq!(r.unwrap().accelerator, Accelerator::L4);
+        assert_eq!(
+            *f.asked.borrow(),
+            vec![Accelerator::G4, Accelerator::H100, Accelerator::L4]
+        );
+        assert_eq!(
+            clock.now(),
+            ManualClock::fixed().now(),
+            "zero-wait sweep does not sleep between initial candidates"
+        );
+    }
+
+    #[test]
+    fn unentitled_candidate_is_dropped_while_other_candidates_remain() {
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::NotEntitled),
+                Err(ErrorKind::AcceleratorUnavailable),
+                Ok(81_920),
+            ])),
+            ..Default::default()
+        };
+        let mut s = waiting_spec(Duration::from_secs(10 * 60));
+        s.accelerator = Accelerator::H100;
+        s.fallback_accelerators = vec![Accelerator::A100];
+        let (r, _, _) = run_fake(&f, &s, &CancelToken::new());
+        assert_eq!(r.unwrap().accelerator, Accelerator::A100);
+        assert_eq!(
+            *f.asked.borrow(),
+            vec![Accelerator::H100, Accelerator::A100, Accelerator::A100]
+        );
+
+        let all_bad = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::NotEntitled),
+                Err(ErrorKind::NotEntitled),
+            ])),
+            ..Default::default()
+        };
+        let (r, _, _) = run_fake(&all_bad, &s, &CancelToken::new());
+        assert!(r.unwrap_err().is(ErrorKind::NotEntitled));
+    }
+
+    #[test]
+    fn capacity_refused_reaps_orphans_and_waits_without_spending_attempts() {
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::CapacityRefused),
+                Err(ErrorKind::CapacityRefused),
+                Ok(81_920),
+            ])),
+            orphan_on_fail: true,
+            ..Default::default()
+        };
+        let mut s = waiting_spec(Duration::from_secs(10 * 60));
+        s.accelerator = Accelerator::G4;
+        s.fallback_accelerators = vec![Accelerator::A100];
+        let (r, ev, _) = run_fake(&f, &s, &CancelToken::new());
+        let outcome = r.expect("recovers after two HTTP 412 refusals with max_attempts = 1");
+        assert_eq!(outcome.attempts, 1);
+        assert_eq!(outcome.accelerator, Accelerator::G4);
+        assert!(f.log.borrow().iter().any(|l| l.starts_with("reap orphan-")));
+        assert_eq!(
+            ev.iter()
+                .filter(|e| matches!(e, ProvisionEvent::WaitingForCapacity { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn wait_delay_respects_zero_and_bounded_jitter() {
+        let base = Duration::from_secs(20);
+        assert_eq!(wait_delay(base, Duration::ZERO, 42), base);
+        let jitter = Duration::from_secs(15);
+        for seed in 0..64 {
+            let d = wait_delay(base, jitter, seed);
+            assert!(d >= base && d <= base + jitter, "seed={seed}, d={d:?}");
+        }
+    }
+
+    #[test]
+    fn rate_limit_429_backs_off_exponentially_up_to_cap() {
+        let base = Duration::from_secs(20);
+        assert_eq!(rate_limit_delay(base, 1), Duration::from_secs(20));
+        assert_eq!(rate_limit_delay(base, 2), Duration::from_secs(40));
+        assert_eq!(rate_limit_delay(base, 3), Duration::from_secs(80));
+        assert_eq!(rate_limit_delay(base, 4), Duration::from_secs(160));
+        assert_eq!(rate_limit_delay(base, 5), RATE_LIMIT_BACKOFF_CAP);
+        assert_eq!(rate_limit_delay(base, 99), RATE_LIMIT_BACKOFF_CAP);
+        assert_eq!(rate_limit_delay(Duration::ZERO, 1), Duration::from_secs(1));
+        assert_eq!(rate_limit_delay(Duration::ZERO, 9), RATE_LIMIT_BACKOFF_CAP);
+
+        let f = Fake {
+            creates: RefCell::new(VecDeque::from([
+                Err(ErrorKind::SshBusy),
+                Err(ErrorKind::SshBusy),
+                Err(ErrorKind::SshBusy),
+                Err(ErrorKind::SshBusy),
+                Err(ErrorKind::SshBusy),
+                Err(ErrorKind::AcceleratorUnavailable),
+                Err(ErrorKind::SshBusy),
+                Ok(81_920),
+            ])),
+            orphan_on_fail: true,
+            ..Default::default()
+        };
+        let mut s = waiting_spec(Duration::from_secs(3600));
+        s.retry_delay = base;
+        s.retry_jitter = Duration::ZERO;
+        let start = ManualClock::fixed().now();
+        let (r, ev, clock) = run_fake(&f, &s, &CancelToken::new());
+        let outcome = r.expect("succeeds after HTTP 429 exponential backoff without spending attempts");
+        assert_eq!(outcome.attempts, 1);
+        assert!(f.log.borrow().iter().any(|l| l.starts_with("reap orphan-")));
+        let waited_secs: Vec<u64> = ev
+            .iter()
+            .filter_map(|e| match e {
+                ProvisionEvent::WaitingForCapacity { waited, .. } => Some(waited.as_secs()),
+                _ => None,
+            })
+            .collect();
+        // Cumulative sleeps: 0 -> +20 -> +40 -> +80 -> +160 -> +180 -> +20 (503 reset) -> +20 (streak 1).
+        assert_eq!(waited_secs, vec![0, 20, 60, 140, 300, 480, 500]);
+        assert_eq!(
+            clock.now().duration_since(start).unwrap(),
+            Duration::from_secs(520)
+        );
     }
 }

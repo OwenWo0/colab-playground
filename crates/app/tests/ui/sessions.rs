@@ -1234,7 +1234,7 @@ fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &m
         px(0.0),
         "opens at the top"
     );
-    for (width, height) in [(880.0, 560.0), (1180.0, 780.0), (1180.0, 1100.0)] {
+    for (width, height) in [(880.0, 560.0), (1180.0, 780.0), (1180.0, 1200.0)] {
         app.resize(size(px(width), px(height)));
         let form = app.bounds(NEW_SESSION_FORM).expect("the form is drawn");
         let start = app.bounds(NEW_SESSION_START).expect("Start is drawn");

@@ -1534,4 +1534,40 @@ pub(super) const MESSAGES: Messages = &[
         SWITCH_COLAB_MAY_END,
         "이 중 아무것도 연결되어 있지 않은 런타임은 Colab이 종료할 수 있으며, 그 위에서 실행 중인 작업도 함께 종료됩니다.",
     ),
+    (SETTINGS_NOTIFY_TITLE, "데스크톱 알림"),
+    (
+        SETTINGS_NOTIFY_DESCRIPTION,
+        "세션 또는 배포가 준비되거나 시작에 실패하면 시스템 알림을 표시합니다.",
+    ),
+    (DEF_FALLBACK_ACCELERATORS, "대체 GPU 대기열"),
+    (
+        DEF_FALLBACK_ACCELERATORS_HINT,
+        "우선순위대로 GPU를 선택하세요. 여유가 없거나 권한이 없으면 다음 후보를 자동으로 순환 시도합니다.",
+    ),
+    (DEF_RETRY_JITTER, "무작위 대기 지터"),
+    (
+        DEF_RETRY_JITTER_HINT,
+        "빈 하드웨어 대기 요청 간격에 추가로 더하는 무작위 지연 시간입니다(0이면 고정 간격).",
+    ),
+    (
+        PROV_WAITING_NEXT,
+        "Colab에 남는 {accelerator} 없음 – 다음으로 {next} 시도({waited} 경과, 최대 {max}, 요청 {count}회)…",
+    ),
+    (
+        PROV_WAITING_NEXT_HEADLINE,
+        "{accelerator} 여유 없음 · 다음 {next}",
+    ),
+    (
+        PROV_NO_AUTOSTOP_WAIT_WARN,
+        "자동 중지 및 유휴 제한이 설정되지 않았습니다. 자리를 비운 사이 머신이 할당되면 수동으로 중지할 때까지 계속 과금됩니다.",
+    ),
+    (NOTIFY_READY_TITLE, "Colab 세션 준비 완료"),
+    (NOTIFY_READY_BODY, "{name} 준비 완료({hardware})."),
+    (NOTIFY_FAILED_TITLE, "Colab 시작 실패"),
+    (NOTIFY_FAILED_BODY, "{name}: {why}"),
+    (NOTIFY_RUN_READY_TITLE, "Colab 배포 준비 완료"),
+    (RUNTIME_METRIC_GPU, "VRAM {used} / {total}"),
+    (RUNTIME_METRIC_GPU_UTIL, "VRAM {used} / {total}({util}%)"),
+    (RUNTIME_METRIC_RAM, "RAM {used} / {total}"),
+    (RUNTIME_METRIC_IDLE, "유휴 {time}"),
 ];

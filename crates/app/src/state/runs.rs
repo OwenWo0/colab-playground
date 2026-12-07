@@ -669,16 +669,34 @@ impl AppState {
             run.account = active;
         }
         let ready = matches!(run.phase, RunPhase::Ready(_));
+        let failed = match &run.phase {
+            RunPhase::Failed(error) => Some(error.clone()),
+            _ => None,
+        };
         let plugin = run.plugin.clone();
+        let display_name = self
+            .plugin(&plugin)
+            .map(|info| self.plugin_name(info))
+            .unwrap_or(plugin);
         if ready {
-            let name = self
-                .plugin(&plugin)
-                .map(|info| self.plugin_name(info))
-                .unwrap_or(plugin);
-            self.toast_done(tr_args(cx, keys::RUN_READY_TOAST, &[("name", &name)]), cx);
+            let msg = tr_args(cx, keys::RUN_READY_TOAST, &[("name", &display_name)]);
+            self.toast_done(msg.clone(), cx);
             if !reattached {
+                let title = crate::i18n::tr(cx, keys::NOTIFY_RUN_READY_TITLE);
+                self.notify_desktop(&title, &msg, cx);
                 self.count_ready(cx);
             }
+        } else if let Some(error) = failed
+            && !reattached
+        {
+            let title = crate::i18n::tr(cx, keys::NOTIFY_FAILED_TITLE);
+            let why = crate::errors::explain(&error, false, cx).message;
+            let body = tr_args(
+                cx,
+                keys::NOTIFY_FAILED_BODY,
+                &[("name", &display_name), ("why", &why)],
+            );
+            self.notify_desktop(&title, &body, cx);
         }
         for spec in forwards {
             self.open_tunnel(spec, false, cx);

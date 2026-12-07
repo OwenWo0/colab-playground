@@ -515,3 +515,31 @@ pub fn install_quit(cx: &mut App) {
     #[cfg(not(target_os = "macos"))]
     let _ = cx;
 }
+
+/// Posts an OS notification when the user enables background alerts. Text travels through
+/// `argv` (never interpolated into AppleScript), and tests skip spawning entirely.
+pub fn send_notification(title: &str, body: &str, is_test: bool) {
+    if is_test {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const SCRIPT: &str = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name \"Glass\"\nend run";
+        let args = [
+            "-e".to_owned(),
+            SCRIPT.to_owned(),
+            "--".to_owned(),
+            body.to_owned(),
+            title.to_owned(),
+        ];
+        if let Err(error) = colab_playground_core::host::Host::Local
+            .launch_detached(std::path::Path::new("/usr/bin/osascript"), &args)
+        {
+            log::warn!("notify: could not post macOS notification: {error}");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (title, body);
+    }
+}

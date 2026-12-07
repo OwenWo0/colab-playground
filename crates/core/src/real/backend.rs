@@ -404,6 +404,7 @@ impl Backend for RealBackend {
                     },
                     high_mem: a.high_mem,
                     region: a.region.clone(),
+                    metrics: a.metrics.clone(),
                     managed: tracked.is_some(),
                     estimated_rate_cu_per_hour: rate.filter(|_| tracked.is_some()),
                     estimated_spend_cu: tracked.as_ref().and_then(|t| t.spend.spend()),

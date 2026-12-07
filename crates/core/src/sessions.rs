@@ -330,7 +330,7 @@ impl TrackedSession {
             name: outcome.name.clone(),
             account,
             endpoint,
-            accelerator: spec.accelerator,
+            accelerator: outcome.accelerator,
             high_mem: spec.high_mem,
             gpu: outcome.hardware.gpu.clone(),
             vram_mib: outcome.hardware.vram_mib,

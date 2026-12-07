@@ -67,7 +67,18 @@ pub(super) fn render(
                     edit,
                     Some(&session.scroll),
                     cx,
-                ));
+                ))
+                .children(
+                    (!session.spec.max_wait.is_zero()
+                        && session.spec.guard.max_runtime.is_none()
+                        && session.spec.guard.idle_timeout.is_none())
+                    .then(|| {
+                        InlineMessage::new(
+                            Severity::Warning,
+                            tr(cx, keys::PROV_NO_AUTOSTOP_WAIT_WARN),
+                        )
+                    }),
+                );
             // The intro scrolls with the form, so what stays around them has one height in
             // every language (the gap is the dialog's own).
             let body = col()

@@ -42,6 +42,7 @@ pub const FILE_SELECTOR: &str = "settings-file";
 pub const FILE_PATH_SELECTOR: &str = "settings-file-path";
 pub const OPEN_FOLDER_SELECTOR: &str = "settings-file-open";
 pub const TRAY_SELECTOR: &str = "settings-tray";
+pub const NOTIFY_SELECTOR: &str = "settings-notify";
 pub const CONTROL_SELECTOR: &str = "settings-cli-control";
 pub const CONTROL_CHANGES_SELECTOR: &str = "settings-cli-changes";
 /// Selector around the program row's control (path and copy).
@@ -204,6 +205,15 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
             false,
             handle,
             AppState::set_close_to_tray,
+        ))
+        .row(switch_row(
+            NOTIFY_SELECTOR,
+            tr(cx, keys::SETTINGS_NOTIFY_TITLE),
+            tr(cx, keys::SETTINGS_NOTIFY_DESCRIPTION),
+            state.notify_on_ready(),
+            false,
+            handle,
+            AppState::set_notify_on_ready,
         ))
 }
 

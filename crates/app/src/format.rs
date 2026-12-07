@@ -245,6 +245,22 @@ pub fn bytes(cx: &App, bytes: u64) -> SharedString {
     }
 }
 
+/// Memory size in GiB with one decimal place (`0.0 GB`, `12.4 GB`), keeping zero explicit
+/// for live VRAM and RAM ratios.
+pub fn memory_gib(cx: &App, bytes: u64) -> SharedString {
+    let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    tr_args(cx, keys::FMT_GB, &[("n", &number(cx, gib, 1))])
+}
+
+/// Converts a byte count to rounded MiB (`None` when zero or overflowing `u32`).
+pub fn bytes_to_mib(bytes: u64) -> Option<u32> {
+    if bytes == 0 {
+        return None;
+    }
+    let mib = (bytes as f64 / (1024.0 * 1024.0)).round();
+    (mib >= 1.0 && mib <= f64::from(u32::MAX)).then_some(mib as u32)
+}
+
 /// A short wait: whole seconds under a minute ("6 s"), otherwise as [`duration`].
 pub fn short_wait(cx: &App, secs: u64) -> SharedString {
     if secs < 60 {

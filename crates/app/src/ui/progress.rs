@@ -27,15 +27,26 @@ pub const PROGRESS_SELECTOR: &str = "provision-progress";
 
 /// The headline: waiting for a free machine, attempt n of N, or "Starting…".
 pub fn headline(progress: &ProvisionProgress, cx: &App) -> SharedString {
-    if let Some(ProvisionEvent::WaitingForCapacity { accelerator, .. }) = progress.waiting() {
-        return tr_args(
-            cx,
-            keys::PROV_WAITING_HEADLINE,
-            &[(
-                "accelerator",
-                &tr(cx, format::accelerator_key(*accelerator)),
-            )],
-        );
+    if let Some(ProvisionEvent::WaitingForCapacity {
+        accelerator, next, ..
+    }) = progress.waiting()
+    {
+        let current = tr(cx, format::accelerator_key(*accelerator));
+        return match next {
+            Some(next_acc) => tr_args(
+                cx,
+                keys::PROV_WAITING_NEXT_HEADLINE,
+                &[
+                    ("accelerator", &current),
+                    ("next", &tr(cx, format::accelerator_key(*next_acc))),
+                ],
+            ),
+            None => tr_args(
+                cx,
+                keys::PROV_WAITING_HEADLINE,
+                &[("accelerator", &current)],
+            ),
+        };
     }
     match progress.attempt() {
         Some((attempt, of)) => tr_args(
@@ -83,30 +94,45 @@ pub fn sentence(event: &ProvisionEvent, done: bool, cx: &App) -> Option<(SharedS
         ),
         ProvisionEvent::WaitingForCapacity {
             accelerator,
+            next,
             refused,
             waited,
             max_wait,
             ..
-        } => (
-            tr_args(
-                cx,
-                if done {
-                    keys::PROV_WAITED
-                } else {
-                    keys::PROV_WAITING
-                },
-                &[
-                    (
-                        "accelerator",
-                        &tr(cx, format::accelerator_key(*accelerator)),
-                    ),
-                    ("waited", &format::duration(cx, *waited)),
-                    ("max", &format::duration(cx, *max_wait)),
-                    ("count", &refused.to_string()),
-                ],
-            ),
-            Tone::Busy,
-        ),
+        } => {
+            let current = tr(cx, format::accelerator_key(*accelerator));
+            let waited_text = format::duration(cx, *waited);
+            let max_text = format::duration(cx, *max_wait);
+            let count_text = refused.to_string();
+            let text = match (*next, done) {
+                (Some(next_acc), false) => tr_args(
+                    cx,
+                    keys::PROV_WAITING_NEXT,
+                    &[
+                        ("accelerator", &current),
+                        ("next", &tr(cx, format::accelerator_key(next_acc))),
+                        ("waited", &waited_text),
+                        ("max", &max_text),
+                        ("count", &count_text),
+                    ],
+                ),
+                _ => tr_args(
+                    cx,
+                    if done {
+                        keys::PROV_WAITED
+                    } else {
+                        keys::PROV_WAITING
+                    },
+                    &[
+                        ("accelerator", &current),
+                        ("waited", &waited_text),
+                        ("max", &max_text),
+                        ("count", &count_text),
+                    ],
+                ),
+            };
+            (text, Tone::Busy)
+        }
         ProvisionEvent::Probed { gpu, vram_mib, .. } => (
             tr_args(
                 cx,

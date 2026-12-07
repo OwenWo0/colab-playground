@@ -39,6 +39,7 @@ fn listing(endpoints: &[&str]) -> Vec<RemoteAssignment> {
             variant: "GPU".into(),
             high_mem: false,
             region: None,
+            metrics: None,
         })
         .collect()
 }

@@ -164,6 +164,15 @@ pub fn defaults_section(state: &AppState, handle: &Entity<AppState>, cx: &App) -
             cx,
         ))
         .row(row(
+            "retry_jitter",
+            keys::DEF_RETRY_JITTER,
+            Some(tr(cx, keys::DEF_RETRY_JITTER_HINT)),
+            secs("def-retry-jitter", d.retry_jitter, |d, v| {
+                d.retry_jitter = v
+            }),
+            cx,
+        ))
+        .row(row(
             "max_wait",
             keys::DEF_MAX_WAIT,
             Some(tr(cx, keys::DEF_MAX_WAIT_HINT)),
@@ -182,6 +191,17 @@ pub fn defaults_section(state: &AppState, handle: &Entity<AppState>, cx: &App) -
             keys::DEF_ACCELERATOR,
             None,
             c.accelerator(d.accelerator, edit(handle, |d, v| d.accelerator = v)),
+            cx,
+        ))
+        .row(row(
+            "fallback_accelerators",
+            keys::DEF_FALLBACK_ACCELERATORS,
+            Some(tr(cx, keys::DEF_FALLBACK_ACCELERATORS_HINT)),
+            c.fallback_accelerators(
+                d.accelerator,
+                &d.fallback_accelerators,
+                edit(handle, |d, v| d.fallback_accelerators = v),
+            ),
             cx,
         ))
         .row(row(

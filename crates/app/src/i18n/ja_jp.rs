@@ -1648,4 +1648,40 @@ pub(super) const MESSAGES: Messages = &[
         SWITCH_COLAB_MAY_END,
         "これらのうち何も接続されていないランタイムは Colab によって終了されることがあり、その上で実行中の処理も一緒に終了します。",
     ),
+    (SETTINGS_NOTIFY_TITLE, "デスクトップ通知"),
+    (
+        SETTINGS_NOTIFY_DESCRIPTION,
+        "セッションやデプロイの準備完了時または起動失敗時にシステム通知を表示します。",
+    ),
+    (DEF_FALLBACK_ACCELERATORS, "代替 GPU キュー"),
+    (
+        DEF_FALLBACK_ACCELERATORS_HINT,
+        "優先順に GPU を選択します。空きがない場合や利用権限がない場合は、次の候補に自動で切り替えます。",
+    ),
+    (DEF_RETRY_JITTER, "ランダム待機ジッター"),
+    (
+        DEF_RETRY_JITTER_HINT,
+        "空き待ちリクエストの間隔に追加するランダムな秒数です（0 で固定間隔）。",
+    ),
+    (
+        PROV_WAITING_NEXT,
+        "Colab に {accelerator} の空きがありません。次は {next} を試します（{waited} 経過・最長 {max}、申請 {count} 回）…",
+    ),
+    (
+        PROV_WAITING_NEXT_HEADLINE,
+        "{accelerator} 空きなし · 次は {next}",
+    ),
+    (
+        PROV_NO_AUTOSTOP_WAIT_WARN,
+        "自動停止とアイドル制限が未設定です。離席中にマシンが割り当てられると、手動で停止するまで課金が続きます。",
+    ),
+    (NOTIFY_READY_TITLE, "Colab セッション準備完了"),
+    (NOTIFY_READY_BODY, "{name} の準備ができました（{hardware}）。"),
+    (NOTIFY_FAILED_TITLE, "Colab 起動失敗"),
+    (NOTIFY_FAILED_BODY, "{name}：{why}"),
+    (NOTIFY_RUN_READY_TITLE, "Colab デプロイ準備完了"),
+    (RUNTIME_METRIC_GPU, "VRAM {used} / {total}"),
+    (RUNTIME_METRIC_GPU_UTIL, "VRAM {used} / {total}（{util}%）"),
+    (RUNTIME_METRIC_RAM, "RAM {used} / {total}"),
+    (RUNTIME_METRIC_IDLE, "アイドル {time}"),
 ];

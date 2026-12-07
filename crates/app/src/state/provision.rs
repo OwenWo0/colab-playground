@@ -10,12 +10,15 @@ use colab_playground_core::{
     Error, ErrorKind,
     allocations::being_started,
     backend::accelerator_prefix,
-    provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec},
+    provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec, normalize_fallbacks},
 };
 use gpui::{Context, ScrollHandle};
 
 use super::{AppState, InputSlot, Op, Overlay};
-use crate::i18n::{keys, tr_args};
+use crate::{
+    errors, format,
+    i18n::{keys, tr, tr_args},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProvisionPhase {
@@ -283,6 +286,17 @@ impl AppState {
             edit(&mut session.spec);
             if !session.spec.accelerator.is_gpu() {
                 session.spec.min_vram_mib = None;
+                session.spec.fallback_accelerators.clear();
+            } else {
+                session.spec.fallback_accelerators = normalize_fallbacks(
+                    session.spec.accelerator,
+                    session
+                        .spec
+                        .fallback_accelerators
+                        .iter()
+                        .copied()
+                        .filter(|acc| acc.is_gpu()),
+                );
             }
             if session.spec.accelerator != accelerator {
                 self.suggest_session_name(cx);
@@ -394,13 +408,43 @@ impl AppState {
                 if let Some(operation) = state.start(id).and_then(|start| start.operation.clone()) {
                     state.operation_ended(&operation, result.as_ref().map(Some));
                 }
-                if let Ok(outcome) = &result {
-                    let name = outcome.name.clone();
-                    state.toast_done(
-                        tr_args(cx, keys::PROVISION_READY_TOAST, &[("name", &name)]),
-                        cx,
-                    );
-                    state.count_ready(cx);
+                let started_name = state
+                    .start(id)
+                    .map(|start| start.session.spec.name.clone())
+                    .unwrap_or_default();
+                match &result {
+                    Ok(outcome) => {
+                        let name = outcome.name.clone();
+                        state.toast_done(
+                            tr_args(cx, keys::PROVISION_READY_TOAST, &[("name", &name)]),
+                            cx,
+                        );
+                        let hardware = format::hardware(
+                            cx,
+                            outcome.hardware.gpu.as_deref(),
+                            outcome.hardware.vram_mib,
+                        )
+                        .unwrap_or_else(|| tr(cx, format::accelerator_key(outcome.accelerator)));
+                        let title = tr(cx, keys::NOTIFY_READY_TITLE);
+                        let body = tr_args(
+                            cx,
+                            keys::NOTIFY_READY_BODY,
+                            &[("name", &name), ("hardware", &hardware)],
+                        );
+                        state.notify_desktop(&title, &body, cx);
+                        state.count_ready(cx);
+                    }
+                    Err(error) if !error.is(ErrorKind::Cancelled) => {
+                        let title = tr(cx, keys::NOTIFY_FAILED_TITLE);
+                        let why = errors::explain(error, false, cx).message;
+                        let body = tr_args(
+                            cx,
+                            keys::NOTIFY_FAILED_BODY,
+                            &[("name", &started_name), ("why", &why)],
+                        );
+                        state.notify_desktop(&title, &body, cx);
+                    }
+                    Err(_) => {}
                 }
                 if let Some(start) = state.start_mut(id) {
                     start.session.phase = match result {
@@ -637,6 +681,7 @@ mod tests {
         ProvisionEvent::WaitingForCapacity {
             attempt: 1,
             accelerator: Accelerator::G4,
+            next: None,
             refused,
             waited: Duration::from_secs(u64::from(refused) * 50),
             max_wait: Duration::from_secs(1800),

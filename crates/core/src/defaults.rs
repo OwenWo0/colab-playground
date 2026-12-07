@@ -36,6 +36,10 @@ pub struct Defaults {
     /// Wait between provisioning attempts. Default 20 s.
     #[serde(with = "serde_dur")]
     pub retry_delay: Duration,
+    /// Extra random wait (`0..=retry_jitter`) added between capacity checks to spread retries.
+    /// Default 0 s (fixed interval).
+    #[serde(default, with = "serde_dur")]
+    pub retry_jitter: Duration,
     /// How long to keep asking while Colab has no free machine with the accelerator. Default
     /// 30 min; zero does not wait.
     #[serde(with = "serde_dur")]
@@ -50,6 +54,10 @@ pub struct Defaults {
     pub usage_poll_idle: Duration,
     /// Accelerator pre-selected for new sessions. Default A100.
     pub accelerator: Accelerator,
+    /// Backup accelerators tried in order when the chosen one has no free machine. Empty waits
+    /// for `accelerator` alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_accelerators: Vec<Accelerator>,
     /// Request the high-RAM shape. Default false.
     pub high_mem: bool,
     /// Minimum GPU memory for new sessions. Default none.
@@ -70,11 +78,13 @@ impl Default for Defaults {
             max_concurrent_sessions: 2,
             max_attempts: 3,
             retry_delay: Duration::from_secs(20),
+            retry_jitter: Duration::ZERO,
             max_wait: Duration::from_secs(30 * 60),
             on_exhausted: OnExhausted::StopAndFail,
             usage_poll_active: Duration::from_secs(30),
             usage_poll_idle: Duration::from_secs(5 * 60),
             accelerator: Accelerator::A100,
+            fallback_accelerators: Vec::new(),
             high_mem: false,
             min_vram_mib: None,
             winddown_grace: Duration::from_secs(300),
@@ -96,10 +106,15 @@ impl Defaults {
         ProvisionSpec {
             name: name.into(),
             accelerator: self.accelerator,
+            fallback_accelerators: crate::provision::normalize_fallbacks(
+                self.accelerator,
+                self.fallback_accelerators.iter().copied(),
+            ),
             high_mem: self.high_mem,
             min_vram_mib: self.min_vram_mib,
             max_attempts: self.max_attempts,
             retry_delay: self.retry_delay,
+            retry_jitter: self.retry_jitter,
             max_wait: self.max_wait,
             on_exhausted: self.on_exhausted,
             guard: self.guard_policy(),

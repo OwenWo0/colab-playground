@@ -1320,4 +1320,40 @@ pub(super) const MESSAGES: Messages = &[
         SWITCH_COLAB_MAY_END,
         "其中沒有任何連線的執行階段可能會被 Colab 回收，上面執行的內容會隨之結束。",
     ),
+    (SETTINGS_NOTIFY_TITLE, "桌面通知"),
+    (
+        SETTINGS_NOTIFY_DESCRIPTION,
+        "工作階段或部署就緒，或啟動失敗時發送系統通知。",
+    ),
+    (DEF_FALLBACK_ACCELERATORS, "備選 GPU 佇列"),
+    (
+        DEF_FALLBACK_ACCELERATORS_HINT,
+        "依優先順序點選備選 GPU。當某型號暫無空閒或帳號無權限時，會自動輪詢下一個候選。",
+    ),
+    (DEF_RETRY_JITTER, "隨機等待抖動"),
+    (
+        DEF_RETRY_JITTER_HINT,
+        "等待空閒硬體期間在每次間隔上額外疊加的隨機秒數（0 表示固定間隔）。",
+    ),
+    (
+        PROV_WAITING_NEXT,
+        "Colab 沒有空閒的 {accelerator}，下一次嘗試 {next}（已等 {waited}，最多 {max}，已申請 {count} 次）…",
+    ),
+    (
+        PROV_WAITING_NEXT_HEADLINE,
+        "暫無空閒 {accelerator} · 下次嘗試 {next}",
+    ),
+    (
+        PROV_NO_AUTOSTOP_WAIT_WARN,
+        "目前未設定自動停止或閒置逾時：如果背景排隊在你離開時取得機器，將會持續計費直到手動停止。",
+    ),
+    (NOTIFY_READY_TITLE, "Colab 工作階段已就緒"),
+    (NOTIFY_READY_BODY, "{name} 已就緒（{hardware}）。"),
+    (NOTIFY_FAILED_TITLE, "Colab 啟動失敗"),
+    (NOTIFY_FAILED_BODY, "{name}：{why}"),
+    (NOTIFY_RUN_READY_TITLE, "Colab 部署已就緒"),
+    (RUNTIME_METRIC_GPU, "顯存 {used} / {total}"),
+    (RUNTIME_METRIC_GPU_UTIL, "顯存 {used} / {total}（{util}%）"),
+    (RUNTIME_METRIC_RAM, "記憶體 {used} / {total}"),
+    (RUNTIME_METRIC_IDLE, "閒置 {time}"),
 ];

@@ -312,6 +312,7 @@ impl Backend for MockBackend {
                 hardware: r.hardware(),
                 high_mem: r.high_mem,
                 region: Some(r.region.clone()),
+                metrics: None,
                 managed: tracked.is_some(),
                 estimated_rate_cu_per_hour: rate.filter(|_| tracked.is_some()),
                 estimated_spend_cu: tracked.as_ref().and_then(|t| t.spend.spend()),
