@@ -285,8 +285,8 @@ fn truncate(s: &mut String, max: usize) {
 // The code runs as a process of its own, never in the kernel: `colab exec` cells run one at a
 // time in one kernel, so code in a cell would hold up every snippet after it (the watchdog's,
 // a plugin run's polls), and a cell that times out keeps running with nothing left to stop it.
-// A shell around the code writes its exit code to a file, so it is known after the fact, even
-// when the kernel is gone.
+// A wrapper around the code keeps the process group alive until background children exit and
+// writes its exit code to a file, so it is known after the fact, even when the kernel is gone.
 
 /// The folder of code started on the VM: the code, its output and its exit code.
 pub fn code_dir(run_id: &str) -> String {
@@ -326,10 +326,56 @@ def _cpg_pid(d):
         return None, ""
 "#;
 
+/// Keeps the session/group leader alive until every other member of its process group exits,
+/// pinning the `(pid, start_time)` identity so [`crate::backend::Backend::poll_code`] and
+/// [`crate::backend::Backend::stop_code`] stay immune to PID reuse while tracking background
+/// children. The group counts as empty only once two scans in a row find no member: a member
+/// that forks and exits while one scan runs hides its child from that scan alone.
+const CODE_WRAPPER: &str = r#"import os, signal, subprocess, sys, time
+_sig = [False]
+def _on_term(*_):
+    _sig[0] = True
+signal.signal(signal.SIGTERM, _on_term)
+_d, _cmd = sys.argv[1], sys.argv[2:]
+_me = os.getpid()
+_rc = -signal.SIGTERM
+if not _sig[0]:
+    _c = subprocess.Popen(_cmd)
+    if _sig[0]:
+        try:
+            os.killpg(_me, signal.SIGTERM)
+        except OSError:
+            pass
+    _rc = _c.wait()
+_pg = b"%d" % _me
+if os.path.isdir("/proc"):
+    _quiet = 0
+    while _quiet < 2:
+        _left = False
+        for _n in os.listdir("/proc"):
+            if not _n.isdigit() or int(_n) == _me:
+                continue
+            try:
+                with open("/proc/%s/stat" % _n, "rb") as _fh:
+                    _f = _fh.read().rsplit(b")", 1)[1].split()
+                if len(_f) > 2 and _f[2] == _pg and _f[0] not in (b"Z", b"X"):
+                    _left = True
+                    break
+            except Exception:
+                pass
+        _quiet = 0 if _left else _quiet + 1
+        if _quiet < 2:
+            time.sleep(0.2)
+if not _sig[0]:
+    _code = _rc if _rc >= 0 else 128 - _rc
+    with open(_d + "/exit.tmp", "w") as _fh:
+        _fh.write("%d\n" % _code)
+    os.replace(_d + "/exit.tmp", _d + "/exit")
+"#;
+
 /// Code that writes `code` into its own folder and starts it detached, in a session of its
-/// own (so that stopping it reaches what it started too), under a shell that writes its exit
-/// code to a file when it ends. It gets the kernel's environment, without the `CPG_*`
-/// variables.
+/// own (so that stopping it reaches what it started too), under [`CODE_WRAPPER`]. It gets the
+/// kernel's environment, without the `CPG_*` variables.
 pub fn code_launch_snippet(language: crate::backend::CodeLanguage, code: &[u8]) -> String {
     use crate::backend::CodeLanguage;
     let b64 = B64.encode(code);
@@ -338,19 +384,18 @@ pub fn code_launch_snippet(language: crate::backend::CodeLanguage, code: &[u8]) 
         CodeLanguage::Bash => ("code.sh", r#"["bash", _path]"#),
     };
     format!(
-        r#"import base64, json, os, shlex, subprocess, sys
+        r#"import base64, json, os, subprocess, sys
 _d = "{VM_BASE}/code/" + os.environ.pop("{ENV_RUN_ID}")
 os.makedirs(_d, exist_ok=True)
 _path = _d + "/{file}"
 with open(_path, "wb") as _fh:
     _fh.write(base64.b64decode("{b64}"))
-_x = shlex.quote(_d + "/exit")
-_wrap = '"$@"; echo $? > %s.tmp && mv %s.tmp %s' % (_x, _x, _x)
+_wrap = r'''{CODE_WRAPPER}'''
 _env = {{k: v for k, v in os.environ.items() if not k.startswith("CPG_")}}
 _env["PYTHONUNBUFFERED"] = "1"
 _cwd = "{CODE_WORKDIR}" if os.path.isdir("{CODE_WORKDIR}") else _d
 with open(_d + "/{CODE_OUTPUT}", "ab") as _log:
-    _p = subprocess.Popen(["/bin/sh", "-c", _wrap, "sh"] + {command}, cwd=_cwd, env=_env,
+    _p = subprocess.Popen([sys.executable, "-I", "-S", "-c", _wrap, _d] + {command}, cwd=_cwd, env=_env,
                           stdin=subprocess.DEVNULL, stdout=_log, stderr=subprocess.STDOUT,
                           start_new_session=True, close_fds=True)
 del _env
@@ -559,6 +604,13 @@ mod tests {
         assert!(!launch.contains("os.system"), "only base64 is interpolated");
         assert!(launch.contains("start_new_session=True") && launch.contains("code.py"));
         assert!(launch.contains("/exit"), "the exit code is kept in a file");
+        assert!(
+            launch.contains("_wrap = r'''")
+                && launch.contains("\"-I\", \"-S\", \"-c\", _wrap")
+                && launch.contains("signal.SIGTERM")
+                && launch.contains("os.listdir(\"/proc\")"),
+            "wrapper uses isolated raw Python and keeps the group owner alive until children exit"
+        );
         assert!(code_launch_snippet(CodeLanguage::Bash, b"ls").contains("code.sh"));
         assert!(code_poll_snippet().contains(ENV_LOG_OFFSET));
         let stop = code_stop_snippet();

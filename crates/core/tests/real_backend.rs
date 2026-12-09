@@ -3088,6 +3088,100 @@ fn stopping_code_ends_what_it_started_too() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn background_child_keeps_code_run_active_and_stoppable_after_shell_exits() {
+    use colab_playground_core::backend::CodeLanguage;
+    let f = fixture();
+    f.adopt_alice();
+    f.provision("box", Accelerator::None);
+    let target = listed_ref(&f, "box");
+
+    // 1. A SIGTERM-terminating background child outlives the shell (which exits 0): stopping must
+    //    end the child cleanly on SIGTERM and suppress writing the shell's exit code 0.
+    let wait_for_pids = |run: &colab_playground_core::backend::CodeRun| {
+        let (mut output, mut offset) = (String::new(), 0);
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(Instant::now() < end, "{output}");
+            let poll = f.b.poll_code(run, offset, &nc()).unwrap();
+            assert!(poll.running);
+            output.push_str(&poll.output);
+            offset = poll.offset;
+            let shell = output
+                .lines()
+                .find_map(|l| l.strip_prefix("shell ")?.trim().parse::<u32>().ok());
+            let child = output
+                .lines()
+                .find_map(|l| l.strip_prefix("bg-ready ")?.trim().parse::<u32>().ok());
+            if let (Some(shell), Some(child)) = (shell, child) {
+                while process_runs(shell) {
+                    assert!(Instant::now() < end, "shell {shell} never exited");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                return (child, offset);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    let sigterm_code = "echo \"shell $$\"\npython3 -c 'import os, time; \
+                        print(\"bg-ready\", os.getpid(), flush=True); time.sleep(300)' &\n";
+    let run_term =
+        f.b.start_code(&target, CodeLanguage::Bash, sigterm_code, &nc())
+            .unwrap();
+    let (child_term, offset_term) = wait_for_pids(&run_term);
+    assert!(process_runs(child_term));
+    let still_term = f.b.poll_code(&run_term, offset_term, &nc()).unwrap();
+    assert!(still_term.running, "background child keeps run active");
+    assert_eq!(still_term.exit_code, None);
+
+    assert!(
+        f.b.stop_code(&run_term, &nc()).unwrap(),
+        "group is stoppable"
+    );
+    assert!(!process_runs(child_term), "SIGTERM ended background child");
+    let done_term = f.b.poll_code(&run_term, still_term.offset, &nc()).unwrap();
+    assert!(!done_term.running);
+    assert_eq!(
+        done_term.exit_code, None,
+        "stopped by SIGTERM must not report the shell's earlier exit 0"
+    );
+    assert!(
+        !f.b.stop_code(&run_term, &nc()).unwrap(),
+        "nothing left to stop"
+    );
+
+    // 2. A SIGTERM-ignoring background child outlives the shell and is terminated by SIGKILL.
+    let sigkill_code = "echo \"shell $$\"\npython3 -c 'import os, signal, time; \
+                        signal.signal(signal.SIGTERM, signal.SIG_IGN); \
+                        print(\"bg-ready\", os.getpid(), flush=True); time.sleep(300)' &\n";
+    let run_kill =
+        f.b.start_code(&target, CodeLanguage::Bash, sigkill_code, &nc())
+            .unwrap();
+    let (child_kill, offset_kill) = wait_for_pids(&run_kill);
+    assert!(process_runs(child_kill));
+    let still_kill = f.b.poll_code(&run_kill, offset_kill, &nc()).unwrap();
+    assert!(still_kill.running);
+    assert!(f.b.stop_code(&run_kill, &nc()).unwrap());
+    assert!(
+        !process_runs(child_kill),
+        "SIGKILL ended SIGTERM-ignoring background child"
+    );
+    let done_kill = f.b.poll_code(&run_kill, still_kill.offset, &nc()).unwrap();
+    assert!(!done_kill.running);
+    assert_eq!(done_kill.exit_code, None);
+
+    // 3. A short-lived background child finishes naturally and preserves the script's exit code.
+    let short = "(sleep 0.5; echo bg-done) &\nexit 7\n";
+    let run2 =
+        f.b.start_code(&target, CodeLanguage::Bash, short, &nc())
+            .unwrap();
+    let (out2, last2) = run_to_end(&f, &run2);
+    assert!(out2.contains("bg-done"), "got: {out2:?}");
+    assert_eq!(last2.exit_code, Some(7));
+}
+
 #[test]
 fn refresh_usage_skips_assignments_for_accounts_without_live_sessions() {
     let f = fixture();

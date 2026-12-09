@@ -1191,9 +1191,11 @@ with stop_runtime.",
         title: "Run code on a runtime",
         description: "Runs Python or a Bash script on a runtime of the active account, as a \
 program of its own in /content that keeps running until it ends, is cancelled or the runtime \
-stops. It can change anything on the runtime. Without yes: true it runs nothing and answers with \
-a preview. With yes: true it answers at once with an operation: get_operation shows the output \
-read so far and, once the code ends, its exit code; cancel_operation stops it.",
+stops. What it starts in the background is part of it until that ends too: start a program with \
+setsid to leave it running after the code. It can change anything on the runtime. Without \
+yes: true it runs nothing and answers with a preview. With yes: true it answers at once with an \
+operation: get_operation shows the output read so far and, once the code ends, its exit code; \
+cancel_operation stops it.",
         effect: Effect::Runs,
         params: &[
             RUNTIME_PARAM,

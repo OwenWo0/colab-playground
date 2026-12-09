@@ -360,8 +360,8 @@ pub struct CodePoll {
     /// Bytes left out before `output`, because the code wrote faster than it was read.
     pub skipped: u64,
     pub running: bool,
-    /// Its exit code once it has exited. `None` while it runs, and after it was ended
-    /// without one (by a signal that also ended the shell around it).
+    /// Its exit code once it has exited. `None` while it runs, and after it was ended without
+    /// one: by [`Backend::stop_code`], or by a signal that also ended the wrapper around it.
     pub exit_code: Option<i32>,
 }
 

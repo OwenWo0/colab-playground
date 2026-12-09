@@ -228,14 +228,18 @@ app and does nothing on its own: it never starts the app, signs in or runs `cola
   error together in one file on the runtime. It keeps running until it ends, is cancelled or its
   runtime stops, also when `ctl` is stopped or the app quits; but once the app no longer follows
   it, Colab may end a runtime that nothing is connected to, with the code
-  ([COLAB_NOTES.md](COLAB_NOTES.md#when-colab-ends-a-runtime)). Code that runs can change anything
-  on its runtime, even end what stops the runtime on time with the app closed; the stops that the
-  app makes itself while it runs still hold. It can read anything there too, and its output comes back
-  as it wrote it, with nothing masked: a token it prints is in the answer. The idle stop does not
-  count code that runs as activity, only a busy GPU: a runtime whose code leaves the GPU unused for
-  longer than the idle stop is stopped with the code. The code, and the output the app reads, also
-  go into the Colab CLI's local history of the runtime, as with any `colab exec`. The preview holds
-  `runtime` (as in `sessions`), `language` (`python` or `bash`), `code_bytes` and `working_dir`.
+  ([COLAB_NOTES.md](COLAB_NOTES.md#when-colab-ends-a-runtime)). What the code starts in the
+  background is part of it: the code counts as running until all that it started in its process
+  group has ended, with the exit code of the code itself, and a cancel stops that too. To leave a
+  program such as a server running after the code, start it in a session of its own (`setsid`).
+  Code that runs can change anything on its runtime, even end what stops the runtime on time with
+  the app closed; the stops that the app makes itself while it runs still hold. It can read
+  anything there too, and its output comes back as it wrote it, with nothing masked: a token it
+  prints is in the answer. The idle stop does not count code that runs as activity, only a busy
+  GPU: a runtime whose code leaves the GPU unused for longer than the idle stop is stopped with
+  the code. The code, and the output the app reads, also go into the Colab CLI's local history of
+  the runtime, as with any `colab exec`. The preview holds `runtime` (as in `sessions`), `language`
+  (`python` or `bash`), `code_bytes` and `working_dir`.
   The operation has `runtime` (`id`, `label`), `language`, `code_bytes`, `output_file` (the file on
   the runtime with all of the output; `null` until the code runs), `output` (the end of the output
   read so far, at most 64 KiB), `output_skipped_bytes` (how much output comes before that) and
