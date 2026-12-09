@@ -140,10 +140,7 @@ fn with_automatic_checks_off_nothing_is_asked(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_manual_check_shows_each_state(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempWith(r#"{ "check_updates": false }"#.into()),
-        ..Options::default()
-    };
+    let options = Options::default().settings(r#"{ "check_updates": false }"#);
     let mut app = TestApp::with(cx, options);
     app.click(Route::Settings.nav_selector());
     assert!(app.shown("update-status idle"));
@@ -154,10 +151,7 @@ fn a_manual_check_shows_each_state(cx: &mut TestAppContext) {
     });
     assert!(app.shown("update-status up-to-date"));
 
-    app.set_failures(MockFailures {
-        update_check_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.update_check_fails = true);
     app.click(UPDATE_CHECK_SELECTOR);
     assert!(app.shown("update-status failed"));
     let failed = app.text(keys::UPDATE_FAILED_TITLE);
@@ -176,13 +170,7 @@ fn a_manual_check_shows_each_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_automatic_failure_stays_quiet(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            update_check_fails: true,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.update_check_fails = true);
     let mut app = TestApp::with(cx, options);
     app.advance(POLL_CHECK);
     assert_eq!(app.mock.update_checks(), 1);
@@ -503,14 +491,9 @@ fn an_unverified_download_is_not_installed_and_never_offered_by_hand(cx: &mut Te
 fn after_a_restart_an_unverified_release_stays_unoffered(cx: &mut TestAppContext) {
     let version = next_version();
     let saved = format!(r#"{{ "update_latest": "{version}", "update_unverified": "{version}" }}"#);
-    let options = Options {
-        failures: MockFailures {
-            update_unsupported: true,
-            ..MockFailures::default()
-        },
-        config: ConfigDir::TempWith(saved),
-        ..Options::default()
-    };
+    let options = Options::default()
+        .settings(saved)
+        .fail(|f| f.update_unsupported = true);
     let mut app = TestApp::with(cx, options);
     assert!(!app.shown(UPDATE_NOTICE_SELECTOR));
     app.click(Route::Settings.nav_selector());
@@ -554,10 +537,9 @@ fn a_failed_download_or_install_keeps_this_version_and_offers_the_way_on(cx: &mu
     }
     app.set_failures(with(MockFailures::default()).failures);
     app.click(UPDATE_NOTICE_INSTALL);
-    app.set_failures(MockFailures {
-        update_available: true,
-        update_install_fails: true,
-        ..MockFailures::default()
+    app.fail(|f| {
+        f.update_available = true;
+        f.update_install_fails = true;
     });
     app.click(UPDATE_CONFIRM);
     app.set_failures(with(MockFailures::default()).failures);

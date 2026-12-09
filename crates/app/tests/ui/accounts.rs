@@ -22,8 +22,7 @@ use gpui::TestAppContext;
 use crate::support::{Options, TestApp};
 
 fn on_accounts(app: &mut TestApp<'_>) {
-    app.click(Route::Accounts.nav_selector());
-    assert_eq!(app.route(), Route::Accounts);
+    app.go(Route::Accounts);
 }
 
 fn dialog(app: &mut TestApp<'_>) -> Option<AccountDialog> {
@@ -73,7 +72,7 @@ fn start_adding(app: &mut TestApp<'_>) -> String {
 
 #[gpui::test]
 fn adding_an_account_opens_the_browser_and_signs_in_with_the_code(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::signed_out()));
+    let mut app = TestApp::scenario(cx, MockScenario::signed_out());
     assert_eq!(
         app.read(|state, _| state.sign_in_status()),
         SignInStatus::SignedOut
@@ -126,7 +125,7 @@ fn a_wrong_code_says_so_and_starting_again_gets_a_new_page(cx: &mut TestAppConte
         "rolled back"
     );
 
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.click("add-start-again");
     assert!(matches!(add_phase(&mut app), Some(AddPhase::Code { .. })));
     paste_code(&mut app, "4/0good");
@@ -136,7 +135,7 @@ fn a_wrong_code_says_so_and_starting_again_gets_a_new_page(cx: &mut TestAppConte
 
 #[gpui::test]
 fn closing_the_dialog_rolls_back_and_changes_nothing(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     start_adding(&mut app);
     app.click("dialog-cancel");
     assert!(dialog(&mut app).is_none());
@@ -147,7 +146,7 @@ fn closing_the_dialog_rolls_back_and_changes_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_click_outside_does_not_throw_a_started_sign_in_away(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     on_accounts(&mut app);
     app.click(ADD_SELECTOR);
     app.click_outside_dialog();
@@ -238,7 +237,7 @@ fn removing_an_account_asks_first_and_the_active_one_cannot_go(cx: &mut TestAppC
         ],
         runtimes: vec![],
     };
-    let mut app = TestApp::with(cx, Options::scenario(scenario));
+    let mut app = TestApp::scenario(cx, scenario);
     on_accounts(&mut app);
     let blocks: Vec<Option<RemoveBlock>> = app.read(|state, _| {
         state
@@ -279,13 +278,7 @@ fn an_account_with_runtimes_cannot_be_removed_yet(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_unreachable_keyring_is_explained_and_checked_again(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            keyring_unavailable: true,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.keyring_unavailable = true);
     let mut app = TestApp::with(cx, options);
     assert!(matches!(
         app.read(|state, _| state.sign_in_status()),
@@ -294,7 +287,7 @@ fn an_unreachable_keyring_is_explained_and_checked_again(cx: &mut TestAppContext
     on_accounts(&mut app);
     assert!(app.shown("accounts-keyring"));
 
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.click("keyring-again");
     assert_eq!(active_email(&mut app).as_deref(), Some("ada@example.com"));
 }

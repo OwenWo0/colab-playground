@@ -1,15 +1,5 @@
 //! Headless harness for the real app views: replaces browser end-to-end tests.
 //!
-//! ```text
-//! #[gpui::test]
-//! fn opens_sessions(cx: &mut TestAppContext) {
-//!     let mut app = TestApp::new(cx);              // mock backend, en-US, temp config dir
-//!     app.click(Route::Sessions.nav_selector());   // a real mouse click on the Ely NavItem
-//!     assert_eq!(app.route(), Route::Sessions);
-//!     assert!(app.shown("page sessions Sessions"));
-//! }
-//! ```
-//!
 //! Elements are found by gpui debug selectors (`VisualTestContext::debug_bounds`): Ely's own
 //! (`segment theme.dark`, `option-list`, ...) or the app's, set with
 //! `colab_playground::ui::tagged`. After every input the harness settles: runs the executor until
@@ -19,8 +9,8 @@
 //!
 //! The backend is always core's headless `MockBackend` (a `ManualClock`, zero step delay so
 //! virtual time only moves when a test calls [`TestApp::advance`]). There is no way to build a
-//! real backend here. Failures can be set before start ([`Options::failures`]; `cli_missing`
-//! only works that way) or flipped mid-test ([`TestApp::set_failures`]).
+//! real backend here. Failures can be set before start ([`Options::fail`]; `cli_missing`
+//! only works that way) or flipped mid-test ([`TestApp::fail`]).
 
 use std::{
     path::{Path, PathBuf},
@@ -33,7 +23,7 @@ use colab_playground::{
     i18n::{self, Language},
     route::Route,
     settings::{Settings, SettingsStore},
-    state::{AppState, StateOptions},
+    state::{AppState, Overlay, StateOptions},
     ui::root::RootView,
 };
 use colab_playground_core::{
@@ -89,6 +79,26 @@ impl Options {
             ..Self::default()
         }
     }
+
+    pub fn fail(mut self, f: impl FnOnce(&mut MockFailures)) -> Self {
+        f(&mut self.failures);
+        self
+    }
+
+    pub fn settings(mut self, json: impl Into<String>) -> Self {
+        self.config = ConfigDir::TempWith(json.into());
+        self
+    }
+
+    pub fn locale(mut self, locale: Option<&str>) -> Self {
+        self.os_locale = locale.map(str::to_owned);
+        self
+    }
+
+    pub fn config(mut self, config: ConfigDir) -> Self {
+        self.config = config;
+        self
+    }
 }
 
 pub struct TestApp<'a> {
@@ -109,6 +119,10 @@ pub struct TestApp<'a> {
 impl<'a> TestApp<'a> {
     pub fn new(cx: &'a mut TestAppContext) -> Self {
         Self::with(cx, Options::default())
+    }
+
+    pub fn scenario(cx: &'a mut TestAppContext, scenario: MockScenario) -> Self {
+        Self::with(cx, Options::scenario(scenario))
     }
 
     /// The app built from `options`, settled: what it loads on start has arrived.
@@ -148,6 +162,13 @@ impl<'a> TestApp<'a> {
         self.mock.set_failures(failures);
     }
 
+    /// Replaces the mock's failure switches via a closure (all but `cli_missing` act at once).
+    pub fn fail(&mut self, f: impl FnOnce(&mut MockFailures)) {
+        let mut failures = MockFailures::default();
+        f(&mut failures);
+        self.mock.set_failures(failures);
+    }
+
     /// Types `text` into a text field the root view owns, as if pasted.
     pub fn fill(
         &mut self,
@@ -166,39 +187,38 @@ impl<'a> TestApp<'a> {
         self.cx.update(|_, cx| read(root.read(cx), cx))
     }
 
-    /// Resizes the window, then settles.
     pub fn resize(&mut self, window: Size<Pixels>) {
         self.cx.simulate_resize(window);
         self.settle();
     }
 
-    /// The URL the app last asked the platform to open, if any.
     pub fn opened_url(&mut self) -> Option<String> {
         self.cx.opened_url()
     }
 
-    /// Lets every pending render, observer and task finish.
     pub fn settle(&mut self) {
         settle(self.cx);
     }
 
-    /// The bounds of the element carrying `selector` in the last frame.
     pub fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
         self.cx.debug_bounds(leak(selector))
     }
 
-    /// Whether an element with `selector` was drawn in the last frame.
     pub fn shown(&mut self, selector: &str) -> bool {
         self.bounds(selector).is_some()
     }
 
-    /// A left click in the middle of the element carrying `selector`, then settles.
     pub fn click(&mut self, selector: &str) {
         self.reveal(selector);
         let bounds = self
             .bounds(selector)
             .unwrap_or_else(|| panic!("no element with selector {selector:?} was drawn"));
         click_at(self.cx, bounds.center());
+    }
+
+    pub fn go(&mut self, route: Route) {
+        self.click(route.nav_selector());
+        assert_eq!(self.route(), route);
     }
 
     /// A left click on the scrim of the open dialog, halfway between the window's left edge and
@@ -221,17 +241,13 @@ impl<'a> TestApp<'a> {
                 return;
             };
             let viewport = self.cx.update(|window, _| window.viewport_size());
-            let margin = px(24.0);
-            let above = bounds.top() < px(0.0);
-            let below = bounds.bottom() > viewport.height - margin;
-            if !above && !below {
+            if bounds.top() >= px(0.0) && bounds.bottom() <= viewport.height - px(24.0) {
                 return;
             }
             let Some(page) = self.bounds(colab_playground::ui::root::PAGE_SELECTOR) else {
                 return;
             };
-            let target = page.top() + page.size.height / 2.0;
-            let delta = target - bounds.center().y;
+            let delta = page.top() + page.size.height / 2.0 - bounds.center().y;
             self.cx.simulate_event(gpui::ScrollEvent {
                 position: page.center(),
                 delta: gpui::ScrollDelta::Pixels(point(px(0.0), delta)),
@@ -259,7 +275,6 @@ impl<'a> TestApp<'a> {
         click_at(self.cx, at);
     }
 
-    /// Keystrokes such as `"tab"`, `"enter"` or `"secondary-z"`, then settles.
     pub fn press(&mut self, keystrokes: &str) {
         self.cx.simulate_keystrokes(keystrokes);
         self.settle();
@@ -270,13 +285,22 @@ impl<'a> TestApp<'a> {
         self.cx.update(|_, cx| read(state.read(cx), cx))
     }
 
+    /// Changes the app state without settling or drawing: in a headless test a frame can run
+    /// backend calls in flight to their end.
+    pub fn update_now<R>(
+        &mut self,
+        update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
+    ) -> R {
+        let state = self.state.clone();
+        self.cx.update(|_, cx| state.update(cx, update))
+    }
+
     /// Changes the app state as a view would, then settles.
     pub fn update<R>(
         &mut self,
         update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
     ) -> R {
-        let state = self.state.clone();
-        let result = self.cx.update(|_, cx| state.update(cx, update));
+        let result = self.update_now(update);
         self.settle();
         result
     }
@@ -287,8 +311,7 @@ impl<'a> TestApp<'a> {
         &mut self,
         update: impl FnOnce(&mut AppState, &mut Context<AppState>) -> R,
     ) -> R {
-        let state = self.state.clone();
-        let result = self.cx.update(|_, cx| state.update(cx, update));
+        let result = self.update_now(update);
         self.draw_now();
         result
     }
@@ -305,6 +328,10 @@ impl<'a> TestApp<'a> {
         self.read(|state, _| state.route())
     }
 
+    pub fn overlay(&mut self) -> Option<Overlay> {
+        self.read(|state, _| state.overlay().cloned())
+    }
+
     pub fn language(&mut self) -> Language {
         self.cx.update(|_, cx| i18n::current(cx))
     }
@@ -313,24 +340,17 @@ impl<'a> TestApp<'a> {
         self.cx.update(|_, cx| cx.theme().mode())
     }
 
-    /// A message of the app's catalog in the shown language.
     pub fn text(&mut self, key: &str) -> SharedString {
         self.cx.update(|_, cx| i18n::tr(cx, key))
     }
 
     pub fn toasts(&mut self) -> Vec<SharedString> {
-        let toaster = self.read(|state, _| state.toaster().clone());
-        self.cx.update(|_, cx| {
-            toaster
-                .read(cx)
-                .shown()
-                .into_iter()
-                .map(|(title, _)| title)
-                .collect()
-        })
+        self.toasts_with_severity()
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect()
     }
 
-    /// Toast titles with their severity, oldest first.
     pub fn toasts_with_severity(
         &mut self,
     ) -> Vec<(
@@ -351,13 +371,11 @@ impl<'a> TestApp<'a> {
 
     /// What is on disk now, read the way the app reads it at startup.
     pub fn saved_settings(&self) -> Option<Settings> {
-        let file = self.settings_file()?;
-        let text = std::fs::read_to_string(file).ok()?;
+        let text = std::fs::read_to_string(self.settings_file()?).ok()?;
         Some(Settings::from_json(&text).expect("the app writes valid settings"))
     }
 }
 
-/// The app's state started from `options`, with no window and nothing run yet.
 struct Started {
     state: Entity<AppState>,
     mock: MockBackend,
@@ -372,9 +390,7 @@ fn start(cx: &mut TestAppContext, options: Options) -> Started {
     cx.update(ely_gpui_component::init_for_tests);
     let config = match &options.config {
         ConfigDir::None => None,
-        ConfigDir::Temp | ConfigDir::TempWith(_) | ConfigDir::TempNested(_) => {
-            Some(tempfile::tempdir().expect("a temporary config dir"))
-        }
+        _ => Some(tempfile::tempdir().expect("a temporary config dir")),
     };
     if let (ConfigDir::TempWith(text), Some(dir)) = (&options.config, &config) {
         std::fs::write(dir.path().join("settings.json"), text).expect("seeded settings");
@@ -383,7 +399,6 @@ fn start(cx: &mut TestAppContext, options: Options) -> Started {
         ConfigDir::TempNested(sub) => dir.path().join(sub),
         _ => dir.path().to_path_buf(),
     });
-    let store = SettingsStore::new(config_dir.clone());
     let (mut mock_config, clock) = MockConfig::headless(options.scenario);
     mock_config.step_delay = Duration::ZERO;
     let cancel_switch = CancelSwitch::default();
@@ -396,6 +411,7 @@ fn start(cx: &mut TestAppContext, options: Options) -> Started {
     mock_config.failures = options.failures;
     let mock = MockBackend::new(mock_config);
     let source = BackendSource::Mock(Arc::new(mock.clone()) as Arc<dyn Backend>);
+    let store = SettingsStore::new(config_dir.clone());
     let state = cx.update(|cx| {
         AppState::init(
             StateOptions {
@@ -435,8 +451,6 @@ impl Launch {
     }
 }
 
-/// A bare window over `build`, after Ely's test init: for testing one Ely component or a
-/// scratch view without the whole app.
 pub fn mount<V: Render + 'static>(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
@@ -455,16 +469,9 @@ pub fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// A left click at `at`, then settles.
 pub fn click_at(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
     cx.simulate_click(at, Modifiers::none());
     settle(cx);
-}
-
-/// Clicks Sessions in the navigation and checks that it is now the current page.
-pub fn on_sessions(app: &mut TestApp<'_>) {
-    app.click(Route::Sessions.nav_selector());
-    assert_eq!(app.route(), Route::Sessions);
 }
 
 /// `debug_bounds` takes `&'static str`; selectors built at run time are leaked (tests only).

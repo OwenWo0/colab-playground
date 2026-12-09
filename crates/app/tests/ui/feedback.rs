@@ -64,7 +64,7 @@ fn asking(app: &mut TestApp<'_>) -> bool {
 
 #[gpui::test]
 fn it_asks_after_a_few_runtimes_at_the_pause_after_a_stop(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     for _ in 1..READY_BEFORE_ASKING {
         start_and_stop(&mut app);
         assert!(!asking(&mut app), "too early");
@@ -174,10 +174,8 @@ fn not_now_asks_once_more_a_while_later_and_then_stops(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn it_waits_until_nothing_runs_on_any_account(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempWith(format!(r#"{{ "ready_count": {READY_BEFORE_ASKING} }}"#)),
-        ..Options::default()
-    };
+    let options =
+        Options::default().settings(format!(r#"{{ "ready_count": {READY_BEFORE_ASKING} }}"#));
     let mut app = TestApp::with(cx, options);
     // Two sessions and a runtime opened in the browser on the active account, one session on
     // the other account.
@@ -241,7 +239,7 @@ fn it_asks_after_a_stop_that_returned_during_a_listing(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn about_offers_feedback_at_any_time(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.click(Route::Settings.nav_selector());
     app.click(FEEDBACK_LINK_SELECTOR);
     assert_eq!(app.opened_url(), Some(feedback_page()));
@@ -253,7 +251,7 @@ fn about_offers_feedback_at_any_time(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn about_opens_the_sponsor_page(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.click(Route::Settings.nav_selector());
     app.click(SPONSOR_LINK_SELECTOR);
     assert_eq!(app.opened_url().as_deref(), Some(SPONSOR_PAGE));

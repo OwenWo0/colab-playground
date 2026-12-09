@@ -13,10 +13,7 @@ use colab_playground::{
         sidebar::USAGE_SLOT_SELECTOR,
     },
 };
-use colab_playground_core::{
-    mock::{MockFailures, MockScenario},
-    usage::UsageSnapshot,
-};
+use colab_playground_core::{mock::MockScenario, usage::UsageSnapshot};
 use gpui::{SharedString, TestAppContext};
 
 use crate::support::{Options, TestApp};
@@ -67,10 +64,7 @@ fn the_badge_burns_down_with_the_clock_and_turns_stale_when_fetching_fails(
         "{text}"
     );
 
-    app.set_failures(MockFailures {
-        usage_fetch_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.usage_fetch_fails = true);
     app.advance(Duration::from_secs(60));
     let stale = active_snapshot(&mut app).expect("the last values are kept");
     assert!(stale.stale, "a failed fetch marks the snapshot stale");
@@ -88,13 +82,7 @@ fn the_badge_burns_down_with_the_clock_and_turns_stale_when_fetching_fails(
 
 #[gpui::test]
 fn without_a_reading_usage_is_unknown_not_zero(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            usage_fetch_fails: true,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.usage_fetch_fails = true);
     let mut app = TestApp::with(cx, options);
     assert!(active_snapshot(&mut app).is_none());
     let unknown = app.text(keys::SHELL_USAGE);
@@ -117,10 +105,7 @@ fn stale_unmanaged_warning_describes_the_last_reading(cx: &mut TestAppContext) {
         .update(|_, cx| tr_args(cx, keys::UNMANAGED_ONE, &[("email", &email)]));
     let current_title = app.text(keys::UNMANAGED_TITLE);
     assert!(app.shown(&format!("unmanaged-warning {current_title} {current}")));
-    app.set_failures(MockFailures {
-        usage_fetch_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.usage_fetch_fails = true);
     app.advance(Duration::from_secs(60));
     assert!(active_snapshot(&mut app).unwrap().stale);
     let historical = app
@@ -136,10 +121,7 @@ fn a_refresh_that_fails_outright_is_shown_on_accounts(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.click(Route::Accounts.nav_selector());
     assert!(!app.shown(USAGE_ERROR_SELECTOR));
-    app.set_failures(MockFailures {
-        keyring_unavailable: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.keyring_unavailable = true);
     app.click(REFRESH_SELECTOR);
     assert!(app.read(|state, _| state.usage_error().is_some()));
     assert!(app.shown(USAGE_ERROR_SELECTOR), "not a silent failure");
@@ -172,10 +154,7 @@ fn unverified_ownership_is_unknown_even_when_usage_is_fresh_or_stale(cx: &mut Te
     let body = app
         .cx
         .update(|_, cx| tr_args(cx, keys::UNMANAGED_UNKNOWN, &[("email", &email)]));
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec![email.clone()],
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.unlisted_accounts = vec![email.clone()]);
     app.advance(Duration::from_secs(60));
     assert!(!active_snapshot(&mut app).unwrap().stale);
     assert!(app.read(|state, _| {
@@ -185,15 +164,14 @@ fn unverified_ownership_is_unknown_even_when_usage_is_fresh_or_stale(cx: &mut Te
             .any(|(e, count, _)| e.as_ref() == Some(&email) && count.is_none())
     }));
     assert!(app.shown(&format!("unmanaged-warning {title} {body}")));
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec![email.clone()],
-        usage_fetch_fails: true,
-        ..MockFailures::default()
+    app.fail(|f| {
+        f.unlisted_accounts = vec![email.clone()];
+        f.usage_fetch_fails = true;
     });
     app.advance(Duration::from_secs(60));
     assert!(active_snapshot(&mut app).unwrap().stale);
     assert!(app.shown(&format!("unmanaged-warning {title} {body}")));
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.advance(Duration::from_secs(60));
     assert!(!app.shown(&format!("unmanaged-warning {title} {body}")));
 }
@@ -213,10 +191,7 @@ fn unknown_ownership_on_one_account_keeps_the_title_of_a_counted_one(cx: &mut Te
     let unknown = app
         .cx
         .update(|_, cx| tr_args(cx, keys::UNMANAGED_UNKNOWN, &[("email", &unknown_email)]));
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec![unknown_email.clone()],
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.unlisted_accounts = vec![unknown_email.clone()]);
     app.advance(Duration::from_secs(60));
     let title = app.text(keys::UNMANAGED_TITLE);
     let counted = app
@@ -227,10 +202,9 @@ fn unknown_ownership_on_one_account_keeps_the_title_of_a_counted_one(cx: &mut Te
 {unknown}"
     )));
 
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec![unknown_email],
-        usage_fetch_fails: true,
-        ..MockFailures::default()
+    app.fail(|f| {
+        f.unlisted_accounts = vec![unknown_email];
+        f.usage_fetch_fails = true;
     });
     app.advance(Duration::from_secs(60));
     let title = app.text(keys::UNMANAGED_LAST_TITLE);
@@ -245,7 +219,7 @@ fn unknown_ownership_on_one_account_keeps_the_title_of_a_counted_one(cx: &mut Te
 
 #[gpui::test]
 fn refresh_fetches_now_and_the_poller_waits_for_its_cadence(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let first = active_snapshot(&mut app).expect("fetched at start");
 
     // Nothing runs on `single`, so the idle cadence (5 min) applies: one check is not enough.

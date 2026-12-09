@@ -27,8 +27,7 @@ fn index(pref: LanguagePref) -> usize {
 
 fn open_settings(cx: &mut TestAppContext, options: Options) -> TestApp<'_> {
     let mut app = TestApp::with(cx, options);
-    app.click(Route::Settings.nav_selector());
-    assert_eq!(app.route(), Route::Settings);
+    app.go(Route::Settings);
     app
 }
 
@@ -93,10 +92,7 @@ fn picking_a_language_redraws_in_it_and_saves_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn system_language_follows_the_os_locale(cx: &mut TestAppContext) {
-    let options = Options {
-        os_locale: Some("zh-HK".into()),
-        ..Options::default()
-    };
+    let options = Options::default().locale(Some("zh-HK"));
     let mut app = open_settings(cx, options);
     assert_eq!(
         app.read(|state, _| state.settings().language),
@@ -198,10 +194,7 @@ fn system_appearance_changes_are_followed_only_under_system(cx: &mut TestAppCont
 
 #[gpui::test]
 fn saved_settings_apply_at_startup(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempWith(r#"{ "language": "zh-TW", "appearance": "dark" }"#.into()),
-        ..Options::default()
-    };
+    let options = Options::default().settings(r#"{ "language": "zh-TW", "appearance": "dark" }"#);
     let mut app = TestApp::with(cx, options);
     assert_eq!(app.language(), Language::ZhTw);
     assert_eq!(app.mode(), Mode::Dark);
@@ -211,10 +204,7 @@ fn saved_settings_apply_at_startup(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_corrupt_settings_file_starts_with_defaults_and_says_so(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempWith("{ this is not json".into()),
-        ..Options::default()
-    };
+    let options = Options::default().settings("{ this is not json");
     let mut app = TestApp::with(cx, options);
     assert_eq!(app.language(), Language::EnUs);
     assert_eq!(app.mode(), Mode::Light);
@@ -235,10 +225,7 @@ fn a_corrupt_settings_file_starts_with_defaults_and_says_so(cx: &mut TestAppCont
 
 #[gpui::test]
 fn without_a_config_dir_settings_still_apply(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::None,
-        ..Options::default()
-    };
+    let options = Options::default().config(ConfigDir::None);
     let mut app = open_settings(cx, options);
     assert!(app.read(|state, _| state.store().file().is_none()));
     app.click("segment theme.dark");
@@ -253,10 +240,7 @@ fn deep_folder() -> String {
 
 #[gpui::test]
 fn the_settings_file_path_fits_the_row_at_the_minimum_window_size(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempNested(deep_folder()),
-        ..Options::default()
-    };
+    let options = Options::default().config(ConfigDir::TempNested(deep_folder()));
     let mut app = open_settings(cx, options);
     for window in [crate::support::WINDOW, WINDOW_MIN_SIZE] {
         app.resize(window);
@@ -309,10 +293,7 @@ fn the_command_line_section_copies_the_program_to_run(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn open_folder_creates_and_opens_the_config_folder(cx: &mut TestAppContext) {
-    let options = Options {
-        config: ConfigDir::TempNested("not-created-yet".into()),
-        ..Options::default()
-    };
+    let options = Options::default().config(ConfigDir::TempNested("not-created-yet".into()));
     let mut app = open_settings(cx, options);
     let dir = app.config_dir().expect("a config dir").to_path_buf();
     assert!(!dir.exists());

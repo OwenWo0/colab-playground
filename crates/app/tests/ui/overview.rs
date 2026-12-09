@@ -98,7 +98,7 @@ fn a_failed_install_says_so_keeps_the_log_and_can_run_again(cx: &mut TestAppCont
     assert!(app.shown("error-install"), "the failure is explained");
     assert_eq!(step_state(&mut app, EnvironmentStep::Cli), StepState::Todo);
 
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.click(INSTALL_SELECTOR);
     assert_eq!(
         app.read(|state, _| state.install().phase.clone()),
@@ -162,7 +162,7 @@ fn an_install_that_still_misses_colab_points_to_settings(cx: &mut TestAppContext
     );
 
     // The user put the folder on PATH meanwhile.
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.click(Route::Overview.nav_selector());
     app.click(CHECK_AGAIN_SELECTOR);
     assert_eq!(step_state(&mut app, EnvironmentStep::Cli), StepState::Done);

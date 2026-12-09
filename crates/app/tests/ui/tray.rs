@@ -21,10 +21,10 @@ use colab_playground::{
         root::RootView,
     },
 };
-use colab_playground_core::mock::{MockFailures, MockScenario};
+use colab_playground_core::mock::MockScenario;
 use gpui::{App, TestAppContext, VisualTestContext};
 
-use crate::support::{ConfigDir, Options, TestApp, settle};
+use crate::support::{Options, TestApp, settle};
 
 fn quit_prompt_open(state: &AppState) -> bool {
     matches!(state.overlay(), Some(Overlay::Quit(_)))
@@ -70,7 +70,7 @@ fn closing_quits_as_before_with_the_setting_off(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn closing_quits_as_before_on_a_desktop_without_a_tray(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.update(|state, cx| state.set_tray_status(TrayStatus::Unavailable, cx));
     assert!(app.read(|state, _| state.close_to_tray_setting()));
     assert!(!app.cx.simulate_close(), "the app quits instead");
@@ -135,10 +135,7 @@ fn closing_into_the_tray_answers_the_quit_prompt_with_cancel(cx: &mut TestAppCon
 fn a_stop_all_that_fails_after_the_window_closed_opens_it_again(cx: &mut TestAppContext) {
     let mut app = with_tray(cx);
     app.update(|state, cx| state.request_quit(cx));
-    app.set_failures(MockFailures {
-        runtimes_listing_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.runtimes_listing_fails = true);
     let state = app.state.clone();
     app.cx
         .update(|_, cx| state.update(cx, |state, cx| state.quit_stopping_all(cx)));
@@ -203,7 +200,7 @@ fn the_window_opens_again_showing_what_its_fields_showed(cx: &mut TestAppContext
 
 #[gpui::test]
 fn quitting_with_nothing_billing_quits_from_the_tray(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.update(|state, cx| state.set_tray_status(TrayStatus::Shown, cx));
     assert!(app.cx.simulate_close());
     app.settle();
@@ -245,10 +242,7 @@ fn a_second_launch_opens_the_closed_window(cx: &mut TestAppContext) {
 fn the_setting_is_on_until_turned_off_in_settings(cx: &mut TestAppContext) {
     let mut app = TestApp::with(
         cx,
-        Options {
-            config: ConfigDir::TempWith(r#"{ "language": "en-US" }"#.into()),
-            ..Options::default()
-        },
+        Options::default().settings(r#"{ "language": "en-US" }"#),
     );
     assert!(
         app.read(|state, _| state.close_to_tray_setting()),

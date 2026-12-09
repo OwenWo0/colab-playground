@@ -72,7 +72,7 @@ fn open_deploy_form(app: &mut TestApp<'_>) {
 
 #[gpui::test]
 fn quick_deploy_runs_to_a_ready_endpoint(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     open_deploy_form(&mut app);
 
     // Search, pick a result, see which quantisation fits.
@@ -113,7 +113,7 @@ fn quick_deploy_runs_to_a_ready_endpoint(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_deployment_left_running_comes_back_after_a_restart(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::left_running()));
+    let mut app = TestApp::scenario(cx, MockScenario::left_running());
     assert_eq!(
         app.route(),
         Route::Overview,
@@ -205,7 +205,7 @@ fn a_deployment_on_another_account_is_not_picked_up(cx: &mut TestAppContext) {
         managed: true,
         run: Some("llama-cpp".into()),
     });
-    let mut app = TestApp::with(cx, Options::scenario(scenario));
+    let mut app = TestApp::scenario(cx, scenario);
     assert_eq!(
         run_phase(&mut app),
         None,
@@ -226,7 +226,7 @@ fn log_ends(app: &mut TestApp<'_>) -> (usize, String, String) {
 
 #[gpui::test]
 fn a_long_log_keeps_its_newest_lines_whatever_adds_them(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     open_deploy_form(&mut app);
     app.fill(|inputs| inputs.hf_query.clone(), "qwen3");
     app.click("hf-search");
@@ -325,10 +325,7 @@ fn a_runtime_is_only_called_stopped_when_its_account_was_listed(cx: &mut TestApp
         "the listing no longer has it"
     );
     // The run's account cannot be listed now: whether its runtime is gone is not known.
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec!["ada@example.com".into()],
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.unlisted_accounts = vec!["ada@example.com".into()]);
     app.update(|state, cx| state.load_runtimes(cx));
     assert!(!app.shown("run-session-stopped"));
     assert!(app.shown(colab_playground::ui::pages::plugins::RUN_SESSION_UNKNOWN_SELECTOR));
@@ -410,7 +407,7 @@ fn drive_step(app: &mut TestApp<'_>) -> Option<DriveStep> {
 
 #[gpui::test]
 fn drive_is_connected_for_a_run_once_the_user_allows_access(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let _fixture = open_drive_form(&mut app);
     assert!(app.shown(RUN_DRIVE), "the plugin asks for Google Drive");
     assert_eq!(
@@ -478,7 +475,7 @@ fn a_consent_colab_did_not_get_is_asked_for_again(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_run_nobody_allows_drive_access_for_stops_the_runtime_it_started(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let _fixture = open_drive_form(&mut app);
     app.click(RUN_DRIVE);
     app.click(RUN_START);
@@ -529,7 +526,7 @@ en = "Web page"
 
 #[gpui::test]
 fn the_install_card_opens_the_community_list(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.click(Route::Plugins.nav_selector());
     app.click(COMMUNITY_LINK);
     assert_eq!(app.opened_url().as_deref(), Some(COMMUNITY_PLUGINS_PAGE));
@@ -550,13 +547,8 @@ fn a_plugin_from_a_folder_is_installed_after_confirming(cx: &mut TestAppContext)
     let folder = fixture.path().display().to_string();
     app.fill(|inputs| inputs.plugin_source.clone(), &folder);
     app.click(INSTALL_CHECK);
-    let Some(Overlay::InstallPlugin(InstallPrompt::Preview(preview))) =
-        app.read(|state, _| state.overlay().cloned())
-    else {
-        panic!(
-            "expected the confirmation, got {:?}",
-            app.read(|state, _| state.overlay().cloned())
-        );
+    let Some(Overlay::InstallPlugin(InstallPrompt::Preview(preview))) = app.overlay() else {
+        panic!("expected the confirmation, got {:?}", app.overlay());
     };
     assert_eq!(preview.manifest.id, "hello-web");
     assert!(
@@ -585,7 +577,7 @@ fn the_overview_shows_the_enabled_plugins_left_on_it(cx: &mut TestAppContext) {
     let fixture = tempfile::tempdir().expect("a fixture folder");
     std::fs::write(fixture.path().join("plugin.toml"), FIXTURE_MANIFEST).expect("manifest");
     std::fs::write(fixture.path().join("run.sh"), "#!/bin/bash\necho hello\n").expect("script");
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.click(Route::Plugins.nav_selector());
     let folder = fixture.path().display().to_string();
     app.fill(|inputs| inputs.plugin_source.clone(), &folder);
@@ -722,7 +714,7 @@ fn the_plugins_folder_is_read_again_when_plugins_opens_and_on_check_again(cx: &m
     assert!(app.shown(&failed_selector(UNLOADABLE_PLUGIN)));
 
     // Fixed while the page is open, it goes on "Check again".
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     assert!(app.shown(&failed_selector(UNLOADABLE_PLUGIN)));
     app.click(&check_failed_selector(UNLOADABLE_PLUGIN));
     assert!(!app.shown(&failed_selector(UNLOADABLE_PLUGIN)));
@@ -763,9 +755,7 @@ fn closing_the_install_confirmation_drops_the_staged_copy(cx: &mut TestAppContex
     let check = |app: &mut TestApp| {
         app.fill(|inputs| inputs.plugin_source.clone(), &folder);
         app.click(INSTALL_CHECK);
-        let Some(Overlay::InstallPlugin(InstallPrompt::Preview(preview))) =
-            app.read(|state, _| state.overlay().cloned())
-        else {
+        let Some(Overlay::InstallPlugin(InstallPrompt::Preview(preview))) = app.overlay() else {
             panic!("expected the confirmation");
         };
         assert_eq!(staged_copies(ID), std::slice::from_ref(&preview.staged_dir));
@@ -796,10 +786,7 @@ fn closing_the_install_confirmation_drops_the_staged_copy(cx: &mut TestAppContex
     // The quit confirmation takes the place of the dialog.
     check(&mut app);
     app.update(|state, cx| state.request_quit(cx));
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::Quit(_))
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::Quit(_))));
     assert!(staged_copies(ID).is_empty());
     app.update(|state, cx| state.close_overlay(cx));
 
@@ -808,7 +795,7 @@ fn closing_the_install_confirmation_drops_the_staged_copy(cx: &mut TestAppContex
     std::fs::remove_file(staged.join("run.sh")).expect("the staged script");
     app.click(INSTALL_CONFIRM);
     assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
+        app.overlay(),
         Some(Overlay::InstallPlugin(InstallPrompt::Failed(_)))
     ));
     assert!(staged_copies(ID).is_empty());
@@ -827,13 +814,13 @@ fn a_click_outside_does_not_stop_the_check(cx: &mut TestAppContext) {
     // which comes after the click has been handled.
     app.update_and_draw(|state, cx| state.inspect_plugin(folder, cx));
     assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
+        app.overlay(),
         Some(Overlay::InstallPlugin(InstallPrompt::Checking))
     ));
     app.click_outside_dialog();
     assert!(
         matches!(
-            app.read(|state, _| state.overlay().cloned()),
+            app.overlay(),
             Some(Overlay::InstallPlugin(InstallPrompt::Preview(_)))
         ),
         "the check went on to its answer"
@@ -878,7 +865,7 @@ fn closing_the_install_dialog_stops_its_check(cx: &mut TestAppContext) {
     app.fill(|inputs| inputs.plugin_source.clone(), &folder);
     app.click(INSTALL_CHECK);
     assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
+        app.overlay(),
         Some(Overlay::InstallPlugin(InstallPrompt::Preview(_)))
     ));
 }
@@ -887,7 +874,7 @@ fn closing_the_install_dialog_stops_its_check(cx: &mut TestAppContext) {
 fn secrets_never_show_up_anywhere(cx: &mut TestAppContext) {
     const SECRET: &str = "sk-very-secret-4711";
     const TOKEN: &str = "hf_token-secret-0815";
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
 
     // The Hugging Face token: saved from the masked field, which is then emptied.
     app.click(Route::Plugins.nav_selector());
@@ -960,7 +947,7 @@ fn secrets_never_show_up_anywhere(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_rejected_deploy_keeps_the_secret_typed(cx: &mut TestAppContext) {
     const SECRET: &str = "sk-very-secret-4711";
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.click(Route::Plugins.nav_selector());
     open_deploy_form_from_plugins(&mut app);
     let key = |app: &mut TestApp<'_>| {
@@ -1022,7 +1009,7 @@ fn open_deploy_form_from_plugins(app: &mut TestApp<'_>) {
 
 #[gpui::test]
 fn cancelling_a_deployment_leaves_nothing_billing(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     open_deploy_form(&mut app);
     app.fill(
         |inputs| inputs.field("repo").expect("the model field"),
@@ -1238,7 +1225,7 @@ fn a_session_of_the_same_name_on_the_account_switched_to_is_not_the_target(
         managed: true,
         run: None,
     });
-    let mut app = TestApp::with(cx, Options::scenario(scenario));
+    let mut app = TestApp::scenario(cx, scenario);
     form_on_a100(&mut app);
     switch_to_lin(&mut app);
     let on_lin = app.read(|state, _| {
@@ -1257,13 +1244,7 @@ fn a_session_of_the_same_name_on_the_account_switched_to_is_not_the_target(
 
 #[gpui::test]
 fn another_account_that_cannot_be_listed_does_not_keep_a_stopped_target(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            unlisted_accounts: vec!["lin@example.com".into()],
-            ..Default::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.unlisted_accounts = vec!["lin@example.com".into()]);
     let mut app = TestApp::with(cx, options);
     let picked = form_on_a100(&mut app);
     app.update(|state, cx| {
@@ -1278,10 +1259,7 @@ fn another_account_that_cannot_be_listed_does_not_keep_a_stopped_target(cx: &mut
 fn a_target_is_kept_while_its_own_account_cannot_be_listed(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     form_on_a100(&mut app);
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec!["ada@example.com".into()],
-        ..Default::default()
-    });
+    app.fail(|f| f.unlisted_accounts = vec!["ada@example.com".into()]);
     app.update(|state, cx| state.load_runtimes(cx));
     let listed = app.read(|state, _| state.runtimes().ready().map(|view| view.errors.len()));
     assert_eq!(listed, Some(1), "the active account's listing failed");
@@ -1296,7 +1274,7 @@ fn a_target_is_kept_while_its_own_account_cannot_be_listed(cx: &mut TestAppConte
 // Several iterations shuffle task scheduling, so the older search can finish last.
 #[gpui::test(iterations = 12)]
 fn only_the_latest_search_is_shown(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     open_deploy_form(&mut app);
     app.update(|state, cx| {
         state.search_hf("qwen3".into(), cx);

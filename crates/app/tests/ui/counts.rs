@@ -22,7 +22,7 @@ use colab_playground::{
 use colab_playground_core::mock::{MockAccount, MockFailures, MockScenario};
 use gpui::TestAppContext;
 
-use crate::support::{Options, TestApp, on_sessions};
+use crate::support::{Options, TestApp};
 
 const LISTING_FAILED: &str = "error-sessions";
 
@@ -58,8 +58,8 @@ fn ask_to_switch(app: &mut TestApp<'_>) -> Option<usize> {
 
 #[gpui::test]
 fn a_complete_empty_listing_says_nothing_is_running(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    on_sessions(&mut app);
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Sessions);
     assert!(app.shown(EMPTY_SELECTOR));
     assert!(!app.shown(EMPTY_PARTIAL_SELECTOR));
 }
@@ -74,7 +74,7 @@ fn a_failed_listing_never_says_nothing_is_running(cx: &mut TestAppContext) {
         ..Options::scenario(MockScenario::single())
     };
     let mut app = TestApp::with(cx, options);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     assert!(app.shown(LISTING_FAILED), "it says the listing failed");
     assert!(!app.shown(EMPTY_SELECTOR));
     assert!(!app.shown(EMPTY_PARTIAL_SELECTOR));
@@ -90,7 +90,7 @@ fn a_partial_listing_says_only_the_listed_accounts_are_empty(cx: &mut TestAppCon
         ..Options::scenario(two_accounts_nothing_running())
     };
     let mut app = TestApp::with(cx, options);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let lin = app.read(|state, _| {
         let accounts = &state.accounts().ready().expect("accounts").accounts;
         let lin = accounts
@@ -116,8 +116,8 @@ fn a_listing_in_flight_never_says_nothing_is_running(cx: &mut TestAppContext) {
         ..Options::scenario(MockScenario::single())
     };
     let mut app = TestApp::with(cx, options);
-    on_sessions(&mut app);
-    app.set_failures(MockFailures::default());
+    app.go(Route::Sessions);
+    app.fail(|_| {});
     // A failed list goes back to loading while it is fetched again.
     app.update_and_draw(|state, cx| state.load_runtimes(cx));
     assert!(app.read(|state, _| state.runtimes().is_loading()));
@@ -138,13 +138,7 @@ fn the_runtime_count_counts_every_account(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn without_any_usage_the_runtime_count_is_unknown(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            usage_fetch_fails: true,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.usage_fetch_fails = true);
     let mut app = TestApp::with(cx, options);
     assert_eq!(app.read(|state, _| state.usage_summary().known), 0);
     let unknown = app.text(keys::SUMMARY_UNKNOWN);
@@ -157,10 +151,7 @@ fn without_any_usage_the_runtime_count_is_unknown(cx: &mut TestAppContext) {
 fn an_account_without_usage_is_left_out_of_the_runtime_count_and_named(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     // A new account whose usage never loads: the others keep their last readings.
-    app.set_failures(MockFailures {
-        usage_fetch_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.usage_fetch_fails = true);
     app.click(Route::Accounts.nav_selector());
     app.click(ADD_SELECTOR);
     app.click("add-continue");
@@ -187,7 +178,7 @@ fn an_account_without_usage_is_left_out_of_the_runtime_count_and_named(cx: &mut 
 
 #[gpui::test]
 fn switching_away_from_an_idle_account_says_nothing_is_running(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(two_accounts_nothing_running()));
+    let mut app = TestApp::scenario(cx, two_accounts_nothing_running());
     assert_eq!(ask_to_switch(&mut app), Some(0));
     assert!(app.shown(SWITCH_NOTHING_SELECTOR));
     assert!(!app.shown(SWITCH_UNMANAGED_UNKNOWN_SELECTOR));
@@ -232,13 +223,7 @@ fn switching_never_says_nothing_is_running_when_the_runtimes_are_unknown(cx: &mu
 
 #[gpui::test]
 fn switching_never_lets_usage_stand_in_for_runtimes_it_could_not_list(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            unlisted_accounts: vec!["ada@example.com".into()],
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.unlisted_accounts = vec!["ada@example.com".into()]);
     let mut app = TestApp::with(cx, options);
     let read = app.read(|state, _| state.usage_summary().known);
     assert_eq!(read, 2, "usage was read");

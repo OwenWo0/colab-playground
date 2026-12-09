@@ -32,7 +32,7 @@ use gpui::{
     Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px, size,
 };
 
-use crate::support::{Options, TestApp, click_at, mount, on_sessions};
+use crate::support::{Options, TestApp, click_at, mount};
 
 fn runtime_names(app: &mut TestApp<'_>) -> Vec<String> {
     app.read(|state, _| {
@@ -66,12 +66,9 @@ fn provision(
     app: &mut TestApp<'_>,
     edit: impl FnOnce(&mut colab_playground_core::provision::ProvisionSpec),
 ) {
-    on_sessions(app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::NewSession)
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::NewSession)));
     let spec = app.read(|state, _| state.new_session().map(|s| s.spec.clone()));
     let spec = spec.expect("the form is open");
     assert!(!spec.name.is_empty(), "a generated name is filled in");
@@ -86,7 +83,7 @@ fn provision(
 
 #[gpui::test]
 fn a_40_gb_a100_is_given_back_and_the_retry_gets_80_gb(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     provision(&mut app, |spec| {
         spec.accelerator = Accelerator::A100;
         spec.min_vram_mib = Some(70 * 1024);
@@ -216,7 +213,7 @@ fn the_session_limit_is_explained_before_starting(cx: &mut TestAppContext) {
     // The demo's active account already has two named sessions (the default cap is 2), plus a
     // runtime opened in the browser that does not count.
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     let limit = app.read(|state, _| state.session_limit_reached());
     let limit = limit.expect("checked when the dialog opens");
@@ -235,7 +232,7 @@ fn the_session_limit_is_explained_before_starting(cx: &mut TestAppContext) {
     assert_eq!(app.route(), Route::Settings);
     assert!(app.shown(colab_playground::ui::pages::defaults::LIMIT_FOCUS_SELECTOR));
     app.update(|state, cx| state.update_defaults(|d| d.max_concurrent_sessions = 3, cx));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     assert!(app.read(|state, _| state.session_limit_reached().is_none()));
     assert!(
@@ -248,7 +245,7 @@ fn the_session_limit_is_explained_before_starting(cx: &mut TestAppContext) {
 fn the_limit_error_from_core_offers_settings_and_sessions(cx: &mut TestAppContext) {
     // Core still enforces the cap (e.g. when the list was stale): the same explanation shows.
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.update(|state, cx| {
         state.open_new_session(cx);
         state.start_provision("extra-1".into(), cx);
@@ -265,8 +262,8 @@ fn the_limit_error_from_core_offers_settings_and_sessions(cx: &mut TestAppContex
 
 #[gpui::test]
 fn cancelling_while_a_runtime_exists_leaves_nothing_billing(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    on_sessions(&mut app);
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     app.update(|state, cx| state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx));
     // Wait 1 is in `create`, before the VM exists; wait 2 is the hardware probe, with a VM
@@ -313,8 +310,8 @@ fn starting(state: &AppState) -> Vec<(String, ProvisionPhase)> {
 
 #[gpui::test]
 fn a_second_runtime_starts_while_the_first_is_still_starting(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    on_sessions(&mut app);
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Sessions);
     without_drawing(&mut app, |state, cx| {
         state.open_new_session(cx);
         state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx);
@@ -383,7 +380,7 @@ fn a_start_that_fails_while_hidden_says_why_until_it_is_seen(cx: &mut TestAppCon
         ..Options::scenario(MockScenario::single())
     };
     let mut app = TestApp::with(cx, options);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let start_hidden = |app: &mut TestApp<'_>, name: &str| {
         let name = name.to_owned();
         app.update(|state, cx| {
@@ -433,7 +430,7 @@ fn no_answer_for_a100() -> Options {
 #[gpui::test]
 fn cancelling_a_request_colab_never_answers_ends_it_and_leaves_nothing(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, no_answer_for_a100());
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     app.update(|state, cx| state.edit_new_session(|spec| spec.accelerator = Accelerator::A100, cx));
     // Wait 1 is `colab new` waiting for an answer that never comes: cancel there. The mock's
@@ -603,14 +600,14 @@ fn a_request_colab_leaves_unanswered_says_so_once_it_is_overdue(cx: &mut TestApp
 #[gpui::test]
 fn any_runtime_on_any_account_can_be_stopped(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let names = runtime_names(&mut app);
     // A managed session, a runtime opened in the browser (no name: shown by its hardware),
     // and a session on the other account.
     for label in ["a100-7f3a", "L4", "cpu-0b5e"] {
         assert!(names.contains(&label.to_owned()), "{label} in {names:?}");
         app.click(&stop_selector(label));
-        let Some(Overlay::Stop(prompt)) = app.read(|state, _| state.overlay().cloned()) else {
+        let Some(Overlay::Stop(prompt)) = app.overlay() else {
             panic!("expected the stop confirmation for {label}");
         };
         assert_eq!(prompt.label, label);
@@ -638,20 +635,11 @@ fn any_runtime_on_any_account_can_be_stopped(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_busy_forward_says_so_then_comes_up_and_closes(cx: &mut TestAppContext) {
-    let options = Options {
-        failures: MockFailures {
-            ssh_busy_attempts: 1,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.ssh_busy_attempts = 1);
     let mut app = TestApp::with(cx, options);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(&forward_selector("a100-7f3a"));
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::Forward(_))
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::Forward(_))));
 
     app.fill(|inputs| inputs.forward_remote.clone(), "8080");
     app.click(FORWARD_SUBMIT);
@@ -663,7 +651,7 @@ fn a_busy_forward_says_so_then_comes_up_and_closes(cx: &mut TestAppContext) {
     app.fill(|inputs| inputs.forward_remote.clone(), "8000");
 
     app.click(FORWARD_SUBMIT);
-    let Some(Overlay::Forward(form)) = app.read(|state, _| state.overlay().cloned()) else {
+    let Some(Overlay::Forward(form)) = app.overlay() else {
         panic!("the dialog stays open with the error");
     };
     assert_eq!(form.error.map(|e| e.kind), Some(ErrorKind::SshBusy));
@@ -703,7 +691,7 @@ fn a_busy_forward_says_so_then_comes_up_and_closes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_guard_warns_then_stops_as_time_passes(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let a100 = app
         .read(|state, _| {
             state.runtimes().ready().and_then(|view| {
@@ -806,11 +794,8 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
             run: None,
         }],
     };
-    let mut app = TestApp::with(cx, Options::scenario(scenario));
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec!["ada@example.com".into()],
-        ..MockFailures::default()
-    });
+    let mut app = TestApp::scenario(cx, scenario);
+    app.fail(|f| f.unlisted_accounts = vec!["ada@example.com".into()]);
     app.advance(Duration::from_secs(60));
     assert!(
         app.read(|state, _| state.runtimes().ready().is_some_and(|view| {
@@ -839,7 +824,7 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
 
 #[gpui::test]
 fn closing_with_nothing_billing_just_quits(cx: &mut TestAppContext) {
-    let app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let app = TestApp::scenario(cx, MockScenario::single());
     // The app quits rather than letting the window be removed.
     assert!(!app.cx.simulate_close(), "the app quits instead");
     app.cx.run_until_parked();
@@ -859,7 +844,7 @@ fn closing_while_billing_asks_and_cancel_keeps_the_window(cx: &mut TestAppContex
     let mut app = TestApp::new(cx);
     assert!(!app.cx.simulate_close(), "the close is held");
     app.settle();
-    let Some(Overlay::Quit(prompt)) = app.read(|state, _| state.overlay().cloned()) else {
+    let Some(Overlay::Quit(prompt)) = app.overlay() else {
         panic!("the quit prompt is open");
     };
     assert_eq!(prompt.billing.watched.len(), 3, "{:?}", prompt.billing);
@@ -896,7 +881,7 @@ fn cancelling_auto_stop_asks_first_and_it_can_be_set_again(cx: &mut TestAppConte
         cancel_auto_stop_selector, set_auto_stop_selector,
     };
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let auto_stop = |app: &mut TestApp<'_>| {
         app.read(|state, _| {
             state.runtimes().ready().and_then(|view| {
@@ -909,10 +894,7 @@ fn cancelling_auto_stop_asks_first_and_it_can_be_set_again(cx: &mut TestAppConte
     };
     assert!(matches!(auto_stop(&mut app), Some(Some(_))));
     app.click(&cancel_auto_stop_selector("a100-7f3a"));
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::CancelAutoStop(_))
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::CancelAutoStop(_))));
     assert!(
         matches!(auto_stop(&mut app), Some(Some(_))),
         "nothing changed yet"
@@ -971,13 +953,10 @@ fn an_auto_stop_the_runtime_could_not_take_applies_only_while_the_app_is_open(
         cancel_auto_stop_selector, set_auto_stop_selector,
     };
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(&cancel_auto_stop_selector("a100-7f3a"));
     app.click(colab_playground::ui::overlays::CANCEL_AUTO_STOP_CONFIRM);
-    app.set_failures(MockFailures {
-        watchdog_restart_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.watchdog_restart_fails = true);
     app.click(&set_auto_stop_selector("a100-7f3a"));
     assert_eq!(watchdog_armed(&mut app, "a100-7f3a"), Some(false));
     let set = app.cx.update(|_, cx| {
@@ -1028,8 +1007,8 @@ fn the_quit_prompt_names_what_stop_all_would_stop(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn stop_all_waits_for_a_provision_in_flight_and_leaves_nothing(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
-    on_sessions(&mut app);
+    let mut app = TestApp::scenario(cx, MockScenario::single());
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     app.update(|state, cx| {
         state.start_provision(String::new(), cx);
@@ -1085,10 +1064,7 @@ fn the_quit_action_asks_like_closing_the_window(cx: &mut TestAppContext) {
     });
     app.settle();
     assert!(
-        matches!(
-            app.read(|state, _| state.overlay().cloned()),
-            Some(Overlay::Quit(_))
-        ),
+        matches!(app.overlay(), Some(Overlay::Quit(_))),
         "Cmd+Q opens the same prompt"
     );
 }
@@ -1119,7 +1095,7 @@ fn assert_close(actual: Duration, expected: Duration, what: &str) {
 fn extend_adds_to_the_time_left(cx: &mut TestAppContext) {
     use colab_playground::ui::pages::sessions::extend_selector;
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let before = time_left(&mut app, "a100-7f3a").expect("the demo session has an auto-stop");
     assert_close(
         before,
@@ -1156,7 +1132,7 @@ fn extend_adds_to_the_time_left(cx: &mut TestAppContext) {
 fn extend_adds_to_an_extension_the_listing_does_not_show_yet(cx: &mut TestAppContext) {
     use colab_playground::ui::pages::sessions::extend_selector;
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let before = time_left(&mut app, "a100-7f3a").expect("the demo session has an auto-stop");
     let target = app.read(|state, _| {
         let view = state.runtimes().ready().expect("the runtimes are listed");
@@ -1183,7 +1159,7 @@ fn extend_adds_to_an_extension_the_listing_does_not_show_yet(cx: &mut TestAppCon
 #[gpui::test]
 fn extend_never_pulls_a_longer_auto_stop_in(cx: &mut TestAppContext) {
     use colab_playground::ui::pages::sessions::extend_selector;
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     provision(&mut app, |spec| {
         spec.accelerator = Accelerator::T4;
         spec.min_vram_mib = None;
@@ -1212,7 +1188,7 @@ fn extend_after_setting_an_auto_stop_again_adds_too(cx: &mut TestAppContext) {
         cancel_auto_stop_selector, extend_selector, set_auto_stop_selector,
     };
     let mut app = TestApp::new(cx);
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(&cancel_auto_stop_selector("a100-7f3a"));
     app.click(colab_playground::ui::overlays::CANCEL_AUTO_STOP_CONFIRM);
     app.click(&set_auto_stop_selector("a100-7f3a"));
@@ -1233,7 +1209,7 @@ fn form_scroll(app: &mut TestApp<'_>) -> gpui::ScrollHandle {
 }
 
 fn open_new_session(app: &mut TestApp<'_>) {
-    on_sessions(app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     assert!(app.shown(NEW_SESSION_FORM), "the form is drawn");
 }
@@ -1251,7 +1227,7 @@ fn wheel(app: &mut TestApp<'_>, over: gpui::Bounds<gpui::Pixels>, dy: f32) {
 
 #[gpui::test]
 fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     open_new_session(&mut app);
     assert_eq!(
         form_scroll(&mut app).offset().y,
@@ -1304,16 +1280,10 @@ fn the_new_session_form_takes_the_room_the_window_has_and_scrolls_past_it(cx: &m
 fn the_forward_dialog_with_an_error_scrolls_inside_a_dialog_that_fits_the_window(
     cx: &mut TestAppContext,
 ) {
-    let options = Options {
-        failures: MockFailures {
-            ssh_busy_attempts: 1,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| f.ssh_busy_attempts = 1);
     let mut app = TestApp::with(cx, options);
     app.resize(size(px(880.0), px(560.0)));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(&forward_selector("a100-7f3a"));
     app.fill(|inputs| inputs.forward_remote.clone(), "8000");
     app.click(FORWARD_SUBMIT);
@@ -1383,7 +1353,7 @@ fn turning_on_a_limit_at_the_bottom_of_the_form_scrolls_its_value_into_view(
 ) {
     use colab_playground::ui::provision_form::field_selector;
     use gpui::{point, px};
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.resize(size(px(880.0), px(560.0)));
     open_new_session(&mut app);
     app.update(|state, cx| state.edit_new_session(|spec| spec.guard.idle_timeout = None, cx));
@@ -1439,7 +1409,7 @@ fn pick_hardware(app: &mut TestApp<'_>, accelerator: Accelerator) {
 
 #[gpui::test]
 fn the_generated_name_follows_the_chosen_hardware(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     assert_eq!(
         app.read(|state, _| state.defaults().accelerator),
         Accelerator::A100
@@ -1470,7 +1440,7 @@ fn the_generated_name_follows_the_chosen_hardware(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_typed_name_survives_a_hardware_change(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     open_new_session(&mut app);
     app.fill(|inputs| inputs.session_name.clone(), "my-experiment");
     pick_hardware(&mut app, Accelerator::T4);
@@ -1489,7 +1459,7 @@ fn a_typed_name_survives_a_hardware_change(cx: &mut TestAppContext) {
 fn the_form_shows_what_the_chosen_hardware_burns(cx: &mut TestAppContext) {
     use colab_playground::{format, ui::provision_form::rate_selector};
     use colab_playground_core::{mock::mock_rate, usage::published_rate};
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let pick = |app: &mut TestApp<'_>, accelerator, high_mem| {
         app.update(|state, cx| {
             state.edit_new_session(
@@ -1539,7 +1509,7 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
         ui::provision_form::rate_selector,
     };
     use colab_playground_core::{mock::mock_rate, usage::published_rate};
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let pick = |app: &mut TestApp<'_>, high_mem, min_vram_mib| {
         app.update(|state, cx| {
             state.edit_new_session(
@@ -1596,7 +1566,7 @@ fn the_form_shows_an_a100s_burn_rate_for_each_card(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_refresh_asked_for_during_a_listing_lists_once_more(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let before = app.mock.runtime_listings();
     app.update(|state, cx| {
         // The first begins; it may read an account before the change behind the others.
@@ -1614,7 +1584,7 @@ fn a_refresh_asked_for_during_a_listing_lists_once_more(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn the_periodic_listing_asks_for_no_other(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let before = app.mock.runtime_listings();
     app.update(|state, cx| {
         state.load_runtimes(cx);
@@ -1697,7 +1667,7 @@ fn an_emptied_name_field_after_a_failed_attempt_starts_under_a_suggested_name(
     assert!(matches!(phase(&mut app), Some(ProvisionPhase::Failed(_))));
 
     app.click("new-session-change");
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.fill(|inputs| inputs.session_name.clone(), "");
     app.click(NEW_SESSION_START);
     let Some(ProvisionPhase::Ready(outcome)) = phase(&mut app) else {

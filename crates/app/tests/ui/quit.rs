@@ -108,7 +108,7 @@ fn closing_while_the_first_listing_runs_waits_for_that_one_only(cx: &mut TestApp
         ..Options::scenario(MockScenario::single())
     };
     let mut app = TestApp::with(cx, options);
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     let before = app.mock.runtime_listings();
     app.update(|state, cx| {
         // No list yet and a listing on its way, as at launch.
@@ -214,7 +214,7 @@ fn a_later_listing_that_finds_nothing_still_quits(cx: &mut TestAppContext) {
         "the prompt says it could not check"
     );
     // Any later listing (a refresh, or the one after a failed "Stop all") settles it too.
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.update(|state, cx| state.load_runtimes(cx));
     app.settle();
     assert!(
@@ -229,7 +229,7 @@ fn after_a_failed_stop_all_a_listing_that_finds_nothing_quits(cx: &mut TestAppCo
     app.click(QUIT_STOP_ALL);
     assert!(app.shown("quit-failure"), "Stop all could not list either");
     assert!(!app.read(|state, _| state.quit_approved()));
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.update(|state, cx| state.load_runtimes(cx));
     app.settle();
     assert!(app.read(|state, _| state.quit_approved()));
@@ -242,7 +242,7 @@ fn while_checking_the_prompt_says_it_closes_by_itself(cx: &mut TestAppContext) {
         ..Options::scenario(MockScenario::single())
     };
     let mut app = TestApp::with(cx, options);
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     assert!(!app.cx.simulate_close());
     // Drawn before the fresh listing arrives.
     app.draw_now();
@@ -270,7 +270,7 @@ fn close_during_a_refresh(app: &mut TestApp<'_>) {
 
 #[gpui::test]
 fn closing_during_a_refresh_quits_once_it_finds_nothing(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     close_during_a_refresh(&mut app);
     app.settle();
     assert!(
@@ -281,7 +281,7 @@ fn closing_during_a_refresh_quits_once_it_finds_nothing(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn closing_during_a_refresh_that_finds_a_runtime_keeps_the_prompt(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     let account = app
         .read(|state, _| {
             state
@@ -353,7 +353,7 @@ fn closing_during_a_refresh_of_an_incomplete_list_quits_once_it_is_complete(
     cx: &mut TestAppContext,
 ) {
     let mut app = with_an_account_not_listed(cx);
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     close_during_a_refresh_of_an_incomplete_list(&mut app);
     app.settle();
     assert!(app.read(|state, _| state.quit_approved()));

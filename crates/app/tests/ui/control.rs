@@ -39,7 +39,7 @@ use gpui::TestAppContext;
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::support::{ConfigDir, Launch, Options, TestApp, on_sessions};
+use crate::support::{ConfigDir, Launch, Options, TestApp};
 
 pub(crate) const ALLOWED: &str = r#"{ "allow_cli_control": true }"#;
 pub(crate) const CHANGES_ALLOWED: &str =
@@ -270,7 +270,7 @@ fn a_runtime_started_with_the_cli_is_shown_by_its_name_there(cx: &mut TestAppCon
         cx,
         changes_allowed(CHANGES_ALLOWED, MockScenario::outside()),
     );
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     assert!(app.shown(&runtime_selector("finetune")));
     assert!(app.shown(&runtime_selector("L4")), "no name in the browser");
 
@@ -318,7 +318,7 @@ fn a_name_a_session_and_a_runtime_started_with_the_cli_share_names_neither(
         run: None,
     });
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, scenario));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     assert_eq!(
         refusal(ask(&mut app, stop("finetune", None, false))),
         Code::AmbiguousRuntime,
@@ -417,10 +417,7 @@ fn values_the_window_marks_stale_are_marked_stale(cx: &mut TestAppContext) {
     let usage = data(ask(&mut app, Command::Usage));
     assert_eq!(usage["total"]["stale"], false);
 
-    app.set_failures(MockFailures {
-        usage_fetch_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.usage_fetch_fails = true);
     app.advance(USAGE_STALE_AFTER + POLL_CHECK);
     let usage = data(ask(&mut app, Command::Usage));
     assert_eq!(usage["total"]["stale"], true, "{usage}");
@@ -450,15 +447,11 @@ fn serving(app: &mut TestApp<'_>) -> (TempDir, Owner) {
 }
 
 fn about_to_update(cx: &mut TestAppContext, relaunch_fails: bool) -> TestApp<'_> {
-    let options = Options {
-        failures: MockFailures {
-            update_available: true,
-            update_relaunch: true,
-            update_relaunch_fails: relaunch_fails,
-            ..MockFailures::default()
-        },
-        ..Options::default()
-    };
+    let options = Options::default().fail(|f| {
+        f.update_available = true;
+        f.update_relaunch = true;
+        f.update_relaunch_fails = relaunch_fails;
+    });
     let mut app = TestApp::with(cx, options);
     app.advance(POLL_CHECK);
     app.click(UPDATE_NOTICE_INSTALL);
@@ -538,7 +531,7 @@ fn a_copy_that_only_allowed_reading_changes_nothing(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn changes_are_a_second_step_in_settings(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, Options::scenario(MockScenario::single()));
+    let mut app = TestApp::scenario(cx, MockScenario::single());
     app.click(Route::Settings.nav_selector());
     app.click(CONTROL_CHANGES_SELECTOR);
     assert!(
@@ -680,7 +673,7 @@ fn a_stop_preview_names_the_runtime_and_what_ends_with_it(cx: &mut TestAppContex
 #[gpui::test]
 fn a_start_shows_in_the_window_and_ends_in_a_listed_runtime(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::single()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let (started, id) = followed(ask(
         &mut app,
         start(Some(Accelerator::T4), Some("train-1"), true),
@@ -826,16 +819,13 @@ fn a_programs_stop_does_not_ask_for_a_star(cx: &mut TestAppContext) {
         state.request_stop(target, cx);
         state.confirm_stop(cx);
     });
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::Feedback)
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::Feedback)));
 }
 
 #[gpui::test]
 fn cancelling_a_start_leaves_no_runtime_behind(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::single()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let (_, id) = followed(ask(&mut app, start(Some(Accelerator::A100), None, true)));
     let preview = data(ask(&mut app, cancel(&id, false)));
     assert_eq!(preview["preview"]["operation"]["id"], id.as_str());
@@ -988,7 +978,7 @@ fn stop_reaches_every_runtime_sessions_lists(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_start_runs_beside_another_but_not_while_the_form_is_open(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::single()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let (_, first) = followed(ask(&mut app, start(Some(Accelerator::T4), None, true)));
     let first_name = app.read(|state, _| state.starts()[0].session.spec.name.clone());
     for yes in [false, true] {
@@ -1044,10 +1034,7 @@ fn a_start_runs_beside_another_but_not_while_the_form_is_open(cx: &mut TestAppCo
 
     app.update(|state, cx| state.update_defaults(|d| d.max_concurrent_sessions = 3, cx));
     app.click(NEW_SESSION_SELECTOR);
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::NewSession)
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::NewSession)));
     let typed = app.read(|state, _| state.new_session().map(|session| session.spec.clone()));
     assert_eq!(
         refusal(ask(&mut app, start(None, None, true))),
@@ -1073,7 +1060,7 @@ fn a_start_leaves_a_dialog_that_holds_what_was_entered(cx: &mut TestAppContext) 
     let phase = |app: &mut TestApp<'_>| {
         app.read(|state, _| state.new_session().map(|session| session.phase.clone()))
     };
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     app.update(|state, cx| {
         state.edit_new_session(|spec| spec.accelerator = Accelerator::H100, cx);
@@ -1087,13 +1074,10 @@ fn a_start_leaves_a_dialog_that_holds_what_was_entered(cx: &mut TestAppContext) 
     );
     assert!(matches!(phase(&mut app), Some(ProvisionPhase::Failed(_))));
 
-    app.set_failures(MockFailures::default());
+    app.fail(|_| {});
     app.update(|state, cx| state.start_provision("mine".into(), cx));
     assert!(matches!(phase(&mut app), Some(ProvisionPhase::Ready(_))));
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::NewSession)
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::NewSession)));
     let (_, id) = followed(ask(&mut app, start(None, None, true)));
     app.settle();
     assert_eq!(
@@ -1162,10 +1146,7 @@ fn a_start_is_refused_at_the_limit_while_accounts_change_or_the_app_closes(
     app.settle();
 
     app.update(|state, cx| state.request_quit(cx));
-    assert!(matches!(
-        app.read(|state, _| state.overlay().cloned()),
-        Some(Overlay::Quit(_))
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::Quit(_))));
     assert_eq!(
         refusal(ask(&mut app, start(None, None, true))),
         Code::Quitting
@@ -1270,7 +1251,7 @@ fn toast_with(app: &mut TestApp<'_>, key: &str, args: &[(&str, &str)]) -> gpui::
 #[gpui::test]
 fn an_extension_moves_the_auto_stop_as_the_card_does(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let at = listed_runtime(&mut app, "a100-7f3a")["auto_stop_at"]
         .as_u64()
         .expect("an auto-stop");
@@ -1343,10 +1324,7 @@ fn an_extension_the_runtime_could_not_take_says_so(cx: &mut TestAppContext) {
     // Cancelled, then set again in the window while the watchdog cannot start: the stop is
     // the app's alone.
     app.update(|state, cx| state.cancel_auto_stop(a100.clone(), cx));
-    app.set_failures(MockFailures {
-        watchdog_restart_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.watchdog_restart_fails = true);
     app.update(|state, cx| state.set_auto_stop(a100, cx));
     let listed = listed_runtime(&mut app, "a100-7f3a");
     assert!(listed["auto_stop_at"].is_u64(), "{listed}");
@@ -1386,7 +1364,7 @@ fn set_runtime_limit(app: &mut TestApp<'_>, limit: Duration) {
 #[gpui::test]
 fn an_extension_waits_until_no_more_than_one_is_left(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let left = seconds_left(&mut app, "a100-7f3a");
     let second = Duration::from_secs(1);
 
@@ -1578,7 +1556,7 @@ fn an_extension_is_refused_where_the_card_offers_none(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_forward_shows_in_the_window_and_ends_once_it_is_up(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     let preview = data(ask(&mut app, forward("a100-7f3a", None, None, false)));
     let preview = &preview["preview"];
     assert_eq!(preview["runtime"]["label"], "a100-7f3a");
@@ -1688,7 +1666,7 @@ fn a_forward_that_fails_is_a_failed_operation(cx: &mut TestAppContext) {
 #[gpui::test]
 fn closing_a_forward_leaves_the_runtime_billing(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     ask(&mut app, forward("a100-7f3a", None, None, true));
     app.settle();
     let preview = data(ask(&mut app, close_forward(8000, false)));
@@ -1776,7 +1754,7 @@ fn runtime_ref(app: &mut TestApp<'_>, name: &str) -> RuntimeRef {
 #[gpui::test]
 fn an_auto_stop_is_set_only_where_there_is_none(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     for yes in [false, true] {
         assert_eq!(
             refusal(ask(&mut app, set_auto_stop("a100-7f3a", yes))),
@@ -1863,10 +1841,7 @@ fn an_auto_stop_is_set_only_where_there_is_none(cx: &mut TestAppContext) {
     // Where the watchdog cannot start again, the stop is the app's alone, and the answer says so.
     app.update(|state, cx| state.cancel_auto_stop(a100, cx));
     app.settle();
-    app.set_failures(MockFailures {
-        watchdog_restart_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.watchdog_restart_fails = true);
     let (_, id) = followed(ask(&mut app, set_auto_stop("a100-7f3a", true)));
     app.settle();
     let (ended, _) = followed(ask(&mut app, operation(&id)));
@@ -2000,10 +1975,7 @@ fn a_refresh_ends_once_the_runtimes_are_listed_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, MockScenario::demo()));
-    app.set_failures(MockFailures {
-        usage_fetch_fails: true,
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.usage_fetch_fails = true);
     let (_, id) = followed(ask(&mut app, refresh(true)));
     app.settle();
     let (ended, _) = followed(ask(&mut app, operation(&id)));
@@ -2019,10 +1991,7 @@ fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
     );
 
     // An account whose runtimes could not be listed may have some the round checks.
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec!["lin@example.com".into()],
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.unlisted_accounts = vec!["lin@example.com".into()]);
     let (_, id) = followed(ask(&mut app, refresh(true)));
     app.settle();
     assert_eq!(
@@ -2039,10 +2008,7 @@ fn a_refresh_marks_what_it_could_not_fetch(cx: &mut TestAppContext) {
 
     // Nothing listed that the app manages, and still a round: it checks what the app started
     // on the accounts that could not be listed.
-    app.set_failures(MockFailures {
-        unlisted_accounts: vec!["ada@example.com".into(), "lin@example.com".into()],
-        ..MockFailures::default()
-    });
+    app.fail(|f| f.unlisted_accounts = vec!["ada@example.com".into(), "lin@example.com".into()]);
     app.update(|state, cx| state.load_runtimes(cx));
     app.settle();
     let preview = data(ask(&mut app, refresh(false)));
@@ -2134,7 +2100,7 @@ fn a_switch_goes_through_the_windows_own_switch(cx: &mut TestAppContext) {
     app.update(|state, cx| state.close_dialog(cx));
 
     // What the window has open for the active account stays tied to it.
-    on_sessions(&mut app);
+    app.go(Route::Sessions);
     app.click(NEW_SESSION_SELECTOR);
     assert_eq!(
         refusal(ask(&mut app, switch_account("lin@example.com", true))),
