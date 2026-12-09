@@ -2,7 +2,7 @@
 //! have an automatic stop and which do not), or cancel.
 
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant},
+    buttons::ButtonVariant,
     data_display::{Badge, Tone},
     feedback::InlineMessage,
     overlays::Dialog,
@@ -11,16 +11,16 @@ use ely_gpui_component::{
     typography::Paragraph,
 };
 use gpui::{
-    AnyElement, App, Entity, IntoElement, ParentElement, SharedString, Styled, div,
+    AnyElement, App, Entity, IntoElement, ParentElement, SharedString, Styled,
     prelude::FluentBuilder as _,
 };
 
 use crate::{
     errors, format,
-    i18n::{keys, tr, tr_args},
-    state::{AppState, QuitPrompt},
+    i18n::{keys, tr, tr_args, tr_count},
+    state::{AppState, Load, QuitPrompt},
     ui::{
-        parts::{Layer, busy_line},
+        parts::{Layer, action_btn, busy_line, col, dialog_action, wrap_row},
         tagged,
     },
 };
@@ -32,14 +32,6 @@ pub const QUIT_CHECKING: &str = "quit-checking";
 /// Selector of the line saying the app could not check every account.
 pub const QUIT_UNCHECKED: &str = "quit-unchecked";
 
-fn count(cx: &App, one: &str, many: &str, n: usize) -> SharedString {
-    if n == 1 {
-        tr(cx, one)
-    } else {
-        tr_args(cx, many, &[("count", &n.to_string())])
-    }
-}
-
 pub(super) fn render(
     prompt: &QuitPrompt,
     state: &AppState,
@@ -47,9 +39,8 @@ pub(super) fn render(
     cx: &App,
 ) -> AnyElement {
     // Live, not the snapshot taken when the prompt opened: the list may still be loading.
-    let live = state.billing();
-    let billing = &live;
-    let list_failed = matches!(state.runtimes(), crate::state::Load::Failed(_));
+    let billing = state.billing();
+    let list_failed = matches!(state.runtimes(), Load::Failed(_));
     let stopping = state.is_stopping_all();
     // A prompt that waits with no runtime to show is waiting for a listing that refreshes the
     // list shown, which the list itself does not say. That listing reads again an account the
@@ -68,22 +59,24 @@ pub(super) fn render(
     if !billing.watched.is_empty() {
         lines.push((
             Severity::Info,
-            count(
+            tr_count(
                 cx,
+                billing.watched.len(),
                 keys::QUIT_WATCHED_ONE,
                 keys::QUIT_WATCHED_MANY,
-                billing.watched.len(),
+                &[],
             ),
         ));
     }
     if !billing.unwatched.is_empty() {
         lines.push((
             Severity::Warning,
-            count(
+            tr_count(
                 cx,
+                billing.unwatched.len(),
                 keys::QUIT_UNWATCHED_ONE,
                 keys::QUIT_UNWATCHED_MANY,
-                billing.unwatched.len(),
+                &[],
             ),
         ));
     }
@@ -117,14 +110,13 @@ pub(super) fn render(
             InlineMessage::new(Severity::Info, tr(cx, text)),
         )
     });
-    let mut dialog = Dialog::new("quit", tr(cx, title), Layer::Overlay.close(handle))
+    let mut dialog = Layer::Overlay
+        .dialog("quit", tr(cx, title), handle)
         // Closed during "Stop all", the prompt does not quit, and stops nothing it has not
         // started yet. A click outside, easily made by accident, must not decide that.
         .when(stopping, Dialog::held)
         .child(
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_2()
                 .children(
                     lines
@@ -134,7 +126,7 @@ pub(super) fn render(
                 .children(unchecked)
                 .children(checking_line),
         )
-        .child(runtime_list(billing, state, cx))
+        .child(runtime_list(&billing, state, cx))
         .child(Paragraph::new(tr(cx, keys::QUIT_LEAVE_EXPLAINED)))
         .child(tagged(
             "quit-wipe",
@@ -160,42 +152,32 @@ pub(super) fn render(
     if stopping {
         dialog = dialog.child(busy_line("quit-stopping", tr(cx, keys::QUIT_STOPPING)));
     }
-    let (cancel, leave, stop) = (
-        tr(cx, keys::ACTION_CANCEL),
-        tr(cx, keys::QUIT_LEAVE),
-        tr(cx, keys::QUIT_STOP_ALL),
-    );
-    let (leave_handle, stop_handle) = (handle.clone(), handle.clone());
     // "Stop all" lists afresh before stopping, so it is offered once the check is over, even
     // when it failed.
-    let still_checking = checking;
     dialog
-        .action({
-            let handle = handle.clone();
-            move |_| Layer::Overlay.cancel_button_when(cancel, handle, !stopping)
-        })
-        .action(move |_| {
-            tagged(
+        .action(Layer::Overlay.cancel_action_when(tr(cx, keys::ACTION_CANCEL), handle, !stopping))
+        .action(dialog_action(
+            QUIT_LEAVE,
+            action_btn(
                 QUIT_LEAVE,
-                Button::new(QUIT_LEAVE, leave)
-                    .disabled(stopping)
-                    .on_click(move |_, _, cx| {
-                        leave_handle.update(cx, |state, cx| state.quit_leaving_running(cx))
-                    }),
+                tr(cx, keys::QUIT_LEAVE),
+                handle,
+                AppState::quit_leaving_running,
             )
-        })
-        .action(move |_| {
-            tagged(
+            .disabled(stopping),
+        ))
+        .action(dialog_action(
+            QUIT_STOP_ALL,
+            action_btn(
                 QUIT_STOP_ALL,
-                Button::new(QUIT_STOP_ALL, stop)
-                    .variant(ButtonVariant::Danger)
-                    .loading(stopping)
-                    .disabled(stopping || still_checking)
-                    .on_click(move |_, _, cx| {
-                        stop_handle.update(cx, |state, cx| state.quit_stopping_all(cx))
-                    }),
+                tr(cx, keys::QUIT_STOP_ALL),
+                handle,
+                AppState::quit_stopping_all,
             )
-        })
+            .variant(ButtonVariant::Danger)
+            .loading(stopping)
+            .disabled(stopping || checking),
+        ))
         .into_any_element()
 }
 
@@ -211,10 +193,7 @@ fn runtime_list(billing: &crate::state::Billing, state: &AppState, cx: &App) -> 
         .map(|runtime| {
             let label = crate::state::runtime_label(runtime);
             let email = format::email(cx, runtime.account_email.as_deref());
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
+            let mut row = wrap_row()
                 .gap_2()
                 .text_size(theme.text_size(TextSize::Sm))
                 .child(format!(
@@ -229,10 +208,5 @@ fn runtime_list(billing: &crate::state::Billing, state: &AppState, cx: &App) -> 
             }
             tagged(format!("quit-runtime {label}"), row)
         });
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(rows)
-        .into_any_element()
+    col().gap_1().children(rows).into_any_element()
 }

@@ -19,15 +19,19 @@ use ely_gpui_component::{
     theme::{ActiveTheme, TextSize},
     typography::{Caption, Paragraph},
 };
-use gpui::{
-    AnyElement, App, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
-};
+use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, SharedString, Styled, div};
 
 use crate::{
     format,
     i18n::{keys, tr, tr_args},
     state::{AppState, Load, RunForm, TargetLost},
-    ui::{Inputs, error_view, parts::field, provision_form, runtime_options::MIB_PER_GIB, tagged},
+    ui::{
+        Inputs, error_view,
+        parts::{action_btn, col, field, menu_box, row},
+        provision_form,
+        runtime_options::MIB_PER_GIB,
+        tagged,
+    },
 };
 
 pub const RUN_START: &str = "run-start";
@@ -35,6 +39,7 @@ pub const RUN_START: &str = "run-start";
 pub const RUN_DRIVE: &str = "run-drive";
 /// Selector of the warning that the session picked to run on has Google Drive connected.
 pub const RUN_TARGET_DRIVE: &str = "run-target-drive";
+
 /// Selector of a Hugging Face search result: `hf-result <repo>`.
 pub fn hf_result_selector(repo: &str) -> String {
     format!("hf-result {repo}")
@@ -57,13 +62,15 @@ pub(super) fn render(
         return Page::new("");
     };
     let tag = state.language().tag();
-    let name = state.plugin_name(info);
-    let back = handle.clone();
-    let mut page = Page::new(name).action(
-        Button::new("run-form-back", tr(cx, keys::ACTION_BACK))
-            .variant(ButtonVariant::Ghost)
-            .icon(IconName::ArrowLeft)
-            .on_click(move |_, _, cx| back.update(cx, |state, cx| state.close_run_form(cx))),
+    let mut page = Page::new(state.plugin_name(info)).action(
+        action_btn(
+            "run-form-back",
+            tr(cx, keys::ACTION_BACK),
+            handle,
+            AppState::close_run_form,
+        )
+        .variant(ButtonVariant::Ghost)
+        .icon(IconName::ArrowLeft),
     );
     let fields = info
         .manifest
@@ -76,7 +83,7 @@ pub(super) fn render(
     page = page.child(
         Card::new()
             .header(CardHeader::new(tr(cx, keys::RUN_INPUTS)))
-            .child(div().flex().flex_col().gap_3().children(fields))
+            .child(col().gap_3().children(fields))
             .w_full(),
     );
     if AppState::wants_hf_token(info) {
@@ -94,8 +101,7 @@ pub(super) fn render(
         page = page.child(error_view::alert("run-form", None, error, None, handle, cx));
     }
     let start = {
-        let handle = handle.clone();
-        let inputs = inputs.clone();
+        let (handle, inputs) = (handle.clone(), inputs.clone());
         let ids: Vec<(String, bool)> = info
             .manifest
             .inputs
@@ -108,7 +114,6 @@ pub(super) fn render(
             })
             .map(|i| (i.id.clone(), i.kind == InputKind::Secret))
             .collect();
-        let running = state.is_running_plugin();
         // A new session would only fail at the cap: say so before Deploy, like New session.
         let limited = form.existing.is_none() && state.session_limit_reached().is_some();
         tagged(
@@ -116,16 +121,16 @@ pub(super) fn render(
             Button::new(RUN_START, tr(cx, keys::RUN_START))
                 .primary()
                 .icon(IconName::Rocket)
-                .disabled(running || limited)
+                .disabled(state.is_running_plugin() || limited)
                 .on_click(move |_, _, cx| {
-                    let mut texts = Vec::new();
-                    for (id, _) in &ids {
-                        if let Some(field) = inputs.field(id) {
-                            texts.push((id.clone(), field.read(cx).text().to_owned()));
-                        }
-                    }
+                    let texts: Vec<_> = ids
+                        .iter()
+                        .filter_map(|(id, _)| {
+                            Some((id.clone(), inputs.field(id)?.read(cx).text().to_owned()))
+                        })
+                        .collect();
                     let name = inputs.run_session_name.read(cx).text().to_owned();
-                    if !handle.update(cx, |state, cx| state.start_run(texts, name, cx)) {
+                    if !handle.update(cx, |s, cx| s.start_run(texts, name, cx)) {
                         return;
                     }
                     for (id, secret) in &ids {
@@ -137,9 +142,7 @@ pub(super) fn render(
         )
     };
     page.child(
-        div()
-            .flex()
-            .items_center()
+        row()
             .gap_3()
             .child(start)
             .child(Caption::new(tr(cx, keys::RUN_START_NOTE))),
@@ -155,15 +158,11 @@ fn input_row(
     inputs: &Inputs,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let tag = state.language().tag();
-    let title = {
-        let mut text = label(input, tag);
-        if input.required {
-            text.push_str(" *");
-        }
-        text
-    };
+    let mut title = label(input, tag);
+    if input.required {
+        title.push_str(" *");
+    }
     let control: AnyElement = match input.kind {
         InputKind::Text | InputKind::Secret | InputKind::HfModel | InputKind::Number => {
             match inputs.field(&input.id) {
@@ -178,10 +177,10 @@ fn input_row(
                 .name(label(input, tag))
                 .on_change(move |on, _, cx| {
                     let id = id.clone();
-                    handle.update(cx, |state, cx| {
-                        state.edit_run_form(
-                            |form| {
-                                form.values.insert(id, InputValue::Bool(on));
+                    handle.update(cx, |s, cx| {
+                        s.edit_run_form(
+                            |f| {
+                                f.values.insert(id, InputValue::Bool(on));
                             },
                             cx,
                         )
@@ -195,34 +194,33 @@ fn input_row(
                 _ => input.options.first().cloned().unwrap_or_default(),
             };
             let (handle, id) = (handle.clone(), input.id.clone());
-            div()
-                .w(theme.menu_width())
-                .child(
-                    Select::new(
-                        SharedString::from(format!("run-input-{}", input.id)),
-                        input
-                            .options
-                            .iter()
-                            .map(|o| Choice::new(o.clone(), o.clone())),
-                    )
-                    .label(label(input, tag))
-                    .selected(selected)
-                    .on_change(move |value, _, cx| {
-                        let id = id.clone();
-                        handle.update(cx, |state, cx| {
-                            state.edit_run_form(
-                                |form| {
-                                    form.values.insert(id, InputValue::Text(value.to_string()));
-                                },
-                                cx,
-                            )
-                        })
-                    }),
+            menu_box(
+                Select::new(
+                    SharedString::from(format!("run-input-{}", input.id)),
+                    input
+                        .options
+                        .iter()
+                        .map(|o| Choice::new(o.clone(), o.clone())),
                 )
-                .into_any_element()
+                .label(label(input, tag))
+                .selected(selected)
+                .on_change(move |value, _, cx| {
+                    let id = id.clone();
+                    handle.update(cx, |s, cx| {
+                        s.edit_run_form(
+                            |f| {
+                                f.values.insert(id, InputValue::Text(value.to_string()));
+                            },
+                            cx,
+                        )
+                    })
+                }),
+                cx,
+            )
+            .into_any_element()
         }
     };
-    let mut row = field(
+    let mut item = field(
         title,
         tagged(format!("run-input {}", input.id), control),
         cx,
@@ -234,12 +232,12 @@ fn input_row(
             .map(|help| Caption::new(help.to_owned())),
     );
     if input.kind == InputKind::Secret {
-        row = row.child(Caption::new(tr(cx, keys::RUN_SECRET_NOTE)));
+        item = item.child(Caption::new(tr(cx, keys::RUN_SECRET_NOTE)));
     }
     if input.kind == InputKind::HfModel {
-        row = row.child(hf_lookup(input, form, info, handle, inputs, cx));
+        item = item.child(hf_lookup(input, form, info, handle, inputs, cx));
     }
-    row.into_any_element()
+    item.into_any_element()
 }
 
 /// Search, results, and the quantisation preview for the chosen repo.
@@ -265,7 +263,7 @@ fn hf_lookup(
                     .icon(IconName::Search)
                     .on_click(move |_, _, cx| {
                         let text = query.read(cx).text().to_owned();
-                        search.update(cx, |state, cx| state.search_hf(text, cx))
+                        search.update(cx, |s, cx| s.search_hf(text, cx))
                     }),
             ))
             .child(tagged(
@@ -275,7 +273,7 @@ fn hf_lookup(
                     .on_click(move |_, _, cx| {
                         if let Some(field) = &field {
                             let repo = field.read(cx).text().to_owned();
-                            list.update(cx, |state, cx| state.load_hf_files(repo, cx));
+                            list.update(cx, |s, cx| s.load_hf_files(repo, cx));
                         }
                     }),
             )),
@@ -311,11 +309,11 @@ fn hf_lookup(
                     )))
                     .on_click(move |_, _, cx| {
                         let (id, repo) = (id.clone(), repo.clone());
-                        handle.update(cx, |state, cx| state.choose_hf_repo(id, repo, cx))
+                        handle.update(cx, |s, cx| s.choose_hf_repo(id, repo, cx))
                     }),
                 )
             });
-            lookup = lookup.child(div().flex().flex_col().children(rows));
+            lookup = lookup.child(col().children(rows));
         }
         Load::Idle => {}
     }
@@ -347,7 +345,6 @@ fn quant_preview(
     ctx: Option<f64>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let sizes: Vec<u32> = match form.provision.min_vram_mib {
         Some(mib) => vec![mib],
         None => form
@@ -372,11 +369,9 @@ fn quant_preview(
         .iter()
         .map(|v| format!("{} ({})", v.quant, format::bytes(cx, v.size)))
         .collect();
-    let mut rows = div()
-        .flex()
-        .flex_col()
+    let mut rows = col()
         .gap_1()
-        .text_size(theme.text_size(TextSize::Sm))
+        .text_size(cx.theme().text_size(TextSize::Sm))
         .child(Caption::new(tr_args(
             cx,
             keys::QUANT_FILES,
@@ -435,9 +430,7 @@ fn drive_card(form: &RunForm, state: &AppState, handle: &Entity<AppState>, cx: &
     let switch = Switch::new(RUN_DRIVE, form.drive)
         .label(tr(cx, keys::RUN_DRIVE_SWITCH))
         .on_change(move |on, _, cx| {
-            toggle.update(cx, |state, cx| {
-                state.edit_run_form(|form| form.drive = on, cx)
-            })
+            toggle.update(cx, |s, cx| s.edit_run_form(|f| f.drive = on, cx))
         });
     let note = match (form.drive, connected) {
         (true, false) => {
@@ -450,14 +443,7 @@ fn drive_card(form: &RunForm, state: &AppState, handle: &Entity<AppState>, cx: &
     };
     Card::new()
         .header(CardHeader::new(tr(cx, keys::RUN_DRIVE_TITLE)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(tagged(RUN_DRIVE, switch))
-                .child(note),
-        )
+        .child(col().gap_2().child(tagged(RUN_DRIVE, switch)).child(note))
         .w_full()
         .into_any_element()
 }
@@ -470,7 +456,6 @@ fn target_card(
     inputs: &Inputs,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let existing: Vec<String> = state
         .runtimes()
         .ready()
@@ -483,20 +468,17 @@ fn target_card(
         })
         .unwrap_or_default();
     let mut choices = vec![Choice::new("", tr(cx, keys::RUN_TARGET_NEW))];
-    choices.extend(
-        existing
-            .iter()
-            .map(|name| Choice::new(name.clone(), name.clone())),
-    );
+    choices.extend(existing.iter().map(|n| Choice::new(n.clone(), n.clone())));
     let pick = handle.clone();
-    let target = div().w(theme.menu_width()).child(
+    let target = menu_box(
         Select::new("run-target", choices)
             .label(tr(cx, keys::RUN_TARGET))
             .selected(form.existing.clone().unwrap_or_default())
             .on_change(move |value, _, cx| {
                 let existing = (!value.is_empty()).then(|| value.to_string());
-                pick.update(cx, |state, cx| state.pick_run_target(existing, cx))
+                pick.update(cx, |s, cx| s.pick_run_target(existing, cx))
             }),
+        cx,
     );
     let mut card = Card::new()
         .header(
@@ -535,12 +517,9 @@ fn target_card(
         && let Some(limit) = state.session_limit_reached()
     {
         let email = format::email(cx, limit.email.as_deref());
-        let settings = handle.clone();
         card = card.child(tagged(
             "run-limit",
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_2()
                 .child(InlineMessage::new(
                     Severity::Warning,
@@ -551,37 +530,30 @@ fn target_card(
                     ),
                 ))
                 .child(Caption::new(tr(cx, keys::RUN_LIMIT_HINT)))
-                .child(div().flex().child(
-                    Button::new("run-limit-settings", tr(cx, keys::NEW_OPEN_SETTINGS)).on_click(
-                        move |_, _, cx| {
-                            settings.update(cx, |state, cx| state.open_limit_setting(cx))
-                        },
-                    ),
-                )),
+                .child(div().flex().child(action_btn(
+                    "run-limit-settings",
+                    tr(cx, keys::NEW_OPEN_SETTINGS),
+                    handle,
+                    AppState::open_limit_setting,
+                ))),
         ));
     }
     if form.existing.is_none() {
         let edit: provision_form::SpecEdit = {
             let handle = handle.clone();
-            Rc::new(move |cx: &mut App, f: &dyn Fn(&mut colab_playground_core::provision::ProvisionSpec)| {
-                handle.update(cx, |state, cx| state.edit_run_form(|form| f(&mut form.provision), cx))
+            Rc::new(move |cx, f| {
+                handle.update(cx, |s, cx| {
+                    s.edit_run_form(|form| f(&mut form.provision), cx)
+                })
             })
         };
         let stop = handle.clone();
         card = card
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(theme.text_size(TextSize::Sm))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(tr(cx, keys::NEW_NAME)),
-                    )
-                    .child(Input::new(&inputs.run_session_name)),
-            )
+            .child(field(
+                tr(cx, keys::NEW_NAME),
+                Input::new(&inputs.run_session_name),
+                cx,
+            ))
             .child(provision_form::render(
                 "run",
                 &form.provision,
@@ -591,17 +563,15 @@ fn target_card(
                 cx,
             ))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                col()
                     .gap_1()
                     .child(tagged(
                         "run-stop-on-failure",
                         Switch::new("run-stop-on-failure", form.stop_on_failure)
                             .label(tr(cx, keys::RUN_STOP_ON_FAILURE))
                             .on_change(move |on, _, cx| {
-                                stop.update(cx, |state, cx| {
-                                    state.edit_run_form(|form| form.stop_on_failure = on, cx)
+                                stop.update(cx, |s, cx| {
+                                    s.edit_run_form(|f| f.stop_on_failure = on, cx)
                                 })
                             }),
                     ))

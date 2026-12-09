@@ -32,7 +32,7 @@ use crate::{
     state::{AppState, DriveProgress, Load, Op, PluginRun, RunPhase},
     ui::{
         error_view, metrics,
-        parts::{cancel_work_button, step_icon, step_spinner},
+        parts::{action_btn, cancel_work_button, col, row, step_icon, step_spinner, wrap_row},
         progress, tagged,
     },
 };
@@ -60,17 +60,20 @@ pub(super) fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> P
     let name = info
         .map(|info| state.plugin_name(info))
         .unwrap_or_else(|| run.plugin.clone());
-    let back = handle.clone();
     let mut page = Page::new(name)
         .subtitle(run.session.as_ref().map_or_else(
             || tr(cx, keys::RUN_SUBTITLE),
             |s| tr_args(cx, keys::RUN_ON_SESSION, &[("name", s)]),
         ))
         .action(
-            Button::new("run-back", tr(cx, keys::ACTION_BACK))
-                .variant(ButtonVariant::Ghost)
-                .icon(IconName::ArrowLeft)
-                .on_click(move |_, _, cx| back.update(cx, |state, cx| state.show_plugin_list(cx))),
+            action_btn(
+                "run-back",
+                tr(cx, keys::ACTION_BACK),
+                handle,
+                AppState::show_plugin_list,
+            )
+            .variant(ButtonVariant::Ghost)
+            .icon(IconName::ArrowLeft),
         );
     let running = matches!(run.phase, RunPhase::Running);
     if run.provisions && !run.provision.events.is_empty() {
@@ -131,7 +134,7 @@ pub(super) fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> P
         page = page.child(
             Card::new()
                 .header(CardHeader::new(tr(cx, keys::RUN_OUTPUTS)))
-                .child(div().flex().flex_col().gap_1().children(rows))
+                .child(col().gap_1().children(rows))
                 .w_full(),
         );
     }
@@ -169,10 +172,8 @@ fn stages(run: &PluginRun, info: &PluginInfo, state: &AppState, cx: &App) -> Any
             } else {
                 step_icon(IconName::Circle, theme.colors.fg_subtle)
             };
-            let mut row = div().flex().flex_col().gap_1().child(
-                div()
-                    .flex()
-                    .items_center()
+            let mut item = col().gap_1().child(
+                row()
                     .gap_2()
                     .text_size(theme.text_size(TextSize::Sm))
                     .child(marker)
@@ -188,20 +189,20 @@ fn stages(run: &PluginRun, info: &PluginInfo, state: &AppState, cx: &App) -> Any
             );
             if is_current && !done {
                 if let Some(progress) = run.status.as_ref().and_then(|s| s.progress) {
-                    row = row.child(div().pl_6().child(ProgressBar::new(
+                    item = item.child(div().pl_6().child(ProgressBar::new(
                         ("stage-progress", index),
                         progress.clamp(0.0, 1.0) as f32,
                     )));
                 }
                 if let Some(message) = run.status.as_ref().and_then(|s| s.message.clone()) {
-                    row = row.child(div().pl_6().child(Caption::new(message)));
+                    item = item.child(div().pl_6().child(Caption::new(message)));
                 }
             }
-            tagged(format!("stage {}", stage.id), row)
+            tagged(format!("stage {}", stage.id), item)
         });
     Card::new()
         .header(CardHeader::new(tr(cx, keys::RUN_STAGES)))
-        .child(div().flex().flex_col().gap_2().children(rows))
+        .child(col().gap_2().children(rows))
         .w_full()
         .into_any_element()
 }
@@ -226,7 +227,7 @@ fn drive_card(
         DriveStep::Consent { .. } => ("consent", step_spinner("drive")),
         _ => ("connecting", step_spinner("drive")),
     };
-    let mut details = div().pl_6().flex().flex_col().gap_2();
+    let mut details = col().pl_6().gap_2();
     match &drive.step {
         DriveStep::Connected { folder } => {
             details = details.child(Caption::new(tr_args(
@@ -240,27 +241,19 @@ fn drive_card(
                 cx,
                 run.account.as_ref().and_then(|a| state.account_email(a)),
             );
-            let key = if drive.missed {
-                keys::RUN_DRIVE_MISSED
+            let (key, severity) = if drive.missed {
+                (keys::RUN_DRIVE_MISSED, Severity::Warning)
             } else {
-                keys::RUN_DRIVE_CONSENT
+                (keys::RUN_DRIVE_CONSENT, Severity::Info)
             };
-            let severity = if drive.missed {
-                Severity::Warning
-            } else {
-                Severity::Info
-            };
-            let (open_url, confirm) = (url.clone(), handle.clone());
+            let open_url = url.clone();
             details = details
                 .child(InlineMessage::new(
                     severity,
                     tr_args(cx, key, &[("email", &email)]),
                 ))
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
+                    wrap_row()
                         .gap_2()
                         .child(tagged(
                             DRIVE_OPEN,
@@ -272,11 +265,13 @@ fn drive_card(
                         .child(CopyButton::new("drive-copy", url.clone()))
                         .child(tagged(
                             DRIVE_CONTINUE,
-                            Button::new(DRIVE_CONTINUE, tr(cx, keys::RUN_DRIVE_CONTINUE))
-                                .disabled(drive.confirming)
-                                .on_click(move |_, _, cx| {
-                                    confirm.update(cx, |state, cx| state.confirm_drive_access(cx))
-                                }),
+                            action_btn(
+                                DRIVE_CONTINUE,
+                                tr(cx, keys::RUN_DRIVE_CONTINUE),
+                                handle,
+                                AppState::confirm_drive_access,
+                            )
+                            .disabled(drive.confirming),
                         )),
                 );
         }
@@ -289,14 +284,10 @@ fn drive_card(
         .header(CardHeader::new(tr(cx, keys::RUN_DRIVE_TITLE)))
         .child(tagged(
             format!("{RUN_DRIVE_STEP} {step}"),
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_1()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    row()
                         .gap_2()
                         .text_size(theme.text_size(TextSize::Sm))
                         .child(marker)
@@ -313,20 +304,17 @@ fn drive_card(
 }
 
 fn outcome(run: &PluginRun, state: &AppState, handle: &Entity<AppState>, cx: &App) -> AnyElement {
-    let mut section = div().flex().flex_col().gap_2().w_full();
+    let mut section = col().gap_2().w_full();
     match &run.phase {
         RunPhase::Running => {
-            let cancelling = state.is_cancelling_run();
             let cancel = handle.clone();
             section = section.child(
-                div()
-                    .flex()
-                    .items_center()
+                row()
                     .gap_3()
                     .child(cancel_work_button(
                         RUN_CANCEL,
-                        cancelling,
-                        move |_, cx| cancel.update(cx, |state, cx| state.cancel_run(cx)),
+                        state.is_cancelling_run(),
+                        move |_, cx| cancel.update(cx, |s, cx| s.cancel_run(cx)),
                         cx,
                     ))
                     .child(Caption::new(tr(
@@ -352,34 +340,38 @@ fn outcome(run: &PluginRun, state: &AppState, handle: &Entity<AppState>, cx: &Ap
             section = section.child(InlineMessage::new(Severity::Success, text));
         }
         RunPhase::Failed(error) => {
-            section = section.child(error_view::alert(
-                "run",
-                Some(tr(cx, keys::RUN_FAILED)),
-                error,
-                None,
-                handle,
-                cx,
-            ));
-            section = section.child(billing_after_end(run, state, handle, cx));
+            section = section
+                .child(error_view::alert(
+                    "run",
+                    Some(tr(cx, keys::RUN_FAILED)),
+                    error,
+                    None,
+                    handle,
+                    cx,
+                ))
+                .child(billing_after_end(run, state, handle, cx));
         }
         RunPhase::Cancelled => {
-            section = section.child(InlineMessage::new(
-                Severity::Info,
-                tr(cx, keys::RUN_CANCELLED),
-            ));
-            section = section.child(billing_after_end(run, state, handle, cx));
+            section = section
+                .child(InlineMessage::new(
+                    Severity::Info,
+                    tr(cx, keys::RUN_CANCELLED),
+                ))
+                .child(billing_after_end(run, state, handle, cx));
         }
     }
     if !matches!(run.phase, RunPhase::Running) {
-        let (again, plugin) = (handle.clone(), run.plugin.clone());
+        let plugin = run.plugin.clone();
         section = section.child(
             div().flex().child(tagged(
                 "run-again",
-                Button::new("run-again", tr(cx, keys::RUN_AGAIN))
-                    .icon(IconName::RotateCcw)
-                    .on_click(move |_, _, cx| {
-                        again.update(cx, |state, cx| state.open_run_form(plugin.clone(), cx))
-                    }),
+                action_btn(
+                    "run-again",
+                    tr(cx, keys::RUN_AGAIN),
+                    handle,
+                    move |s, cx| s.open_run_form(plugin.clone(), cx),
+                )
+                .icon(IconName::RotateCcw),
             )),
         );
     }
@@ -399,10 +391,7 @@ fn billing_after_end(
         return Caption::new(tr(cx, keys::RUN_NO_SESSION)).into_any_element();
     }
     if let Some(target) = state.run_runtime() {
-        let stop = handle.clone();
-        return div()
-            .flex()
-            .flex_col()
+        return col()
             .gap_2()
             .child(InlineMessage::new(
                 Severity::Warning,
@@ -411,12 +400,11 @@ fn billing_after_end(
             .child(
                 div().flex().child(tagged(
                     RUN_STOP,
-                    Button::new(RUN_STOP, tr(cx, keys::STOP_ACTION))
-                        .variant(ButtonVariant::Danger)
-                        .icon(IconName::Square)
-                        .on_click(move |_, _, cx| {
-                            stop.update(cx, |state, cx| state.request_stop(target.clone(), cx))
-                        }),
+                    action_btn(RUN_STOP, tr(cx, keys::STOP_ACTION), handle, move |s, cx| {
+                        s.request_stop(target.clone(), cx)
+                    })
+                    .variant(ButtonVariant::Danger)
+                    .icon(IconName::Square),
                 )),
             )
             .into_any_element();
@@ -439,14 +427,13 @@ fn billing_after_end(
             "run-session-stopped",
             InlineMessage::new(Severity::Info, tr(cx, keys::RUN_SESSION_STOPPED)),
         )
-        .into_any_element()
     } else {
         tagged(
             RUN_SESSION_UNKNOWN_SELECTOR,
             InlineMessage::new(Severity::Warning, tr(cx, keys::RUN_SESSION_UNKNOWN)),
         )
-        .into_any_element()
     }
+    .into_any_element()
 }
 
 fn endpoint_card(
@@ -502,9 +489,9 @@ fn endpoint_card(
         )
         .name(tr(cx, keys::ENDPOINT_FORWARD))
         .on_change(move |on, _, cx| {
-            handle.update(cx, |state, cx| match (on, id) {
-                (true, _) => state.open_tunnel(spec.clone(), false, cx),
-                (false, Some(id)) => state.close_forward(id, cx),
+            handle.update(cx, |s, cx| match (on, id) {
+                (true, _) => s.open_tunnel(spec.clone(), false, cx),
+                (false, Some(id)) => s.close_forward(id, cx),
                 (false, None) => {}
             })
         })
@@ -513,10 +500,7 @@ fn endpoint_card(
     let mut card = Card::new()
         .header(CardHeader::new(label).action(health))
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
+            wrap_row()
                 .gap_2()
                 .child(
                     div()
@@ -540,11 +524,8 @@ fn endpoint_card(
                 ),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
+            wrap_row()
                 .gap_3()
-                .flex_wrap()
                 .child(tagged(format!("endpoint-forward {}", endpoint.id), toggle))
                 .child(
                     div()
@@ -575,14 +556,10 @@ fn endpoint_card(
             "curl {url}/chat/completions \\\n  -H \"Content-Type: application/json\"{auth} \\\n  -d '{{\"model\": \"{model}\", \"messages\": [{{\"role\": \"user\", \"content\": \"Hello\"}}]}}'"
         );
         card = card.child(
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_1()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    row()
                         .justify_between()
                         .child(Caption::new(tr(cx, keys::ENDPOINT_CURL)))
                         .child(CopyButton::new(
@@ -605,7 +582,6 @@ fn endpoint_card(
 }
 
 fn log(run: &PluginRun, cx: &App) -> AnyElement {
-    let theme = cx.theme();
     if run.log.is_empty() {
         return div().into_any_element();
     }
@@ -615,10 +591,8 @@ fn log(run: &PluginRun, cx: &App) -> AnyElement {
         .child(
             Well::new().h(metrics::RUN_LOG_HEIGHT).child(
                 ScrollArea::new("run-log").vertical().size_full().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .font_family(theme.mono_family.clone())
+                    col()
+                        .font_family(cx.theme().mono_family.clone())
                         .children(lines),
                 ),
             ),

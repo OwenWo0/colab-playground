@@ -9,7 +9,7 @@ use colab_playground_core::{
     tunnel::{TunnelInfo, TunnelState},
 };
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant, CopyButton, IconButton},
+    buttons::{ButtonVariant, CopyButton, IconButton},
     data_display::{Badge, Tone},
     feedback::{Alert, InlineMessage},
     layout::Card,
@@ -18,8 +18,8 @@ use ely_gpui_component::{
     typography::Caption,
 };
 use gpui::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div,
+    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div,
 };
 
 use crate::{
@@ -27,7 +27,7 @@ use crate::{
     i18n::{keys, tr, tr_args},
     state::{AppState, Op, key_of, local_url, runtime_label},
     ui::{
-        parts::{captioned, figure},
+        parts::{action_btn, captioned, col, figure, on_state, wrap_row},
         tagged,
     },
 };
@@ -68,7 +68,6 @@ pub(super) fn render(
     handle: &Entity<AppState>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let label = runtime_label(runtime);
     // Element ids come from this, not the label: two runtimes can share a label (the same
     // name on two accounts, or no name and the same hardware).
@@ -83,12 +82,9 @@ pub(super) fn render(
         .region
         .as_deref()
         .map_or_else(unknown, |r| format::location(cx, r));
-    let started = tracked.map(|t| t.spend.started_at).or_else(|| {
-        runtime
-            .cli_session
-            .as_ref()
-            .and_then(|session| session.created_at)
-    });
+    let started = tracked
+        .map(|t| t.spend.started_at)
+        .or_else(|| runtime.cli_session.as_ref().and_then(|s| s.created_at));
     let uptime = match (started, now) {
         (Some(started), Some(now)) => {
             format::duration(cx, now.duration_since(started).unwrap_or_default())
@@ -134,17 +130,9 @@ pub(super) fn render(
     if stopping {
         badges = badges.child(Badge::new(tr(cx, keys::RUNTIME_STOPPING)).tone(Tone::Info));
     }
-    let header = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
+    let header = wrap_row()
         .gap_2()
-        .child(
-            div()
-                .text_size(theme.text_size(TextSize::Lg))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label.clone()),
-        )
+        .child(figure(label.clone(), TextSize::Lg, cx))
         .child(badges);
     let stats = div()
         .flex()
@@ -172,7 +160,6 @@ pub(super) fn render(
         ));
     }
     if let Some(error) = state.guard_stop_failure(&runtime.id) {
-        let retry = handle.clone();
         let target = runtime.id.clone();
         card = card.child(tagged(
             format!("guard-stop-failed {label}"),
@@ -183,14 +170,13 @@ pub(super) fn render(
             )
             .body(errors::explain(error, false, cx).message)
             .action(
-                Button::new(
-                    SharedString::from(format!("guard-retry-{key}")),
+                action_btn(
+                    format!("guard-retry-{key}"),
                     tr(cx, keys::STOP_ACTION),
+                    handle,
+                    move |s, cx| s.request_stop(target.clone(), cx),
                 )
-                .size(ControlSize::Sm)
-                .on_click(move |_, _, cx| {
-                    retry.update(cx, |state, cx| state.request_stop(target.clone(), cx))
-                }),
+                .size(ControlSize::Sm),
             ),
         ));
     }
@@ -208,7 +194,7 @@ pub(super) fn render(
         let unknown_only = warnings
             .iter()
             .all(|c| matches!(c, Concern::UsageUnknown { .. }));
-        let mut message = div().flex().flex_col().gap_1().child(InlineMessage::new(
+        let mut message = col().gap_1().child(InlineMessage::new(
             if unknown_only {
                 Severity::Info
             } else {
@@ -224,22 +210,20 @@ pub(super) fn render(
             && runtime.on_active_account
             && let Some(by) = state.rearm_duration()
         {
-            let extend = handle.clone();
             let target = runtime.id.clone();
             message = message.child(
                 div().child(
-                    Button::new(
-                        SharedString::from(format!("guard-extend-{key}")),
+                    action_btn(
+                        format!("guard-extend-{key}"),
                         tr_args(
                             cx,
                             keys::RUNTIME_EXTEND_BY,
                             &[("time", &format::duration(cx, by))],
                         ),
+                        handle,
+                        move |s, cx| s.extend_session(target.clone(), cx),
                     )
-                    .size(ControlSize::Sm)
-                    .on_click(move |_, _, cx| {
-                        extend.update(cx, |state, cx| state.extend_session(target.clone(), cx))
-                    }),
+                    .size(ControlSize::Sm),
                 ),
             );
         }
@@ -248,16 +232,10 @@ pub(super) fn render(
     let tunnels = state.tunnels_for(&runtime.id);
     if !tunnels.is_empty() {
         card = card.child(
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_1()
                 .child(Caption::new(tr(cx, keys::RUNTIME_FORWARDS)))
-                .children(
-                    tunnels
-                        .into_iter()
-                        .map(|tunnel| forward_row(tunnel, handle, cx)),
-                ),
+                .children(tunnels.into_iter().map(|t| forward_row(t, handle, cx))),
         );
     }
     card = card.child(actions(runtime, &label, stopping, state, handle, cx));
@@ -276,39 +254,34 @@ fn actions(
 ) -> AnyElement {
     let target = runtime.id.clone();
     let key = key_of(&target);
-    let stop = {
-        let (handle, target) = (handle.clone(), target.clone());
-        tagged(
-            stop_selector(label),
-            Button::new(
-                SharedString::from(format!("stop-{key}")),
-                tr(cx, keys::STOP_ACTION),
-            )
-            .variant(ButtonVariant::Danger)
-            .icon(IconName::Square)
-            .size(ControlSize::Sm)
-            .loading(stopping)
-            .disabled(stopping)
-            .on_click(move |_, _, cx| {
-                handle.update(cx, |state, cx| state.request_stop(target.clone(), cx))
-            }),
+    let stop_target = target.clone();
+    let mut row = wrap_row().gap_2().child(tagged(
+        stop_selector(label),
+        action_btn(
+            format!("stop-{key}"),
+            tr(cx, keys::STOP_ACTION),
+            handle,
+            move |s, cx| s.request_stop(stop_target.clone(), cx),
         )
-    };
-    let mut row = div().flex().flex_wrap().items_center().gap_2().child(stop);
+        .variant(ButtonVariant::Danger)
+        .icon(IconName::Square)
+        .size(ControlSize::Sm)
+        .loading(stopping)
+        .disabled(stopping),
+    ));
     if !runtime.on_active_account {
-        let (handle, account) = (handle.clone(), runtime.id.account.clone());
+        let account = runtime.id.account.clone();
         return row
             .child(tagged(
                 switch_selector(label),
-                Button::new(
-                    SharedString::from(format!("switch-{key}")),
+                action_btn(
+                    format!("switch-{key}"),
                     tr(cx, keys::RUNTIME_SWITCH),
+                    handle,
+                    move |s, cx| s.request_switch(account.clone(), cx),
                 )
                 .size(ControlSize::Sm)
-                .icon(IconName::Link)
-                .on_click(move |_, _, cx| {
-                    handle.update(cx, |state, cx| state.request_switch(account.clone(), cx))
-                }),
+                .icon(IconName::Link),
             ))
             .child(Caption::new(tr(cx, keys::RUNTIME_SWITCH_HINT)))
             .into_any_element();
@@ -318,76 +291,65 @@ fn actions(
     // the reason) on runtimes this app cannot address by name.
     if named && runtime.auto_stop_at.is_some() {
         if let Some(by) = state.rearm_duration() {
-            let (handle, target) = (handle.clone(), target.clone());
-            let busy = state.is_busy(Op::Extend(key_of(&target)));
+            let t = target.clone();
             row = row.child(tagged(
                 extend_selector(label),
-                Button::new(
-                    SharedString::from(format!("extend-{key}")),
+                action_btn(
+                    format!("extend-{key}"),
                     tr_args(
                         cx,
                         keys::RUNTIME_EXTEND_BY,
                         &[("time", &format::duration(cx, by))],
                     ),
+                    handle,
+                    move |s, cx| s.extend_session(t.clone(), cx),
                 )
                 .size(ControlSize::Sm)
-                .loading(busy)
-                .on_click(move |_, _, cx| {
-                    handle.update(cx, |state, cx| state.extend_session(target.clone(), cx))
-                }),
+                .loading(state.is_busy(Op::Extend(key_of(&target)))),
             ));
         }
-        let (handle, target) = (handle.clone(), target.clone());
+        let t = target.clone();
         row = row.child(tagged(
             cancel_auto_stop_selector(label),
-            Button::new(
-                SharedString::from(format!("cancel-auto-stop-{key}")),
+            action_btn(
+                format!("cancel-auto-stop-{key}"),
                 tr(cx, keys::RUNTIME_CANCEL_AUTO_STOP),
+                handle,
+                move |s, cx| s.request_cancel_auto_stop(t.clone(), cx),
             )
             .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .on_click(move |_, _, cx| {
-                handle.update(cx, |state, cx| {
-                    state.request_cancel_auto_stop(target.clone(), cx)
-                })
-            }),
+            .size(ControlSize::Sm),
         ));
     } else if named
         && runtime.managed
         && let Some(by) = state.rearm_duration()
     {
-        let (handle, target) = (handle.clone(), target.clone());
-        let busy = state.is_busy(Op::Extend(key_of(&target)));
+        let t = target.clone();
         row = row.child(tagged(
             set_auto_stop_selector(label),
-            Button::new(
-                SharedString::from(format!("set-auto-stop-{key}")),
+            action_btn(
+                format!("set-auto-stop-{key}"),
                 tr_args(
                     cx,
                     keys::RUNTIME_SET_AUTO_STOP,
                     &[("time", &format::duration(cx, by))],
                 ),
+                handle,
+                move |s, cx| s.set_auto_stop(t.clone(), cx),
             )
             .size(ControlSize::Sm)
-            .loading(busy)
-            .on_click(move |_, _, cx| {
-                handle.update(cx, |state, cx| state.set_auto_stop(target.clone(), cx))
-            }),
+            .loading(state.is_busy(Op::Extend(key_of(&target)))),
         ));
     }
-    let (forward_handle, forward_target) = (handle.clone(), target.clone());
-    let forward = Button::new(
-        SharedString::from(format!("forward-{key}")),
+    let forward = action_btn(
+        format!("forward-{key}"),
         tr(cx, keys::FORWARD_TITLE),
+        handle,
+        move |s, cx| s.open_forward_dialog(target.clone(), cx),
     )
     .variant(ButtonVariant::Ghost)
     .icon(IconName::Link)
-    .size(ControlSize::Sm)
-    .on_click(move |_, _, cx| {
-        forward_handle.update(cx, |state, cx| {
-            state.open_forward_dialog(forward_target.clone(), cx)
-        })
-    });
+    .size(ControlSize::Sm);
     let forward: AnyElement = if named {
         forward.into_any_element()
     } else {
@@ -423,13 +385,9 @@ pub fn forward_row(tunnel: &TunnelInfo, handle: &Entity<AppState>, cx: &App) -> 
         TunnelState::Stopped => (tr(cx, keys::TUNNEL_STOPPED), Tone::Neutral),
     };
     let id = tunnel.id;
-    let close = handle.clone();
     let open_url = url.clone();
     let terminal = tunnel.state.is_terminal();
-    let mut row = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
+    let mut row = wrap_row()
         .gap_2()
         .text_size(theme.text_size(TextSize::Sm))
         .child(Badge::new(text).tone(tone))
@@ -472,15 +430,13 @@ pub fn forward_row(tunnel: &TunnelInfo, handle: &Entity<AppState>, cx: &App) -> 
             },
         ))
         .variant(ButtonVariant::Ghost)
-        .on_click(move |_, _, cx| {
-            close.update(cx, |state, cx| {
-                if terminal {
-                    state.dismiss_forward(id, cx)
-                } else {
-                    state.close_forward(id, cx)
-                }
-            })
-        }),
+        .on_click(on_state(handle, move |s, cx| {
+            if terminal {
+                s.dismiss_forward(id, cx)
+            } else {
+                s.close_forward(id, cx)
+            }
+        })),
     ))
     .into_any_element()
 }

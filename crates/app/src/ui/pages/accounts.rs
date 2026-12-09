@@ -4,7 +4,7 @@
 
 use colab_playground_core::backend::AccountUsageView;
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant, IconButton},
+    buttons::{ButtonVariant, IconButton},
     data_display::{Badge, Tone},
     feedback::{Alert, EmptyState, InlineMessage},
     layout::{Card, CardHeader, Page},
@@ -25,7 +25,7 @@ use crate::{
     state::{AccountRow, AppState, Op, RemoveBlock, SignInStatus, usage_is_stale},
     ui::{
         error_view, metrics,
-        parts::{busy_line, captioned, figure},
+        parts::{action_btn, busy_line, captioned, col, figure, on_state, row, wrap_row},
         tagged,
         usage::{self, unmanaged_warning},
     },
@@ -64,58 +64,56 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
         status,
         SignInStatus::SignedIn { .. } | SignInStatus::SignedOut | SignInStatus::Unadopted { .. }
     );
-    let add = handle.clone();
     let page = super::page(Route::Accounts, keys::ACCOUNTS_SUBTITLE, cx).action(tagged(
         ADD_SELECTOR,
-        Button::new("accounts-add", tr(cx, keys::ACTION_ADD_ACCOUNT))
-            .icon(IconName::UserPlus)
-            .primary()
-            .disabled(!can_add)
-            .on_click(move |_, _, cx| add.update(cx, |state, cx| state.open_add_account(cx))),
+        action_btn(
+            "accounts-add",
+            tr(cx, keys::ACTION_ADD_ACCOUNT),
+            handle,
+            AppState::open_add_account,
+        )
+        .icon(IconName::UserPlus)
+        .primary()
+        .disabled(!can_add),
     ));
     match status {
         SignInStatus::Checking => page.child(busy_line(
             "accounts-loading",
             tr(cx, keys::ACCOUNTS_LOADING),
         )),
-        SignInStatus::NeedsCli => {
-            let go = handle.clone();
-            page.child(
-                EmptyState::new(
-                    "accounts-needs-cli",
-                    IconName::Terminal,
-                    tr(cx, keys::ERR_NOT_INSTALLED),
-                )
-                .body(tr(cx, keys::ACCOUNTS_NEEDS_CLI))
-                .action(
-                    Button::new("accounts-install", tr(cx, keys::ACTION_INSTALL_CLI)).on_click(
-                        move |_, _, cx| {
-                            go.update(cx, |state, cx| state.navigate(Route::Overview, cx))
-                        },
-                    ),
-                ),
+        SignInStatus::NeedsCli => page.child(
+            EmptyState::new(
+                "accounts-needs-cli",
+                IconName::Terminal,
+                tr(cx, keys::ERR_NOT_INSTALLED),
             )
-        }
-        SignInStatus::KeyringUnavailable(_) => {
-            let again = handle.clone();
-            page.child(tagged(
-                "accounts-keyring",
-                Alert::new(
-                    "keyring",
-                    Severity::Danger,
-                    tr(cx, keys::ACCOUNTS_KEYRING_TITLE),
-                )
-                .body(tr(cx, keys::ACCOUNTS_KEYRING_BODY))
-                .action(tagged(
+            .body(tr(cx, keys::ACCOUNTS_NEEDS_CLI))
+            .action(action_btn(
+                "accounts-install",
+                tr(cx, keys::ACTION_INSTALL_CLI),
+                handle,
+                |state, cx| state.navigate(Route::Overview, cx),
+            )),
+        ),
+        SignInStatus::KeyringUnavailable(_) => page.child(tagged(
+            "accounts-keyring",
+            Alert::new(
+                "keyring",
+                Severity::Danger,
+                tr(cx, keys::ACCOUNTS_KEYRING_TITLE),
+            )
+            .body(tr(cx, keys::ACCOUNTS_KEYRING_BODY))
+            .action(tagged(
+                "keyring-again",
+                action_btn(
                     "keyring-again",
-                    Button::new("keyring-again", tr(cx, keys::ACTION_CHECK_AGAIN))
-                        .size(ControlSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            again.update(cx, |state, cx| state.check_environment(cx))
-                        }),
-                )),
-            ))
-        }
+                    tr(cx, keys::ACTION_CHECK_AGAIN),
+                    handle,
+                    AppState::check_environment,
+                )
+                .size(ControlSize::Sm),
+            )),
+        )),
         SignInStatus::Failed(error) => {
             let retry = error_view::retry(handle, AppState::load_accounts);
             page.child(error_view::alert(
@@ -134,13 +132,12 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
 }
 
 fn listing(
-    page: Page,
+    mut page: Page,
     status: &SignInStatus,
     state: &AppState,
     handle: &Entity<AppState>,
     cx: &App,
 ) -> Page {
-    let mut page = page;
     if state.recovered_notice() {
         let dismiss = handle.clone();
         page = page.child(tagged(
@@ -157,7 +154,6 @@ fn listing(
         ));
     }
     if let SignInStatus::Unadopted { email } = status {
-        let adopt = handle.clone();
         let title = match email {
             Some(email) => tr_args(cx, keys::ACCOUNTS_UNADOPTED_TITLE, &[("email", email)]),
             None => tr(cx, keys::ACCOUNTS_UNADOPTED_TITLE_NO_EMAIL),
@@ -168,19 +164,20 @@ fn listing(
                 .body(tr(cx, keys::ACCOUNTS_UNADOPTED_BODY))
                 .action(tagged(
                     ADOPT_SELECTOR,
-                    Button::new("accounts-adopt", tr(cx, keys::ACCOUNTS_ADOPT))
-                        .primary()
-                        .size(ControlSize::Sm)
-                        .disabled(state.is_busy(Op::Adopt))
-                        .on_click(move |_, _, cx| {
-                            adopt.update(cx, |state, cx| state.adopt_account(cx))
-                        }),
+                    action_btn(
+                        "accounts-adopt",
+                        tr(cx, keys::ACCOUNTS_ADOPT),
+                        handle,
+                        AppState::adopt_account,
+                    )
+                    .primary()
+                    .size(ControlSize::Sm)
+                    .disabled(state.is_busy(Op::Adopt)),
                 )),
         ));
     }
     let rows = state.account_rows();
     if rows.is_empty() {
-        let add = handle.clone();
         return page.child(
             EmptyState::new(
                 "accounts-empty",
@@ -189,35 +186,36 @@ fn listing(
             )
             .body(tr(cx, keys::ACCOUNTS_EMPTY_BODY))
             .action(
-                Button::new("accounts-empty-add", tr(cx, keys::ACTION_ADD_ACCOUNT))
-                    .primary()
-                    .on_click(move |_, _, cx| {
-                        add.update(cx, |state, cx| state.open_add_account(cx))
-                    }),
+                action_btn(
+                    "accounts-empty-add",
+                    tr(cx, keys::ACTION_ADD_ACCOUNT),
+                    handle,
+                    AppState::open_add_account,
+                )
+                .primary(),
             ),
         );
     }
-    page = page.child(totals(state, handle, cx));
-    page = page.children(unmanaged_warning(state, handle, cx));
     let busy = state.is_busy(Op::Switch) || state.is_busy(Op::Remove);
-    page.children(
-        rows.iter()
-            .map(|row| account_card(row, busy, state, handle, cx)),
-    )
+    page.child(totals(state, handle, cx))
+        .children(unmanaged_warning(state, handle, cx))
+        .children(
+            rows.iter()
+                .map(|r| account_card(r, busy, state, handle, cx)),
+        )
 }
 
 fn totals(state: &AppState, handle: &Entity<AppState>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let summary = state.usage_summary();
-    let refresh = handle.clone();
-    let value = |known: bool, text: SharedString| {
+    let known = summary.known > 0;
+    let value = |text: SharedString| {
         if known {
             text
         } else {
             tr(cx, keys::SUMMARY_UNKNOWN)
         }
     };
-    let known = summary.known > 0;
     let missing = (summary.unknown > 0).then(|| usage::accounts_missing(summary.unknown, cx));
     let cell = |label: &str, text: SharedString| {
         captioned(tr(cx, label), figure(text, TextSize::Lg, cx))
@@ -225,9 +223,9 @@ fn totals(state: &AppState, handle: &Entity<AppState>, cx: &App) -> AnyElement {
             .min_w(theme.label_width())
             .gap_1()
     };
-    let balance = value(known, format::cu(cx, summary.balance_cu));
-    let rate = value(known, format::cu_rate(cx, summary.rate_cu_per_hour));
-    let runtimes = value(known, summary.runtimes.to_string().into());
+    let balance = value(format::cu(cx, summary.balance_cu));
+    let rate = value(format::cu_rate(cx, summary.rate_cu_per_hour));
+    let runtimes = value(summary.runtimes.to_string().into());
     tagged(
         format!("{TOTALS_SELECTOR} {balance}"),
         tagged(
@@ -240,9 +238,7 @@ fn totals(state: &AppState, handle: &Entity<AppState>, cx: &App) -> AnyElement {
                             .tooltip(tr(cx, keys::USAGE_REFRESH))
                             .variant(ButtonVariant::Ghost)
                             .disabled(state.is_busy(Op::Usage))
-                            .on_click(move |_, _, cx| {
-                                refresh.update(cx, |state, cx| state.refresh_usage(true, cx))
-                            }),
+                            .on_click(on_state(handle, |s, cx| s.refresh_usage(true, cx))),
                     )),
                 )
                 .child(
@@ -268,48 +264,48 @@ fn totals(state: &AppState, handle: &Entity<AppState>, cx: &App) -> AnyElement {
 }
 
 fn account_card(
-    row: &AccountRow,
+    item: &AccountRow,
     busy: bool,
     state: &AppState,
     handle: &Entity<AppState>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let email = format::email(cx, row.account.email.as_deref());
-    let mut actions = div().flex().items_center().gap_2();
-    if !row.active {
-        let (switch, id) = (handle.clone(), row.account.id.clone());
+    let email = format::email(cx, item.account.email.as_deref());
+    let mut actions = row().gap_2();
+    if !item.active {
+        let id = item.account.id.clone();
         actions = actions.child(tagged(
             switch_selector(&email),
-            Button::new(
-                SharedString::from(format!("switch-{}", row.account.id)),
+            action_btn(
+                format!("switch-{}", item.account.id),
                 tr(cx, keys::ACCOUNTS_SWITCH),
+                handle,
+                move |s, cx| s.request_switch(id.clone(), cx),
             )
             .size(ControlSize::Sm)
-            .disabled(busy)
-            .on_click(move |_, _, cx| {
-                switch.update(cx, |state, cx| state.request_switch(id.clone(), cx))
-            }),
+            .disabled(busy),
         ));
     }
-    let block = row.remove_block.map(|block| match block {
+    let block = item.remove_block.map(|block| match block {
         RemoveBlock::Active => tr(cx, keys::ACCOUNTS_REMOVE_ACTIVE),
         RemoveBlock::Running => tr(cx, keys::ACCOUNTS_REMOVE_RUNNING),
     });
-    let (remove, id) = (handle.clone(), row.account.id.clone());
-    let remove_button = Button::new(
-        SharedString::from(format!("remove-{}", row.account.id)),
+    let id = item.account.id.clone();
+    let remove_button = action_btn(
+        format!("remove-{}", item.account.id),
         tr(cx, keys::ACCOUNTS_REMOVE),
+        handle,
+        move |s, cx| s.request_remove(id.clone(), cx),
     )
     .icon(IconName::Trash2)
     .variant(ButtonVariant::Ghost)
     .size(ControlSize::Sm)
-    .disabled(busy || block.is_some())
-    .on_click(move |_, _, cx| remove.update(cx, |state, cx| state.request_remove(id.clone(), cx)));
+    .disabled(busy || block.is_some());
     let remove_slot = div()
         .id(SharedString::from(format!(
             "remove-slot-{}",
-            row.account.id
+            item.account.id
         )))
         .child(tagged(remove_selector(&email), remove_button));
     actions = actions.child(match &block {
@@ -318,31 +314,25 @@ fn account_card(
             .into_any_element(),
         None => remove_slot.into_any_element(),
     });
-    let header = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
+    let header = wrap_row()
         .gap_2()
         .child(
-            div()
+            row()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .items_center()
                 .gap_2()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(email.clone()))
                 .children(
-                    row.active
+                    item.active
                         .then(|| Badge::new(tr(cx, keys::ACCOUNTS_ACTIVE)).tone(Tone::Success)),
                 ),
         )
         .child(actions);
-    let stats = usage_stats(row.usage.as_ref(), state, cx);
     tagged(
-        row_selector(&email, row.active),
+        row_selector(&email, item.active),
         Card::new()
             .child(header)
-            .child(stats)
+            .child(usage_stats(item.usage.as_ref(), state, cx))
             .children(block.map(|reason| {
                 div()
                     .text_size(theme.text_size(TextSize::Xs))
@@ -357,7 +347,7 @@ fn account_card(
 /// Balance, burn rate, time left and when it was updated; unknown and stale marked.
 fn usage_stats(usage: Option<&AccountUsageView>, state: &AppState, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let snapshot = usage.and_then(|usage| usage.snapshot);
+    let snapshot = usage.and_then(|u| u.snapshot);
     let unknown = || tr(cx, keys::SUMMARY_UNKNOWN);
     let cell = |label: &str, text: SharedString| {
         captioned(
@@ -366,14 +356,13 @@ fn usage_stats(usage: Option<&AccountUsageView>, state: &AppState, cx: &App) -> 
         )
         .min_w(metrics::usage_figure_min_width(theme))
     };
-    let left = usage::time_left(usage, cx);
     let updated = match (snapshot, state.usage_now()) {
         (Some(snapshot), Some(now)) => format::age(cx, snapshot.fetched_at, now),
         _ => unknown(),
     };
     let stale = snapshot.is_some_and(|s| usage_is_stale(&s, state.usage_now()));
     let failure = usage
-        .and_then(|usage| usage.last_error.as_ref())
+        .and_then(|u| u.last_error.as_ref())
         .filter(|_| snapshot.is_none() || stale)
         .map(|error| {
             InlineMessage::new(
@@ -385,9 +374,7 @@ fn usage_stats(usage: Option<&AccountUsageView>, state: &AppState, cx: &App) -> 
                 ),
             )
         });
-    div()
-        .flex()
-        .flex_col()
+    col()
         .gap_2()
         .pt_2()
         .child(
@@ -403,7 +390,7 @@ fn usage_stats(usage: Option<&AccountUsageView>, state: &AppState, cx: &App) -> 
                     keys::ACCOUNTS_RATE,
                     snapshot.map_or_else(unknown, |s| format::cu_rate(cx, s.rate_cu_per_hour)),
                 ))
-                .child(cell(keys::ACCOUNTS_TIME_LEFT, left))
+                .child(cell(keys::ACCOUNTS_TIME_LEFT, usage::time_left(usage, cx)))
                 .child(cell(keys::ACCOUNTS_UPDATED, updated))
                 .children(
                     stale.then(|| Badge::new(tr(cx, keys::USAGE_OUTDATED)).tone(Tone::Warning)),

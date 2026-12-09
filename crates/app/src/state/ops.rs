@@ -210,6 +210,50 @@ impl AppState {
         self.ops.is_cancelling(op)
     }
 
+    fn begin_backend<R>(
+        &mut self,
+        op: Op,
+        cx: &mut Context<Self>,
+        done: &mut Option<impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>)>,
+    ) -> Option<(Arc<dyn Backend>, CancelToken)> {
+        let backend = match &self.backend {
+            Ok(backend) => backend.clone(),
+            Err(error) => {
+                let error = error.clone();
+                if let Some(done) = done.take() {
+                    done(self, Err(error), cx);
+                }
+                return None;
+            }
+        };
+        let token = self.ops.start(op)?;
+        Some((backend, token))
+    }
+
+    fn finish_backend<R>(
+        &mut self,
+        op: Op,
+        result: Result<R>,
+        settle_quit: bool,
+        done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>),
+        cx: &mut Context<Self>,
+    ) {
+        self.ops.finish(op);
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(error) => error.kind.as_str(),
+        };
+        log::debug!("ops: {op:?} finished ({outcome})");
+        done(self, result, cx);
+        if settle_quit {
+            // What this call found may settle a quit prompt waiting on the check.
+            self.settle_waiting_quit(cx);
+        }
+        // An installed update restarts once no call it waits for is running.
+        self.settle_pending_restart(cx);
+        cx.notify();
+    }
+
     /// Runs `work` against the backend on the background executor and hands its result to
     /// `done` on the foreground. Ignored while a call of the same `op` runs. Without a backend
     /// (it failed to start), `done` gets that error at once.
@@ -220,31 +264,18 @@ impl AppState {
         work: impl FnOnce(&dyn Backend, &CancelToken) -> Result<R> + Send + 'static,
         done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>) + 'static,
     ) {
-        let backend = match &self.backend {
-            Ok(backend) => backend.clone(),
-            Err(error) => {
-                let error = error.clone();
-                done(self, Err(error), cx);
-                return;
-            }
-        };
-        let Some(token) = self.ops.start(op) else {
+        let mut done = Some(done);
+        let Some((backend, token)) = self.begin_backend(op, cx, &mut done) else {
             return;
         };
+        let done = done.expect("not consumed");
         log::debug!("ops: {op:?} started");
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { work(&*backend, &token) })
                 .await;
             this.update(cx, |state, cx| {
-                state.ops.finish(op);
-                log::debug!("ops: {op:?} finished ({})", outcome(&result));
-                done(state, result, cx);
-                // What this call found may settle a quit prompt waiting on the check.
-                state.settle_waiting_quit(cx);
-                // An installed update restarts once no call it waits for is running.
-                state.settle_pending_restart(cx);
-                cx.notify();
+                state.finish_backend(op, result, true, done, cx);
             })
             .ok();
         })
@@ -262,17 +293,11 @@ impl AppState {
         on_event: impl Fn(&mut AppState, E, &mut Context<AppState>) + 'static,
         done: impl FnOnce(&mut AppState, Result<R>, &mut Context<AppState>) + 'static,
     ) {
-        let backend: Arc<dyn Backend> = match &self.backend {
-            Ok(backend) => backend.clone(),
-            Err(error) => {
-                let error = error.clone();
-                done(self, Err(error), cx);
-                return;
-            }
-        };
-        let Some(token) = self.ops.start(op) else {
+        let mut done = Some(done);
+        let Some((backend, token)) = self.begin_backend(op, cx, &mut done) else {
             return;
         };
+        let done = done.expect("not consumed");
         log::debug!("ops: {op:?} started (streaming)");
         let (events, received) = mpsc::channel::<E>();
         cx.spawn(async move |this, cx| {
@@ -299,23 +324,12 @@ impl AppState {
             };
             drain(cx);
             this.update(cx, |state, cx| {
-                state.ops.finish(op);
-                log::debug!("ops: {op:?} finished ({})", outcome(&result));
-                done(state, result, cx);
-                state.settle_pending_restart(cx);
-                cx.notify();
+                state.finish_backend(op, result, false, done, cx);
             })
             .ok();
         })
         .detach();
         cx.notify();
-    }
-}
-
-fn outcome<R>(result: &Result<R>) -> String {
-    match result {
-        Ok(_) => "ok".to_owned(),
-        Err(error) => error.kind.as_str().to_owned(),
     }
 }
 

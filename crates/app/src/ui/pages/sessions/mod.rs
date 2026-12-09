@@ -6,16 +6,14 @@ mod card;
 
 use colab_playground_core::backend::Runtime;
 use ely_gpui_component::{
-    buttons::{Button, ButtonVariant, IconButton},
+    buttons::{ButtonVariant, IconButton},
     feedback::{EmptyState, InlineMessage},
     layout::{Card, CardHeader, Page},
     primitives::{IconName, Severity},
     theme::{ActiveTheme, TextSize},
     typography::Caption,
 };
-use gpui::{
-    AnyElement, App, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
-};
+use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, div};
 
 use crate::{
     errors, format,
@@ -24,7 +22,10 @@ use crate::{
     state::{AppState, EndReason, Load, Op, Overlay, ProvisionPhase, Start},
     ui::{
         error_view,
-        parts::{busy_line, cancel_work_button, step_icon},
+        parts::{
+            action_btn, busy_line, cancel_work_button, col, field_label, figure, on_state, row,
+            step_icon,
+        },
         progress, tagged,
     },
 };
@@ -37,6 +38,11 @@ pub use card::{
 pub const NEW_SESSION_SELECTOR: &str = "sessions-new";
 /// Selector of the cards of the starts that the dialog does not show.
 pub const PROVISIONING_SELECTOR: &str = "sessions-provisioning";
+pub const ENDED_SELECTOR: &str = "sessions-ended";
+/// Selector of the empty state when every account was listed and nothing runs.
+pub const EMPTY_SELECTOR: &str = "sessions-empty";
+/// Selector of the empty state when some accounts could not be listed.
+pub const EMPTY_PARTIAL_SELECTOR: &str = "sessions-empty-partial";
 
 /// Selector of the card of the start of `name`.
 pub fn start_selector(name: &str) -> String {
@@ -52,20 +58,11 @@ pub fn start_cancel_selector(name: &str) -> String {
 pub fn start_dismiss_selector(name: &str) -> String {
     format!("start-dismiss {name}")
 }
-pub const ENDED_SELECTOR: &str = "sessions-ended";
-/// Selector of the empty state when every account was listed and nothing runs.
-pub const EMPTY_SELECTOR: &str = "sessions-empty";
-/// Selector of the empty state when some accounts could not be listed.
-pub const EMPTY_PARTIAL_SELECTOR: &str = "sessions-empty-partial";
 
 pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
-    let new = handle.clone();
-    let refresh = handle.clone();
     let ready = state.cli_installed() && state.has_saved_accounts();
     let page = super::page(Route::Sessions, keys::SESSIONS_SUBTITLE, cx).action(
-        div()
-            .flex()
-            .items_center()
+        row()
             .gap_2()
             .child(tagged(
                 "sessions-refresh",
@@ -73,23 +70,22 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
                     .tooltip(tr(cx, keys::SESSIONS_REFRESH))
                     .variant(ButtonVariant::Ghost)
                     .disabled(!ready || state.is_busy(Op::Runtimes))
-                    .on_click(move |_, _, cx| {
-                        refresh.update(cx, |state, cx| state.after_runtime_change(cx))
-                    }),
+                    .on_click(on_state(handle, AppState::after_runtime_change)),
             ))
             .child(tagged(
                 NEW_SESSION_SELECTOR,
-                Button::new(NEW_SESSION_SELECTOR, tr(cx, keys::NEW_TITLE))
-                    .icon(IconName::Plus)
-                    .primary()
-                    .disabled(!ready)
-                    .on_click(move |_, _, cx| {
-                        new.update(cx, |state, cx| state.open_new_session(cx))
-                    }),
+                action_btn(
+                    NEW_SESSION_SELECTOR,
+                    tr(cx, keys::NEW_TITLE),
+                    handle,
+                    AppState::open_new_session,
+                )
+                .icon(IconName::Plus)
+                .primary()
+                .disabled(!ready),
             )),
     );
     if !ready {
-        let go = handle.clone();
         return page.child(
             EmptyState::new(
                 "sessions-setup",
@@ -97,11 +93,12 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
                 tr(cx, keys::SESSIONS_SETUP_TITLE),
             )
             .body(tr(cx, keys::SESSIONS_SETUP_BODY))
-            .action(
-                Button::new("sessions-setup", tr(cx, keys::SESSIONS_SETUP_ACTION)).on_click(
-                    move |_, _, cx| go.update(cx, |state, cx| state.navigate(Route::Overview, cx)),
-                ),
-            ),
+            .action(action_btn(
+                "sessions-setup",
+                tr(cx, keys::SESSIONS_SETUP_ACTION),
+                handle,
+                |s, cx| s.navigate(Route::Overview, cx),
+            )),
         );
     }
     let mut page = page.children(provisioning(state, handle, cx));
@@ -148,7 +145,6 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
                 ));
             }
             if view.runtimes.is_empty() {
-                let new = handle.clone();
                 // "Nothing is running" only when every account was listed; otherwise it covers
                 // just the accounts that were (the ones that were not are reported above).
                 let (selector, title) = if view.errors.is_empty() {
@@ -161,11 +157,13 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
                     EmptyState::new("sessions-empty", IconName::Server, tr(cx, title))
                         .body(tr(cx, keys::SESSIONS_EMPTY_BODY))
                         .action(
-                            Button::new("sessions-empty-new", tr(cx, keys::NEW_TITLE))
-                                .icon(IconName::Plus)
-                                .on_click(move |_, _, cx| {
-                                    new.update(cx, |state, cx| state.open_new_session(cx))
-                                }),
+                            action_btn(
+                                "sessions-empty-new",
+                                tr(cx, keys::NEW_TITLE),
+                                handle,
+                                AppState::open_new_session,
+                            )
+                            .icon(IconName::Plus),
                         ),
                 ))
             } else {
@@ -184,7 +182,6 @@ fn groups(
     handle: &Entity<AppState>,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let theme = cx.theme();
     // By account, not by email: two accounts can both have none.
     let mut accounts: Vec<Vec<&Runtime>> = Vec::new();
     for runtime in runtimes {
@@ -200,13 +197,16 @@ fn groups(
     accounts
         .into_iter()
         .map(|list| {
-            let active = list[0].on_active_account;
             let email = format::email(cx, list[0].account_email.as_deref());
-            let heading = if active {
-                tr_args(cx, keys::SESSIONS_GROUP_ACTIVE, &[("email", &email)])
-            } else {
-                tr_args(cx, keys::SESSIONS_GROUP, &[("email", &email)])
-            };
+            let heading = tr_args(
+                cx,
+                if list[0].on_active_account {
+                    keys::SESSIONS_GROUP_ACTIVE
+                } else {
+                    keys::SESSIONS_GROUP
+                },
+                &[("email", &email)],
+            );
             let count = tr_count(
                 cx,
                 list.len(),
@@ -214,21 +214,14 @@ fn groups(
                 keys::SESSIONS_COUNT_MANY,
                 &[],
             );
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_3()
                 .child(
                     div()
                         .flex()
                         .items_baseline()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_size(theme.text_size(TextSize::Base))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(heading),
-                        )
+                        .child(figure(heading, TextSize::Base, cx))
                         .child(Caption::new(count)),
                 )
                 .children(
@@ -259,7 +252,7 @@ fn provisioning(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option
     Some(
         tagged(
             PROVISIONING_SELECTOR,
-            div().flex().flex_col().gap_3().w_full().children(cards),
+            col().gap_3().w_full().children(cards),
         )
         .w_full()
         .into_any_element(),
@@ -274,15 +267,15 @@ fn start_card(
 ) -> Option<AnyElement> {
     let (id, session) = (start.id, &start.session);
     let name = session.spec.name.as_str();
-    let show = handle.clone();
     let show_button = tagged(
         start_show_selector(name),
-        Button::new(
-            SharedString::from(format!("start-show-{id}")),
+        action_btn(
+            format!("start-show-{id}"),
             tr(cx, keys::ACTION_SHOW),
+            handle,
+            move |s, cx| s.show_start(id, cx),
         )
-        .variant(ButtonVariant::Ghost)
-        .on_click(move |_, _, cx| show.update(cx, |state, cx| state.show_start(id, cx))),
+        .variant(ButtonVariant::Ghost),
     );
     let card = match &session.phase {
         ProvisionPhase::Running => {
@@ -306,38 +299,33 @@ fn start_card(
                         .child(cancel_work_button(
                             start_cancel_selector(name),
                             state.is_cancelling_start(id),
-                            move |_, cx| cancel.update(cx, |state, cx| state.cancel_start(id, cx)),
+                            move |_, cx| cancel.update(cx, |s, cx| s.cancel_start(id, cx)),
                             cx,
                         )),
                 )
         }
-        ProvisionPhase::Failed(error) => {
-            let dismiss = handle.clone();
-            Card::new()
-                .header(CardHeader::new(tr_args(
-                    cx,
-                    keys::SESSIONS_START_FAILED,
-                    &[("name", name)],
-                )))
-                .child(InlineMessage::new(
-                    Severity::Danger,
-                    errors::explain(error, false, cx).message,
-                ))
-                .child(
-                    div().flex().gap_2().child(show_button).child(tagged(
-                        start_dismiss_selector(name),
-                        Button::new(
-                            SharedString::from(format!("start-dismiss-{id}")),
-                            tr(cx, keys::ACTION_CLOSE),
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(move |_, _, cx| {
-                            dismiss.update(cx, |state, cx| state.dismiss_start(id, cx))
-                        }),
-                    )),
-                )
-        }
-        // The dialog showed how it ended, or the start is done with.
+        ProvisionPhase::Failed(error) => Card::new()
+            .header(CardHeader::new(tr_args(
+                cx,
+                keys::SESSIONS_START_FAILED,
+                &[("name", name)],
+            )))
+            .child(InlineMessage::new(
+                Severity::Danger,
+                errors::explain(error, false, cx).message,
+            ))
+            .child(
+                div().flex().gap_2().child(show_button).child(tagged(
+                    start_dismiss_selector(name),
+                    action_btn(
+                        format!("start-dismiss-{id}"),
+                        tr(cx, keys::ACTION_CLOSE),
+                        handle,
+                        move |s, cx| s.dismiss_start(id, cx),
+                    )
+                    .variant(ButtonVariant::Ghost),
+                )),
+            ),
         ProvisionPhase::Editing | ProvisionPhase::Ready(_) | ProvisionPhase::Cancelled => {
             return None;
         }
@@ -356,7 +344,6 @@ fn ended(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyEle
         return None;
     }
     let theme = cx.theme();
-    let clear = handle.clone();
     let rows = ended.iter().map(|item| {
         let email = format::email(cx, item.email.as_deref());
         let (icon, color, why) = match &item.reason {
@@ -392,19 +379,15 @@ fn ended(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyEle
             .py_1()
             .child(div().pt_0p5().child(step_icon(icon, color)))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_size(theme.text_size(TextSize::Sm))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(tr_args(
-                                cx,
-                                keys::ENDED_LINE,
-                                &[("name", &item.label), ("email", &email)],
-                            )),
-                    )
+                col()
+                    .child(field_label(
+                        tr_args(
+                            cx,
+                            keys::ENDED_LINE,
+                            &[("name", &item.label), ("email", &email)],
+                        ),
+                        cx,
+                    ))
                     .child(Caption::new(why)),
             )
     });
@@ -414,14 +397,16 @@ fn ended(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyEle
             Card::new()
                 .header(
                     CardHeader::new(tr(cx, keys::ENDED_TITLE)).action(
-                        Button::new("ended-clear", tr(cx, keys::ACTION_CLEAR))
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| {
-                                clear.update(cx, |state, cx| state.clear_ended(cx))
-                            }),
+                        action_btn(
+                            "ended-clear",
+                            tr(cx, keys::ACTION_CLEAR),
+                            handle,
+                            AppState::clear_ended,
+                        )
+                        .variant(ButtonVariant::Ghost),
                     ),
                 )
-                .child(div().flex().flex_col().children(rows)),
+                .child(col().children(rows)),
         )
         .w_full()
         .into_any_element(),

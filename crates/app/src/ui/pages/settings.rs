@@ -2,6 +2,7 @@
 //! defaults for new runtimes, where the CLI lives, control from the command line, and build
 //! information.
 
+use colab_playground_core::updater::SelfUpdate;
 use ely_gpui_component::{
     buttons::{Button, ButtonVariant, CopyButton},
     data_display::{Badge, Tone},
@@ -13,11 +14,9 @@ use ely_gpui_component::{
     typography::{Caption, MiddleEllipsis},
 };
 use gpui::{
-    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-
-use colab_playground_core::updater::SelfUpdate;
 
 use crate::{
     backend::Build,
@@ -26,7 +25,12 @@ use crate::{
     route::Route,
     settings::LanguagePref,
     state::{AppState, SettingsFocus, TrayStatus, appearance_pref, ely_appearance},
-    ui::{Inputs, metrics, overlays::unsupported_reason, tagged},
+    ui::{
+        Inputs, metrics,
+        overlays::unsupported_reason,
+        parts::{action_btn, row, wrap_row},
+        tagged,
+    },
 };
 
 pub const LANGUAGE_SELECTOR: &str = "settings-language";
@@ -38,6 +42,25 @@ pub const FILE_SELECTOR: &str = "settings-file";
 pub const FILE_PATH_SELECTOR: &str = "settings-file-path";
 pub const OPEN_FOLDER_SELECTOR: &str = "settings-file-open";
 pub const TRAY_SELECTOR: &str = "settings-tray";
+pub const CONTROL_SELECTOR: &str = "settings-cli-control";
+pub const CONTROL_CHANGES_SELECTOR: &str = "settings-cli-changes";
+/// Selector around the program row's control (path and copy).
+pub const PROGRAM_SELECTOR: &str = "settings-cli-program";
+pub const PROGRAM_PATH_SELECTOR: &str = "settings-cli-program-path";
+pub const PROGRAM_COPY_SELECTOR: &str = "settings-cli-program-copy";
+pub const UPDATE_CHECK_SELECTOR: &str = "update-check";
+/// Selector of "Open download page" in About (a copy that cannot replace itself).
+pub const UPDATE_OPEN_SELECTOR: &str = "update-open";
+/// Selector of "Download and restart" in About.
+pub const UPDATE_INSTALL_SELECTOR: &str = "update-install";
+pub const UPDATE_AUTO_SELECTOR: &str = "update-auto";
+pub const PROJECT_LINK_SELECTOR: &str = "about-project";
+pub const FEEDBACK_LINK_SELECTOR: &str = "about-feedback";
+pub const SPONSOR_LINK_SELECTOR: &str = "about-sponsor";
+
+/// The states of the update status that also decide what "Check for updates" shows.
+const STATUS_CHECKING: &str = "checking";
+const STATUS_FAILED: &str = "failed";
 
 /// The label of a language choice in the shown language.
 pub fn language_label(pref: LanguagePref, state: &AppState, cx: &App) -> SharedString {
@@ -72,46 +95,52 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, inputs: &Inputs, cx: 
         .child(about(state, handle, cx))
 }
 
-pub const CONTROL_SELECTOR: &str = "settings-cli-control";
-pub const CONTROL_CHANGES_SELECTOR: &str = "settings-cli-changes";
-/// Selector around the program row's control (path and copy).
-pub const PROGRAM_SELECTOR: &str = "settings-cli-program";
-pub const PROGRAM_PATH_SELECTOR: &str = "settings-cli-program-path";
-pub const PROGRAM_COPY_SELECTOR: &str = "settings-cli-program-copy";
+fn switch_row(
+    selector: &'static str,
+    title: SharedString,
+    description: SharedString,
+    checked: bool,
+    disabled: bool,
+    handle: &Entity<AppState>,
+    on_change: fn(&mut AppState, bool, &mut Context<AppState>),
+) -> SettingsRow {
+    let handle = handle.clone();
+    SettingsRow::new(title.clone())
+        .description(description)
+        .control(tagged(
+            selector,
+            Switch::new(selector, checked)
+                .name(title)
+                .disabled(disabled)
+                .on_change(move |on, _, cx| handle.update(cx, |s, cx| on_change(s, on, cx))),
+        ))
+}
 
 /// Whether `colab-playground ctl` may read what the app shows, and whether it may also start
 /// and stop runtimes: a second step, off while reading is. Then the file to run it with, since
 /// nothing puts a `colab-playground` command on `PATH`.
 fn control(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
-    let (toggle, toggle_changes) = (handle.clone(), handle.clone());
     let program = colab_playground_core::host::current_program().ok();
     SettingsSection::new(tr(cx, keys::SETTINGS_CONTROL_SECTION_TITLE))
         .description(tr(cx, keys::SETTINGS_CONTROL_SECTION_DESCRIPTION))
-        .row(
-            SettingsRow::new(tr(cx, keys::SETTINGS_CONTROL_TITLE))
-                .description(tr(cx, keys::SETTINGS_CONTROL_DESCRIPTION))
-                .control(tagged(
-                    CONTROL_SELECTOR,
-                    Switch::new(CONTROL_SELECTOR, state.allows_cli_control())
-                        .name(tr(cx, keys::SETTINGS_CONTROL_TITLE))
-                        .on_change(move |on, _, cx| {
-                            toggle.update(cx, |state, cx| state.set_cli_control(on, cx))
-                        }),
-                )),
-        )
-        .row(
-            SettingsRow::new(tr(cx, keys::SETTINGS_CONTROL_CHANGES_TITLE))
-                .description(tr(cx, keys::SETTINGS_CONTROL_CHANGES_DESCRIPTION))
-                .control(tagged(
-                    CONTROL_CHANGES_SELECTOR,
-                    Switch::new(CONTROL_CHANGES_SELECTOR, state.allows_cli_changes())
-                        .name(tr(cx, keys::SETTINGS_CONTROL_CHANGES_TITLE))
-                        .disabled(!state.allows_cli_control())
-                        .on_change(move |on, _, cx| {
-                            toggle_changes.update(cx, |state, cx| state.set_cli_changes(on, cx))
-                        }),
-                )),
-        )
+        .row(switch_row(
+            CONTROL_SELECTOR,
+            tr(cx, keys::SETTINGS_CONTROL_TITLE),
+            tr(cx, keys::SETTINGS_CONTROL_DESCRIPTION),
+            state.allows_cli_control(),
+            false,
+            handle,
+            AppState::set_cli_control,
+        ))
+        .row(switch_row(
+            CONTROL_CHANGES_SELECTOR,
+            tr(cx, keys::SETTINGS_CONTROL_CHANGES_TITLE),
+            tr(cx, keys::SETTINGS_CONTROL_CHANGES_DESCRIPTION),
+            state.allows_cli_changes(),
+            !state.allows_cli_control(),
+            handle,
+            AppState::set_cli_changes,
+        ))
         .when_some(program, |section, program| {
             section.row(
                 SettingsRow::new(tr(cx, keys::SETTINGS_CONTROL_PROGRAM_TITLE))
@@ -141,7 +170,7 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
         .label(tr(cx, keys::SETTINGS_LANGUAGE_TITLE))
         .selected(state.settings().language.value())
         .on_change(move |value, _, cx| match LanguagePref::from_value(value) {
-            Some(pref) => on_language.update(cx, |state, cx| state.set_language(pref, cx)),
+            Some(pref) => on_language.update(cx, |s, cx| s.set_language(pref, cx)),
             None => log::error!("settings: the language select offered unknown {value:?}"),
         });
     let on_appearance = handle.clone();
@@ -149,11 +178,12 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
         "settings-appearance-selector",
         ely_appearance(state.settings().appearance),
         move |appearance, _, cx| {
-            on_appearance.update(cx, |state, cx| {
-                state.set_appearance(appearance_pref(appearance), cx)
+            on_appearance.update(cx, |s, cx| {
+                s.set_appearance(appearance_pref(appearance), cx)
             })
         },
     );
+    let tray = tray_text(platform::tray_kind(), state.tray_status());
     SettingsSection::new(tr(cx, keys::SETTINGS_GENERAL_TITLE))
         .description(tr(cx, keys::SETTINGS_GENERAL_DESCRIPTION))
         .row(
@@ -166,7 +196,15 @@ fn general(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
                 .description(tr(cx, keys::SETTINGS_APPEARANCE_DESCRIPTION))
                 .control(tagged(APPEARANCE_SELECTOR, appearance)),
         )
-        .row(tray_row(state, handle, cx))
+        .row(switch_row(
+            TRAY_SELECTOR,
+            tr(cx, tray.title),
+            tr(cx, tray.description),
+            state.close_to_tray_setting(),
+            false,
+            handle,
+            AppState::set_close_to_tray,
+        ))
 }
 
 /// The tray row's text, as message keys.
@@ -198,23 +236,6 @@ pub fn tray_text(kind: TrayKind, status: TrayStatus) -> TrayText {
     TrayText { title, description }
 }
 
-/// Whether closing the window leaves the app running in the tray, and why it quits instead when
-/// no icon shows.
-fn tray_row(state: &AppState, handle: &Entity<AppState>, cx: &App) -> SettingsRow {
-    let toggle = handle.clone();
-    let text = tray_text(platform::tray_kind(), state.tray_status());
-    SettingsRow::new(tr(cx, text.title))
-        .description(tr(cx, text.description))
-        .control(tagged(
-            TRAY_SELECTOR,
-            Switch::new(TRAY_SELECTOR, state.close_to_tray_setting())
-                .name(tr(cx, text.title))
-                .on_change(move |on, _, cx| {
-                    toggle.update(cx, |state, cx| state.set_close_to_tray(on, cx))
-                }),
-        ))
-}
-
 fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let backend = if crate::backend::shows_demo_badge(state.flavor()) {
         Badge::new(tr(cx, keys::BACKEND_MOCK)).tone(Tone::Warning)
@@ -225,6 +246,8 @@ fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElem
         Some(path) => settings_file(path.display().to_string(), handle, cx).into_any_element(),
         None => Caption::new(tr(cx, keys::SETTINGS_FILE_UNSAVED)).into_any_element(),
     };
+    let url = crate::state::PROJECT_PAGE;
+    let feedback_url = crate::state::feedback_page();
     SettingsSection::new(tr(cx, keys::SETTINGS_ABOUT_TITLE))
         .description(tr(cx, keys::SETTINGS_ABOUT_DESCRIPTION))
         .row(
@@ -238,11 +261,50 @@ fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElem
                 env!("COLAB_PLAYGROUND_COPYRIGHT")
             ))),
         )
-        .row(SettingsRow::new(tr(cx, keys::SETTINGS_PROJECT_TITLE)).control(project_link()))
-        .row(feedback_row(cx))
-        .row(sponsor_row(cx))
+        .row(
+            SettingsRow::new(tr(cx, keys::SETTINGS_PROJECT_TITLE)).control(tagged(
+                PROJECT_LINK_SELECTOR,
+                Button::new(PROJECT_LINK_SELECTOR, url.trim_start_matches("https://"))
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::ExternalLink)
+                    .on_click(move |_, _, cx| cx.open_url(url)),
+            )),
+        )
+        // Feedback at any time, since the prompt stops asking (`state::feedback`).
+        .row(
+            SettingsRow::new(tr(cx, keys::SETTINGS_FEEDBACK_TITLE))
+                .description(tr(cx, keys::SETTINGS_FEEDBACK_DESCRIPTION))
+                .control(tagged(
+                    FEEDBACK_LINK_SELECTOR,
+                    Button::new(FEEDBACK_LINK_SELECTOR, tr(cx, keys::FEEDBACK_GIVE))
+                        .size(ControlSize::Sm)
+                        .icon(IconName::ExternalLink)
+                        .on_click(move |_, _, cx| cx.open_url(&feedback_url)),
+                )),
+        )
+        // Sponsoring lives here only: the prompt asks for what costs nothing.
+        .row(
+            SettingsRow::new(tr(cx, keys::SETTINGS_SPONSOR_TITLE))
+                .description(tr(cx, keys::SETTINGS_SPONSOR_DESCRIPTION))
+                .control(tagged(
+                    SPONSOR_LINK_SELECTOR,
+                    Button::new(SPONSOR_LINK_SELECTOR, tr(cx, keys::SETTINGS_SPONSOR))
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Heart)
+                        .on_click(|_, _, cx| cx.open_url(crate::state::SPONSOR_PAGE)),
+                )),
+        )
         .row(updates_row(state, handle, cx))
-        .row(auto_check_row(state, handle, cx))
+        .row(switch_row(
+            UPDATE_AUTO_SELECTOR,
+            tr(cx, keys::UPDATE_AUTO),
+            tr(cx, keys::UPDATE_AUTO_HINT),
+            state.checks_updates(),
+            false,
+            handle,
+            AppState::set_check_updates,
+        ))
         // Only a build with demo data has a backend to choose (release downloads have none).
         .when(Build::CURRENT.mock, |section| {
             section.row(
@@ -257,7 +319,6 @@ fn about(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElem
 /// The settings file's path with copy and "Open folder". It drops under the row's title when the
 /// row is narrow.
 fn settings_file(path: String, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
-    let open = handle.clone();
     tagged(
         FILE_SELECTOR,
         path_with_copy(FILE_PATH_SELECTOR, "settings-file-copy", path, cx)
@@ -265,13 +326,15 @@ fn settings_file(path: String, handle: &Entity<AppState>, cx: &App) -> impl Into
             .child(
                 tagged(
                     OPEN_FOLDER_SELECTOR,
-                    Button::new("settings-file-open", tr(cx, keys::SETTINGS_FILE_OPEN))
-                        .icon(IconName::FolderOpen)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            open.update(cx, |state, cx| state.open_config_folder(cx))
-                        }),
+                    action_btn(
+                        "settings-file-open",
+                        tr(cx, keys::SETTINGS_FILE_OPEN),
+                        handle,
+                        |s, cx| s.open_config_folder(cx),
+                    )
+                    .icon(IconName::FolderOpen)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm),
                 )
                 .flex_none(),
             ),
@@ -287,9 +350,7 @@ fn path_with_copy(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    div()
-        .flex()
-        .items_center()
+    row()
         .gap_1()
         .child(
             div()
@@ -303,17 +364,6 @@ fn path_with_copy(
         )
         .child(tagged(copy_selector, CopyButton::new(copy_selector, path)).flex_none())
 }
-
-pub const UPDATE_CHECK_SELECTOR: &str = "update-check";
-/// Selector of "Open download page" in About (a copy that cannot replace itself).
-pub const UPDATE_OPEN_SELECTOR: &str = "update-open";
-/// Selector of "Download and restart" in About.
-pub const UPDATE_INSTALL_SELECTOR: &str = "update-install";
-pub const UPDATE_AUTO_SELECTOR: &str = "update-auto";
-
-/// The states of the update status that also decide what "Check for updates" shows.
-const STATUS_CHECKING: &str = "checking";
-const STATUS_FAILED: &str = "failed";
 
 /// The update status, "Check for updates", and for a newer release "Download and restart" or,
 /// when this copy cannot replace itself, "Open download page" with the reason. Selector of the
@@ -359,115 +409,53 @@ fn updates_row(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Setting
         _ => ("idle", tr(cx, keys::UPDATE_NOT_CHECKED)),
     };
     let (checking, failed) = (name == STATUS_CHECKING, name == STATUS_FAILED);
-    let check = handle.clone();
-    let mut controls = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_end()
-        .gap_2()
-        .child(tagged(
+    let mut controls = wrap_row().justify_end().gap_2().child(tagged(
+        UPDATE_CHECK_SELECTOR,
+        action_btn(
             UPDATE_CHECK_SELECTOR,
-            Button::new(
-                UPDATE_CHECK_SELECTOR,
-                tr(
-                    cx,
-                    if failed {
-                        keys::UPDATE_TRY_AGAIN
-                    } else {
-                        keys::UPDATE_CHECK
-                    },
-                ),
-            )
-            .size(ControlSize::Sm)
-            .loading(checking)
-            .disabled(checking)
-            .on_click(move |_, _, cx| check.update(cx, |state, cx| state.check_updates_now(cx))),
-        ));
+            tr(
+                cx,
+                if failed {
+                    keys::UPDATE_TRY_AGAIN
+                } else {
+                    keys::UPDATE_CHECK
+                },
+            ),
+            handle,
+            AppState::check_updates_now,
+        )
+        .size(ControlSize::Sm)
+        .loading(checking)
+        .disabled(checking),
+    ));
     if available.is_some() && state.can_self_update() {
-        let install = handle.clone();
         controls = controls.child(tagged(
             UPDATE_INSTALL_SELECTOR,
-            Button::new(UPDATE_INSTALL_SELECTOR, tr(cx, keys::UPDATE_INSTALL))
-                .size(ControlSize::Sm)
-                .primary()
-                .icon(IconName::Download)
-                .on_click(move |_, _, cx| install.update(cx, |state, cx| state.begin_update(cx))),
+            action_btn(
+                UPDATE_INSTALL_SELECTOR,
+                tr(cx, keys::UPDATE_INSTALL),
+                handle,
+                AppState::begin_update,
+            )
+            .size(ControlSize::Sm)
+            .primary()
+            .icon(IconName::Download),
         ));
     } else if available.is_some() && !unverified && state.self_update().is_some() {
-        let open = handle.clone();
         controls = controls.child(tagged(
             UPDATE_OPEN_SELECTOR,
-            Button::new(UPDATE_OPEN_SELECTOR, tr(cx, keys::UPDATE_OPEN_PAGE))
-                .size(ControlSize::Sm)
-                .primary()
-                .icon(IconName::ExternalLink)
-                .on_click(move |_, _, cx| open.update(cx, |state, cx| state.open_update_page(cx))),
+            action_btn(
+                UPDATE_OPEN_SELECTOR,
+                tr(cx, keys::UPDATE_OPEN_PAGE),
+                handle,
+                |s, cx| s.open_update_page(cx),
+            )
+            .size(ControlSize::Sm)
+            .primary()
+            .icon(IconName::ExternalLink),
         ));
     }
     SettingsRow::new(tr(cx, keys::UPDATE_TITLE))
-        .description(status.clone())
+        .description(status)
         .control(tagged(format!("update-status {name}"), controls))
-}
-
-/// "Check for updates automatically", with what it sends.
-fn auto_check_row(state: &AppState, handle: &Entity<AppState>, cx: &App) -> SettingsRow {
-    let toggle = handle.clone();
-    SettingsRow::new(tr(cx, keys::UPDATE_AUTO))
-        .description(tr(cx, keys::UPDATE_AUTO_HINT))
-        .control(tagged(
-            UPDATE_AUTO_SELECTOR,
-            Switch::new(UPDATE_AUTO_SELECTOR, state.checks_updates())
-                .name(tr(cx, keys::UPDATE_AUTO))
-                .on_change(move |on, _, cx| {
-                    toggle.update(cx, |state, cx| state.set_check_updates(on, cx))
-                }),
-        ))
-}
-
-pub const PROJECT_LINK_SELECTOR: &str = "about-project";
-
-/// The project page (the package repository), opened in the browser like the app's other links.
-fn project_link() -> impl IntoElement {
-    let url = crate::state::PROJECT_PAGE;
-    let shown = url.trim_start_matches("https://");
-    tagged(
-        PROJECT_LINK_SELECTOR,
-        Button::new(PROJECT_LINK_SELECTOR, shown)
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .icon(IconName::ExternalLink)
-            .on_click(move |_, _, cx| cx.open_url(url)),
-    )
-}
-
-pub const FEEDBACK_LINK_SELECTOR: &str = "about-feedback";
-
-/// Feedback at any time, since the prompt stops asking (`state::feedback`).
-fn feedback_row(cx: &App) -> SettingsRow {
-    let url = crate::state::feedback_page();
-    SettingsRow::new(tr(cx, keys::SETTINGS_FEEDBACK_TITLE))
-        .description(tr(cx, keys::SETTINGS_FEEDBACK_DESCRIPTION))
-        .control(tagged(
-            FEEDBACK_LINK_SELECTOR,
-            Button::new(FEEDBACK_LINK_SELECTOR, tr(cx, keys::FEEDBACK_GIVE))
-                .size(ControlSize::Sm)
-                .icon(IconName::ExternalLink)
-                .on_click(move |_, _, cx| cx.open_url(&url)),
-        ))
-}
-
-pub const SPONSOR_LINK_SELECTOR: &str = "about-sponsor";
-
-/// Sponsoring lives here only: the prompt asks for what costs nothing.
-fn sponsor_row(cx: &App) -> SettingsRow {
-    SettingsRow::new(tr(cx, keys::SETTINGS_SPONSOR_TITLE))
-        .description(tr(cx, keys::SETTINGS_SPONSOR_DESCRIPTION))
-        .control(tagged(
-            SPONSOR_LINK_SELECTOR,
-            Button::new(SPONSOR_LINK_SELECTOR, tr(cx, keys::SETTINGS_SPONSOR))
-                .size(ControlSize::Sm)
-                .icon(IconName::Heart)
-                .on_click(|_, _, cx| cx.open_url(crate::state::SPONSOR_PAGE)),
-        ))
 }

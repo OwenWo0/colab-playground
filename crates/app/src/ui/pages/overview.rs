@@ -31,7 +31,9 @@ use crate::{
     },
     ui::{
         error_view,
-        parts::{captioned, figure, step_icon, step_spinner},
+        parts::{
+            action_btn, captioned, col, figure, on_state, row, step_icon, step_spinner, wrap_row,
+        },
         tagged,
         usage::{accounts_missing, time_left, unmanaged_warning},
     },
@@ -75,6 +77,11 @@ pub fn step_selector(step: EnvironmentStep, state: &StepState) -> String {
     format!("step {name} {state}")
 }
 
+/// The selector of a quick-deploy card's button: `deploy <plugin id>`.
+pub fn deploy_selector(id: &str) -> String {
+    format!("deploy {id}")
+}
+
 pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
     let mut page = super::page(Route::Overview, keys::OVERVIEW_SUBTITLE, cx);
     if let Some(error) = state.backend_error() {
@@ -116,11 +123,6 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
         .children(quick_deploy(state, handle, cx))
 }
 
-/// The selector of a quick-deploy card's button: `deploy <plugin id>`.
-pub fn deploy_selector(id: &str) -> String {
-    format!("deploy {id}")
-}
-
 /// The enabled plugins left on the Overview, as cards; one click opens the run form. Shown once
 /// the checklist is complete.
 fn quick_deploy(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
@@ -135,25 +137,17 @@ fn quick_deploy(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option
     let tag = state.language().tag();
     let cards = plugins.into_iter().map(|info| {
         let id = info.manifest.id.clone();
-        let open = handle.clone();
         let open_id = id.clone();
         Card::new()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                row()
                     .gap_2()
                     .child(
                         Icon::new(IconName::Rocket)
                             .size(IconSize::Sm)
                             .color(theme.colors.accent),
                     )
-                    .child(
-                        div()
-                            .text_size(theme.text_size(TextSize::Base))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(state.plugin_name(info)),
-                    ),
+                    .child(figure(state.plugin_name(info), TextSize::Base, cx)),
             )
             .children(
                 info.manifest
@@ -164,15 +158,14 @@ fn quick_deploy(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option
             .child(
                 div().flex().child(tagged(
                     deploy_selector(&id),
-                    Button::new(
-                        SharedString::from(format!("deploy-{id}")),
+                    action_btn(
+                        format!("deploy-{id}"),
                         tr(cx, keys::DEPLOY_ACTION),
+                        handle,
+                        move |s, cx| s.open_run_form(open_id.clone(), cx),
                     )
                     .primary()
-                    .icon(IconName::Rocket)
-                    .on_click(move |_, _, cx| {
-                        open.update(cx, |state, cx| state.open_run_form(open_id.clone(), cx))
-                    }),
+                    .icon(IconName::Rocket),
                 )),
             )
             .w_full()
@@ -180,20 +173,11 @@ fn quick_deploy(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option
     Some(
         tagged(
             QUICK_DEPLOY_SELECTOR,
-            div()
-                .flex()
-                .flex_col()
+            col()
                 .gap_3()
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(theme.text_size(TextSize::Lg))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(tr(cx, keys::DEPLOY_TITLE)),
-                        )
+                    col()
+                        .child(figure(tr(cx, keys::DEPLOY_TITLE), TextSize::Lg, cx))
                         .child(Caption::new(tr(cx, keys::DEPLOY_SUBTITLE))),
                 )
                 .children(cards),
@@ -238,11 +222,9 @@ fn step_row(
             .py_3()
             .child(div().flex_none().pt_0p5().child(mark))
             .child(
-                div()
+                col()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
                     .gap_1()
                     .child(
                         div()
@@ -276,20 +258,17 @@ fn step_body(
     match (&step.state, step.step) {
         (StepState::Checking, _) => (Some(tr(cx, keys::STEP_CHECKING)), vec![]),
         (StepState::Waiting, _) => (Some(tr(cx, keys::STEP_WAITING)), vec![]),
-        (StepState::Failed(error), _) => {
-            let retry = check_again(handle);
-            (
+        (StepState::Failed(error), _) => (
+            None,
+            vec![error_view::alert(
+                "step",
                 None,
-                vec![error_view::alert(
-                    "step",
-                    None,
-                    error,
-                    Some(retry),
-                    handle,
-                    cx,
-                )],
-            )
-        }
+                error,
+                Some(error_view::retry(handle, AppState::check_environment)),
+                handle,
+                cx,
+            )],
+        ),
         (StepState::Done, EnvironmentStep::Wsl) => {
             let distro = state
                 .settings()
@@ -302,21 +281,24 @@ fn step_body(
                 vec![],
             )
         }
-        (StepState::Done, EnvironmentStep::ShellTools) => {
-            let key = if report.is_some_and(|r| r.ssh.is_some()) {
-                keys::STEP_SHELL_DONE
-            } else {
-                keys::STEP_SHELL_NO_SSH
-            };
-            (Some(tr(cx, key)), vec![])
-        }
-        (StepState::Done, EnvironmentStep::Cli) => {
-            let body = match report.and_then(|r| r.colab_version.clone()) {
+        (StepState::Done, EnvironmentStep::ShellTools) => (
+            Some(tr(
+                cx,
+                if report.is_some_and(|r| r.ssh.is_some()) {
+                    keys::STEP_SHELL_DONE
+                } else {
+                    keys::STEP_SHELL_NO_SSH
+                },
+            )),
+            vec![],
+        ),
+        (StepState::Done, EnvironmentStep::Cli) => (
+            Some(match report.and_then(|r| r.colab_version.clone()) {
                 Some(version) => tr_args(cx, keys::STEP_CLI_DONE, &[("version", &version)]),
                 None => tr(cx, keys::STEP_CLI_DONE_UNKNOWN),
-            };
-            (Some(body), vec![])
-        }
+            }),
+            vec![],
+        ),
         (StepState::Done, EnvironmentStep::SignIn) => {
             let email = format::email(cx, state.active_email().as_deref());
             (
@@ -324,23 +306,23 @@ fn step_body(
                 vec![],
             )
         }
-        (StepState::Todo, EnvironmentStep::Wsl) => {
-            let buttons = div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    Button::new("install-wsl", tr(cx, keys::ACTION_INSTALL_WSL))
-                        .icon(IconName::ExternalLink)
-                        .size(ControlSize::Sm)
-                        .on_click(|_, _, cx| cx.open_url(platform::WSL_INSTALL_URL)),
-                )
-                .child(check_again_button(handle, cx));
-            (
-                Some(tr(cx, keys::STEP_WSL_TODO)),
-                vec![buttons.into_any_element()],
-            )
-        }
+        (StepState::Todo, EnvironmentStep::Wsl) => (
+            Some(tr(cx, keys::STEP_WSL_TODO)),
+            vec![
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("install-wsl", tr(cx, keys::ACTION_INSTALL_WSL))
+                            .icon(IconName::ExternalLink)
+                            .size(ControlSize::Sm)
+                            .on_click(|_, _, cx| cx.open_url(platform::WSL_INSTALL_URL)),
+                    )
+                    .child(check_again_button(handle, cx))
+                    .into_any_element(),
+            ],
+        ),
         (StepState::Todo, EnvironmentStep::ShellTools) => (
             Some(tr(cx, keys::STEP_SHELL_TODO)),
             vec![
@@ -355,19 +337,18 @@ fn step_body(
     }
 }
 
-fn check_again(handle: &Entity<AppState>) -> error_view::Retry {
-    error_view::retry(handle, AppState::check_environment)
-}
-
 fn check_again_button(handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
-    let handle = handle.clone();
     tagged(
         CHECK_AGAIN_SELECTOR,
-        Button::new("check-again", tr(cx, keys::ACTION_CHECK_AGAIN))
-            .icon(IconName::RefreshCw)
-            .size(ControlSize::Sm)
-            .variant(ButtonVariant::Ghost)
-            .on_click(move |_, _, cx| handle.update(cx, |state, cx| state.check_environment(cx))),
+        action_btn(
+            "check-again",
+            tr(cx, keys::ACTION_CHECK_AGAIN),
+            handle,
+            AppState::check_environment,
+        )
+        .icon(IconName::RefreshCw)
+        .size(ControlSize::Sm)
+        .variant(ButtonVariant::Ghost),
     )
 }
 
@@ -393,11 +374,8 @@ fn install(
     };
     if running {
         let cancelling = state.is_cancelling(Op::Install);
-        let cancel = handle.clone();
         extra.push(
-            div()
-                .flex()
-                .items_center()
+            row()
                 .gap_2()
                 .child(Spinner::new("install-spinner").size(IconSize::Sm))
                 .child(
@@ -408,7 +386,7 @@ fn install(
                 )
                 .child(tagged(
                     INSTALL_CANCEL_SELECTOR,
-                    Button::new(
+                    action_btn(
                         "install-cancel",
                         tr(
                             cx,
@@ -418,23 +396,21 @@ fn install(
                                 keys::ACTION_CANCEL
                             },
                         ),
+                        handle,
+                        AppState::cancel_install,
                     )
                     .size(ControlSize::Sm)
-                    .disabled(cancelling)
-                    .on_click(move |_, _, cx| {
-                        cancel.update(cx, |state, cx| state.cancel_install(cx))
-                    }),
+                    .disabled(cancelling),
                 ))
                 .into_any_element(),
         );
     } else {
         if let InstallPhase::Failed(error) = &install.phase {
-            let retry = error_view::retry(handle, AppState::start_install);
             extra.push(error_view::alert(
                 "install",
                 Some(tr(cx, keys::INSTALL_FAILED)),
                 error,
-                Some(retry),
+                Some(error_view::retry(handle, AppState::start_install)),
                 handle,
                 cx,
             ));
@@ -444,8 +420,7 @@ fn install(
         }
         let methods = install_methods(state.probe().ready());
         let chosen = state.chosen_install_method();
-        let start = handle.clone();
-        let mut controls = div().flex().flex_wrap().items_center().gap_2();
+        let mut controls = wrap_row().gap_2();
         if methods.len() > 1 {
             let (pick, offered) = (handle.clone(), methods.clone());
             let choices = methods.iter().map(|method| {
@@ -464,13 +439,10 @@ fn install(
                             .selected(format::install_method_value(chosen))
                             .size(ControlSize::Sm)
                             .on_change(move |value, _, cx| {
-                                let method = offered.iter().copied().find(|method| {
+                                if let Some(method) = offered.iter().copied().find(|method| {
                                     format::install_method_value(*method) == value.as_ref()
-                                });
-                                if let Some(method) = method {
-                                    pick.update(cx, |state, cx| {
-                                        state.set_install_method(method, cx)
-                                    });
+                                }) {
+                                    pick.update(cx, |s, cx| s.set_install_method(method, cx));
                                 }
                             }),
                     )
@@ -481,11 +453,15 @@ fn install(
         }
         controls = controls.child(tagged(
             INSTALL_SELECTOR,
-            Button::new("install-start", tr(cx, keys::INSTALL_START))
-                .icon(IconName::Download)
-                .primary()
-                .size(ControlSize::Sm)
-                .on_click(move |_, _, cx| start.update(cx, |state, cx| state.start_install(cx))),
+            action_btn(
+                "install-start",
+                tr(cx, keys::INSTALL_START),
+                handle,
+                AppState::start_install,
+            )
+            .icon(IconName::Download)
+            .primary()
+            .size(ControlSize::Sm),
         ));
         extra.push(controls.into_any_element());
     }
@@ -498,7 +474,6 @@ fn install(
 /// The installer succeeded, yet the check after it misses `colab`: it went to a folder the probe
 /// does not search, where the same install would put it again.
 fn install_not_found(handle: &Entity<AppState>, cx: &App) -> AnyElement {
-    let open = handle.clone();
     let alert = Alert::new(
         INSTALL_NOT_FOUND_SELECTOR,
         Severity::Warning,
@@ -507,9 +482,13 @@ fn install_not_found(handle: &Entity<AppState>, cx: &App) -> AnyElement {
     .body(tr(cx, keys::INSTALL_NOT_FOUND_BODY))
     .action(tagged(
         INSTALL_OPEN_SETTINGS_SELECTOR,
-        Button::new("install-open-settings", tr(cx, keys::NEW_OPEN_SETTINGS))
-            .size(ControlSize::Sm)
-            .on_click(move |_, _, cx| open.update(cx, |state, cx| state.open_host_setting(cx))),
+        action_btn(
+            "install-open-settings",
+            tr(cx, keys::NEW_OPEN_SETTINGS),
+            handle,
+            AppState::open_host_setting,
+        )
+        .size(ControlSize::Sm),
     ))
     .action(check_again_button(handle, cx));
     tagged(INSTALL_NOT_FOUND_SELECTOR, alert).into_any_element()
@@ -552,20 +531,21 @@ fn sign_in(
     handle: &Entity<AppState>,
     cx: &App,
 ) -> (Option<SharedString>, Vec<AnyElement>) {
-    let handle = handle.clone();
     match state.sign_in_status() {
         SignInStatus::Unadopted { .. } => (
             Some(tr(cx, keys::STEP_SIGNIN_UNADOPTED)),
             vec![
                 tagged(
                     SIGN_IN_SELECTOR,
-                    Button::new("checklist-adopt", tr(cx, keys::ACCOUNTS_ADOPT))
-                        .primary()
-                        .size(ControlSize::Sm)
-                        .disabled(state.is_busy(Op::Adopt))
-                        .on_click(move |_, _, cx| {
-                            handle.update(cx, |state, cx| state.adopt_account(cx))
-                        }),
+                    action_btn(
+                        "checklist-adopt",
+                        tr(cx, keys::ACCOUNTS_ADOPT),
+                        handle,
+                        AppState::adopt_account,
+                    )
+                    .primary()
+                    .size(ControlSize::Sm)
+                    .disabled(state.is_busy(Op::Adopt)),
                 )
                 .self_start()
                 .into_any_element(),
@@ -576,13 +556,15 @@ fn sign_in(
             vec![
                 tagged(
                     SIGN_IN_SELECTOR,
-                    Button::new("checklist-sign-in", tr(cx, keys::ACTION_SIGN_IN))
-                        .icon(IconName::LogIn)
-                        .primary()
-                        .size(ControlSize::Sm)
-                        .on_click(move |_, _, cx| {
-                            handle.update(cx, |state, cx| state.open_add_account(cx))
-                        }),
+                    action_btn(
+                        "checklist-sign-in",
+                        tr(cx, keys::ACTION_SIGN_IN),
+                        handle,
+                        AppState::open_add_account,
+                    )
+                    .icon(IconName::LogIn)
+                    .primary()
+                    .size(ControlSize::Sm),
                 )
                 .self_start()
                 .into_any_element(),
@@ -595,11 +577,10 @@ fn sign_in(
 fn summary(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let usage = state.active_usage();
-    let snapshot = usage.and_then(|usage| usage.snapshot);
+    let snapshot = usage.and_then(|u| u.snapshot);
     let unknown = || tr(cx, keys::SUMMARY_UNKNOWN);
     let balance = snapshot.map_or_else(unknown, |s| format::cu(cx, s.balance_cu));
     let rate = snapshot.map_or_else(unknown, |s| format::cu_rate(cx, s.rate_cu_per_hour));
-    let left = time_left(usage, cx);
     // Unknown is never shown as zero: with no account's usage known the count is unknown, and
     // a sum that leaves accounts out is marked and says which.
     let totals = state.usage_summary();
@@ -629,39 +610,32 @@ fn summary(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
     let stale_note = snapshot
         .filter(|s| usage_is_stale(s, state.usage_now()))
         .map(|s| usage_stale_note(&s));
-    let stale = stale_note.is_some();
-    let refresh = handle.clone();
     let email = format::email(cx, state.active_email().as_deref());
-    let mut header = CardHeader::new(tr(cx, keys::SUMMARY_TITLE)).description(tr_args(
-        cx,
-        keys::SUMMARY_ACTIVE,
-        &[("email", &email)],
-    ));
-    header = header.action(
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(stale.then(|| Badge::new(tr(cx, keys::USAGE_OUTDATED)).tone(Tone::Warning)))
-            .child(tagged(
-                "summary-refresh",
-                IconButton::new("summary-refresh", IconName::RefreshCw)
-                    .tooltip(tr(cx, keys::USAGE_REFRESH))
-                    .variant(ButtonVariant::Ghost)
-                    .disabled(state.is_busy(Op::Usage))
-                    .on_click(move |_, _, cx| {
-                        refresh.update(cx, |state, cx| state.refresh_usage(true, cx))
-                    }),
-            )),
-    );
+    let header = CardHeader::new(tr(cx, keys::SUMMARY_TITLE))
+        .description(tr_args(cx, keys::SUMMARY_ACTIVE, &[("email", &email)]))
+        .action(
+            row()
+                .gap_2()
+                .children(
+                    stale_note
+                        .is_some()
+                        .then(|| Badge::new(tr(cx, keys::USAGE_OUTDATED)).tone(Tone::Warning)),
+                )
+                .child(tagged(
+                    "summary-refresh",
+                    IconButton::new("summary-refresh", IconName::RefreshCw)
+                        .tooltip(tr(cx, keys::USAGE_REFRESH))
+                        .variant(ButtonVariant::Ghost)
+                        .disabled(state.is_busy(Op::Usage))
+                        .on_click(on_state(handle, |s, cx| s.refresh_usage(true, cx))),
+                )),
+        );
     let tile = |id: &str, label: &str, value: SharedString, mark: Option<AnyElement>| {
         tagged(
             format!("summary {id} {value}"),
             captioned(
                 tr(cx, label),
-                div()
-                    .flex()
-                    .items_center()
+                row()
                     .gap_2()
                     .child(figure(value, TextSize::Xl, cx))
                     .children(mark),
@@ -688,7 +662,12 @@ fn summary(state: &AppState, handle: &Entity<AppState>, cx: &App) -> impl IntoEl
                     .gap_6()
                     .child(tile("balance", keys::SUMMARY_BALANCE, balance, None))
                     .child(tile("rate", keys::SUMMARY_RATE, rate, None))
-                    .child(tile("left", keys::SUMMARY_TIME_LEFT, left, None))
+                    .child(tile(
+                        "left",
+                        keys::SUMMARY_TIME_LEFT,
+                        time_left(usage, cx),
+                        None,
+                    ))
                     .child(
                         tile("runtimes", keys::SUMMARY_RUNTIMES, runtimes, runtimes_mark)
                             .child(runtimes_note),
