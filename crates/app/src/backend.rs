@@ -173,6 +173,7 @@ const SCENARIOS: &[(&str, StartWorld)] = &[
 #[cfg(feature = "mock")]
 const FAILURES: &[(&str, Inject)] = &[
     ("cli-missing", |f| f.cli_missing = true),
+    ("cli-outdated", |f| f.cli_outdated = true),
     ("install-fails", |f| f.install_fails = true),
     ("install-off-path", |f| f.install_off_path = true),
     ("keyring", |f| f.keyring_unavailable = true),

@@ -495,7 +495,7 @@ fn install_not_found(handle: &Entity<AppState>, cx: &App) -> AnyElement {
 }
 
 /// The install's output: monospace, colours kept, following the newest line.
-fn install_log(state: &AppState, cx: &App) -> AnyElement {
+pub(crate) fn install_log(state: &AppState, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let colors = &theme.colors;
     let install = state.install();

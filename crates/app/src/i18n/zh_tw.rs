@@ -1065,6 +1065,16 @@ pub(super) const MESSAGES: Messages = &[
         UPDATE_NOTICE_BODY,
         "應用程式可以下載它、確認它就是專案發布的版本，然後重新啟動到新版本。",
     ),
+    (ACTION_UPGRADE_CLI, "升級 CLI"),
+    (CLI_UPGRADE_TITLE, "Colab CLI {version} 需要升級"),
+    (
+        CLI_UPGRADE_BODY,
+        "連接埠轉發需要 google-colab-cli {min} 或更新版本（舊版本會傳回 HTTP 403）。",
+    ),
+    (
+        CLI_UPGRADE_MANUAL,
+        "應用程式的安裝程式不會取代這一份：請用當初安裝它的工具升級，然後點「重新檢查」。",
+    ),
     (UPDATE_DISMISS, "不再提示"),
     (UPDATE_BADGE, "新版本"),
     (SETTINGS_LICENSE_TITLE, "授權條款"),

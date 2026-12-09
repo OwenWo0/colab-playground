@@ -157,9 +157,10 @@ cargo run -p colab-playground -- --mock-scenario signed-out --mock-fail cli-miss
   started before it was last closed, which it picks up again. `outside`: one account with a
   runtime started with the Colab CLI and one opened in the browser. `signed-out`: first run, no
   account.
-- `--mock-fail a,b,…` injects failures: `cli-missing`, `install-fails`, `install-off-path` (the
-  install succeeds but `colab` is still not found, as when it lands in a folder outside `PATH`;
-  add `cli-missing`), `keyring`, `usage-fails`,
+- `--mock-fail a,b,…` injects failures: `cli-missing`, `cli-outdated` (the CLI is 0.8.0, below
+  the version port forwarding needs, until it is upgraded), `install-fails`, `install-off-path`
+  (the install succeeds but `colab` is still not found, as when it lands in a folder outside
+  `PATH`; add `cli-missing`), `keyring`, `usage-fails`,
   `login-invalid-code`, `login-unverified`, `not-entitled` (A100 and H100), `no-answer` (Colab
   never answers a request for an A100: after a minute the progress says how long it has waited,
   after two minutes the attempt fails and the next one starts, and cancelling it shows the cleanup

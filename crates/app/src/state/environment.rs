@@ -158,6 +158,37 @@ pub fn install_methods(report: Option<&ProbeReport>) -> Vec<InstallMethod> {
     methods
 }
 
+/// Part of the interpreter path of a CLI that `uv tool install` put in uv's default tool folder.
+const UV_TOOL_ENV: &str = "/uv/tools/google-colab-cli/";
+
+/// How the app can upgrade the `colab` the probe found: with the tool that installed it, or not
+/// at all. Another installer would not replace that copy: `uv` refuses to overwrite a `colab` it
+/// did not install, a copy elsewhere would leave the old one first on `PATH`, and pip refuses
+/// `--user` inside a virtualenv. So `uv` when the CLI's interpreter is in uv's tool folder,
+/// `pip --user` when the CLI is in pip's user scripts folder (`~/.local/bin`, or
+/// `~/Library/Python/X.Y/bin` on macOS) and runs on the `python3` pip would use, and `None` for
+/// pipx, a venv, conda or a system package.
+pub fn upgrade_method(report: &ProbeReport) -> Option<InstallMethod> {
+    let helper = report.helper_python.as_deref()?;
+    if helper.contains(UV_TOOL_ENV) {
+        return Some(if report.uv.is_some() {
+            InstallMethod::Uv
+        } else {
+            InstallMethod::InstallUvThenCli
+        });
+    }
+    let rest = report
+        .colab
+        .as_deref()?
+        .strip_prefix(report.home.as_deref()?)?;
+    let user_scripts = rest == "/.local/bin/colab"
+        || rest
+            .strip_prefix("/Library/Python/")
+            .and_then(|version| version.strip_suffix("/bin/colab"))
+            .is_some_and(|version| !version.contains('/'));
+    (user_scripts && report.python3.as_deref() == Some(helper)).then_some(InstallMethod::PipUser)
+}
+
 impl AppState {
     pub fn probe(&self) -> &Load<ProbeReport> {
         &self.probe
@@ -171,6 +202,13 @@ impl AppState {
         self.probe
             .ready()
             .is_some_and(|report| report.colab.is_some())
+    }
+
+    /// The installed `colab` CLI version when it is older than
+    /// [`colab_playground_core::cli::MIN_CLI_VERSION`].
+    pub fn outdated_cli_version(&self) -> Option<&str> {
+        let version = self.probe.ready()?.colab_version.as_deref()?;
+        colab_playground_core::cli::cli_version_below_min(version).then_some(version)
     }
 
     pub fn checklist(&self) -> Checklist {
@@ -219,13 +257,39 @@ impl AppState {
         }
     }
 
+    /// How "Upgrade CLI" would upgrade the outdated CLI; `None` when the app cannot (see
+    /// [`upgrade_method`]), and for a `colab` chosen in Settings, which the installer never
+    /// replaces.
+    pub fn cli_upgrade_method(&self) -> Option<InstallMethod> {
+        if self.settings().colab_path.is_some() {
+            return None;
+        }
+        upgrade_method(self.probe.ready()?)
+    }
+
     /// Installs the CLI with the chosen method, streaming its log; checks the environment
     /// again when it succeeds.
     pub fn start_install(&mut self, cx: &mut Context<Self>) {
+        let method = self.chosen_install_method();
+        self.run_install(method, cx);
+    }
+
+    /// Upgrades the installed CLI with the tool that installed it; does nothing when the app
+    /// cannot, or while a check runs: the check after the upgrade would be dropped as a
+    /// duplicate, and the running one may report the old version.
+    pub fn start_upgrade(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy(Op::Environment) {
+            return;
+        }
+        if let Some(method) = self.cli_upgrade_method() {
+            self.run_install(method, cx);
+        }
+    }
+
+    fn run_install(&mut self, method: InstallMethod, cx: &mut Context<Self>) {
         if self.is_busy(Op::Install) {
             return;
         }
-        let method = self.chosen_install_method();
         log::info!("install: starting with {method:?}");
         self.install.phase = InstallPhase::Running;
         self.install.lines = Rc::new(Vec::new());

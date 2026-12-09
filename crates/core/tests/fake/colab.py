@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Fake `colab` CLI for the core's integration tests (never the real one).
 
-Mimics the observable behaviour of google-colab-cli 0.8.0 that the core relies
-on: global ``--config`` state files and their pruning, ``sessions`` / ``usage``
+Mimics the observable behaviour of google-colab-cli 0.8.1 that the core relies
+on (``new`` fails the way 0.8.0 printed it, which the core still reads):
+global ``--config`` state files and their pruning, ``sessions`` / ``usage``
 / ``new`` / ``exec`` / ``stop`` / ``version`` / ``whoami`` output formats and
 exit codes, the copy-paste OAuth prompt, HTTP 400 for unentitled
 accelerators, an allocation request Colab never answers, ``ssh --proxy-mode``
@@ -177,6 +178,10 @@ def watchdog_reply(wd, now):
             "alive": bool(wd.get("running"))}
 
 
+class Raised(Exception):
+    """The code raised in the kernel: 0.8.1 exits 1 after printing the traceback."""
+
+
 def run_code_snippet(code, env, ep):
     vm = os.path.join(fc.STATE, "vm", ep)
     content = os.path.join(vm, "content")
@@ -190,7 +195,7 @@ def run_code_snippet(code, env, ep):
             exec(compile(code, "<cell>", "exec"), {"__name__": "__main__"})
     except Exception as exc:
         err("Traceback (most recent call last):\n%s: %s" % (type(exc).__name__, exc))
-        return None
+        raise Raised() from None
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -327,8 +332,13 @@ def cmd_exec(state_path, args):
         compile(code, "<cell>", "exec")
     except SyntaxError as exc:
         err("Traceback (most recent call last):\nSyntaxError: %s" % exc)
-        return 0
-    result = simulate(code, env, s, ep, a)
+        return 1
+    try:
+        result = simulate(code, env, s, ep, a)
+    except Raised:
+        fc.save_server(s)
+        record_history(session, env, code, None)
+        return 1
     fc.save_server(s)
     if result is not None:
         out(MARK + json.dumps(result))
@@ -354,8 +364,8 @@ def cmd_stop(state_path, args):
     records = fc.read_json(state_path, {})
     rec = records.get(session)
     if rec is None:
-        out("[colab] Session '%s' not found." % session)
-        return 0
+        err("[colab] Session '%s' not found." % session)
+        return 1
     out("[colab] Stopping session '%s'..." % session)
     # The real CLI drops the record last, after shutting the kernel down and releasing the
     # runtime over the network; `stop_hold` stretches that time for a test.
@@ -369,8 +379,8 @@ def cmd_stop(state_path, args):
     if rec["endpoint"] not in mine:
         del records[session]
         fc.write_json(state_path, records)
-        out("[colab] Session '%s' not found." % session)
-        return 0
+        err("[colab] Session '%s' not found." % session)
+        return 1
     del mine[rec["endpoint"]]
     fc.save_server(s)
     del records[session]
@@ -454,7 +464,7 @@ def main():
         return 2
     cmd, args = argv[0], argv[1:]
     if cmd == "version":
-        out("Version: 0.8.0-fake")
+        out("Version: 0.8.1-fake")
         return 0
     handlers = {"sessions": cmd_sessions, "usage": cmd_usage, "new": cmd_new, "exec": cmd_exec,
                 "stop": cmd_stop, "whoami": cmd_whoami, "ssh": cmd_ssh, "drivemount": cmd_drivemount}
