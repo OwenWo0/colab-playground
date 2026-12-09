@@ -42,8 +42,8 @@ E = os.environ.get
 RUN_DIR = E("PLUGIN_RUN_DIR", "/root/.colab-playground/runs/manual")
 STATUS_FILE = E("PLUGIN_STATUS_FILE", os.path.join(RUN_DIR, "status.json"))
 HEARTBEAT = E("PLUGIN_HEARTBEAT", "")
-WORKDIR = "/content"  # where Colab runs a notebook; notebooks assume it
-OUTPUTS = "/content/outputs"  # the manifest's [[keep]] path, served on the results port
+WORKDIR = "/content"  # Colab's default notebook working directory
+OUTPUTS = "/content/outputs"  # manifest [[keep]] path, served on the results port
 MAX_NOTEBOOK_BYTES = 100 * 1024 * 1024
 
 NOTEBOOK = E("PLUGIN_INPUT_NOTEBOOK", "").strip()
@@ -52,7 +52,10 @@ PORT = int(float(E("PLUGIN_INPUT_PORT", "8001") or 8001))
 HF_TOKEN = E("PLUGIN_INPUT_HF_TOKEN", "")
 SECRETS = [s for s in (HF_TOKEN,) if s]
 _current_stage = ["fetch"]
-_client = [None]  # the NotebookClient while cells run, for SIGTERM
+_client = [None]  # NotebookClient while cells run, for SIGTERM
+
+FORM_FIELD = re.compile(r"^(?P<indent>[ \t]*)(?P<name>[^\W\d]\w*)[ \t]*=[ \t]*(?P<value>.*?)[ \t]*(?P<comment>#[ \t]*@param\b.*)$")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def redact(text):
@@ -63,9 +66,15 @@ def redact(text):
 
 
 def shorten(text, limit):
-    """The first `limit` characters of `text`, with the secrets hidden first:
-    a secret cut in two is no longer recognised, here or by the host."""
+    # Redact before slicing so a truncated secret cannot slip past redaction.
     return redact(text)[:limit]
+
+
+def write_atomic(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+    os.replace(tmp, path)
 
 
 def status(state, stage=None, message="", progress=None, outputs=None):
@@ -77,10 +86,7 @@ def status(state, stage=None, message="", progress=None, outputs=None):
     if outputs is not None:
         doc["outputs"] = outputs
     print("[%s] %s/%s: %s" % (time.strftime("%H:%M:%S"), state, doc["stage"], doc["message"]), flush=True)
-    tmp = STATUS_FILE + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(doc, fh)
-    os.replace(tmp, STATUS_FILE)
+    write_atomic(STATUS_FILE, json.dumps(doc).encode("utf-8"))
 
 
 def fail(message):
@@ -108,23 +114,11 @@ def heartbeat_until(event, every=30):
     threading.Thread(target=loop, daemon=True).start()
 
 
-def write_atomic(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-    os.replace(tmp, path)
-
-
 def duration(seconds):
-    seconds = int(seconds)
-    if seconds >= 3600:
-        return "%dh %02dm" % (seconds // 3600, seconds % 3600 // 60)
-    if seconds >= 60:
-        return "%dm %02ds" % (seconds // 60, seconds % 60)
-    return "%ds" % seconds
-
-
-# ------------------------------------------------------------- the notebook
+    s = int(seconds)
+    if s >= 3600:
+        return "%dh %02dm" % (s // 3600, s % 3600 // 60)
+    return "%dm %02ds" % (s // 60, s % 60) if s >= 60 else "%ds" % s
 
 
 def notebook_url(link):
@@ -135,26 +129,19 @@ def notebook_url(link):
     if parts.scheme.lower() != "https" or not host:
         raise ValueError("the notebook link must start with https://")
     segs = [s for s in parts.path.split("/") if s]
-
-    def raw_github(owner, repo, rest):
-        return "https://raw.githubusercontent.com/%s/%s/%s" % (owner, repo, "/".join(rest))
-
-    def drive(file_id):
-        return "https://drive.google.com/uc?export=download&id=" + urllib.parse.quote(file_id, safe="")
+    raw_gh = lambda o, r, rest: "https://raw.githubusercontent.com/%s/%s/%s" % (o, r, "/".join(rest))  # noqa: E731
+    drive = lambda fid: "https://drive.google.com/uc?export=download&id=" + urllib.parse.quote(fid, safe="")  # noqa: E731
 
     if host == "colab.research.google.com":
         if len(segs) >= 6 and segs[0] == "github" and segs[3] == "blob":
-            return raw_github(segs[1], segs[2], segs[4:])
+            return raw_gh(segs[1], segs[2], segs[4:])
         if len(segs) >= 2 and segs[0] == "drive":
             return drive(segs[1])
         raise ValueError("this Colab link names no notebook on GitHub or Google Drive")
     if host == "github.com" and len(segs) >= 5 and segs[2] in ("blob", "raw"):
-        return raw_github(segs[0], segs[1], segs[3:])
+        return raw_gh(segs[0], segs[1], segs[3:])
     if host == "huggingface.co":
-        # A file's page is <repo>/blob/<revision>/<path>, where the repo is
-        # owner/name (after datasets/ or spaces/ for those) or, for the oldest
-        # models, a name alone. The marker is found by its place, since an
-        # owner or a repo can be called "blob" too.
+        # Match by position because an owner or repo can also be named "blob".
         first = 1 if segs[:1] in (["datasets"], ["spaces"]) else 0
         for at in (first + 2, first + 1):
             if len(segs) > at + 2 and segs[at] in ("blob", "resolve", "raw"):
@@ -171,9 +158,15 @@ def notebook_url(link):
     return urllib.parse.urlunsplit(("https", parts.netloc, parts.path, parts.query, ""))
 
 
+def shown_url(url):
+    # Strip userinfo and query (may hold credentials or signed params).
+    p = urllib.parse.urlsplit(url)
+    return urllib.parse.urlunsplit((p.scheme, p.netloc.rsplit("@", 1)[-1], p.path, "", ""))
+
+
 class Redirects(urllib.request.HTTPRedirectHandler):
-    """Follows only redirects to https, so nobody on the way can swap the
-    notebook, and sends the Hugging Face token again only to huggingface.co."""
+    """Follows only redirects to https (so nobody on the way can swap the notebook) and keeps the
+    Hugging Face token only on huggingface.co."""
 
     def __init__(self, token=""):
         self.token = token
@@ -186,13 +179,6 @@ class Redirects(urllib.request.HTTPRedirectHandler):
         if new is not None and self.token and target.hostname == "huggingface.co":
             new.add_unredirected_header("Authorization", "Bearer " + self.token)
         return new
-
-
-def shown_url(url):
-    """`url` without what may be a credential: the user part and the query
-    of a signed link."""
-    parts = urllib.parse.urlsplit(url)
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
 
 
 def download(url):
@@ -215,15 +201,13 @@ def parse_notebook(data):
     except Exception:  # noqa: BLE001
         if data.lstrip()[:15].lower().startswith((b"<!doctype", b"<html")):
             raise ValueError("the link returned a web page, not a notebook: link to the .ipynb file itself, "
-                             "and share a notebook on Google Drive with \"Anyone with the link\"") from None
+                             'and share a notebook on Google Drive with "Anyone with the link"') from None
         raise ValueError("the link did not return a notebook (.ipynb)") from None
     # Cell ids, as nbformat 4.5 has them, so a cell added here is valid in the saved copy.
     return nbformat.v4.upgrade(nb)
 
 
 def notebook_name(url, metadata):
-    """The file name for the executed copy: the link's, else the one Colab
-    keeps in the notebook, else "notebook.ipynb"."""
     name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
     if not name.lower().endswith(".ipynb"):
         name = str((metadata.get("colab") or {}).get("name") or "")
@@ -232,35 +216,8 @@ def notebook_name(url, metadata):
     return (stem or "notebook") + ".ipynb"
 
 
-# ------------------------------------------------------------- parameters
-
-# A Colab form field: `epochs = 3  # @param {type:"integer"}`.
-FORM_FIELD = re.compile(r"^(?P<indent>[ \t]*)(?P<name>[^\W\d]\w*)[ \t]*=[ \t]*(?P<value>.*?)[ \t]*"
-                        r"(?P<comment>#[ \t]*@param\b.*)$")
-
-
-def parse_parameters(text):
-    if not text:
-        return {}
-    try:
-        value = json.loads(text)
-    except ValueError as exc:
-        raise ValueError("the parameters are not valid JSON (%s)" % getattr(exc, "msg", exc)) from None
-    if not isinstance(value, dict):
-        raise ValueError("the parameters must be a JSON object, such as {\"epochs\": 3}")
-    bad = [k for k in value if not k.isidentifier() or keyword.iskeyword(k)]
-    if bad:
-        raise ValueError("not a Python variable name: %s" % ", ".join(bad))
-    odd = [k for k, v in value.items() if not finite(v)]
-    if odd:
-        raise ValueError("NaN, Infinity and numbers too large for a float cannot be set: %s" % ", ".join(odd))
-    return value
-
-
 def finite(value):
-    """Whether every number in `value` can be written as Python: JSON's NaN and
-    Infinity, and numbers too large for a float, would come out as `nan` and
-    `inf`, which a fresh kernel does not know."""
+    # JSON NaN/Infinity/overflowing floats format as bare `nan`/`inf`, which fail in a fresh kernel.
     todo = [value]
     while todo:
         v = todo.pop()
@@ -271,6 +228,24 @@ def finite(value):
         elif isinstance(v, list):
             todo.extend(v)
     return True
+
+
+def parse_parameters(text):
+    if not text:
+        return {}
+    try:
+        value = json.loads(text)
+    except ValueError as exc:
+        raise ValueError("the parameters are not valid JSON (%s)" % getattr(exc, "msg", exc)) from None
+    if not isinstance(value, dict):
+        raise ValueError('the parameters must be a JSON object, such as {"epochs": 3}')
+    bad = [k for k in value if not k.isidentifier() or keyword.iskeyword(k)]
+    if bad:
+        raise ValueError("not a Python variable name: %s" % ", ".join(bad))
+    odd = [k for k, v in value.items() if not finite(v)]
+    if odd:
+        raise ValueError("NaN, Infinity and numbers too large for a float cannot be set: %s" % ", ".join(odd))
+    return value
 
 
 def cell_source(cell):
@@ -303,7 +278,6 @@ def set_parameters(cells, params, new_cell):
                 try:
                     ast.parse(m.group("value"), mode="eval")
                 except SyntaxError:
-                    # Only the line would be replaced, leaving the rest of the value behind.
                     raise ValueError("the form field %s goes on past its line, so it cannot be set: "
                                      "change it in the notebook" % name) from None
                 lines[i] = "%s%s = %r  %s" % (m.group("indent"), name, params[name], m.group("comment"))
@@ -319,24 +293,12 @@ def set_parameters(cells, params, new_cell):
     return sorted(in_form), rest
 
 
-# ------------------------------------------------------------- the run log
-
-ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-
-
 class Echo:
-    """Copies one output stream of the notebook to the run log. A progress bar
-    redraws its line with \\r many times a second: of such a line only the
-    latest state is copied, at most every `every` seconds, and in full once it
-    ends."""
+    """Rate-limits \\r-redrawn progress lines while preserving completed lines in full."""
 
     def __init__(self, emit, every=10.0):
         self.emit, self.every = emit, every
-        self.line = ""  # the unfinished line as it reads now
-        self.redrawn = False
-        self.restart = False  # after a \r: the next text draws the line again
-        self.shown = None  # the state of it copied last
-        self.at = None
+        self.line, self.redrawn, self.restart, self.shown, self.at = "", False, False, None, None
 
     def write(self, text, now):
         *done, rest = ANSI.sub("", text).split("\n")
@@ -346,8 +308,7 @@ class Echo:
                 self.emit(line)
             self.line, self.redrawn, self.restart, self.shown = "", False, False, None
         self.line = self._apply(rest)
-        if self.redrawn and self.line and self.line != self.shown and (
-                self.at is None or now - self.at >= self.every):
+        if self.redrawn and self.line and self.line != self.shown and (self.at is None or now - self.at >= self.every):
             self.emit(self.line)
             self.shown, self.at = self.line, now
 
@@ -357,9 +318,6 @@ class Echo:
         self.line, self.redrawn, self.restart, self.shown = "", False, False, None
 
     def _apply(self, part):
-        """The line once `part` is written to it. Text after a \\r draws the
-        line again, also when the \\r ended an earlier write, as
-        print(..., end="\\r") leaves it."""
         line = self.line
         for i, piece in enumerate(part.split("\r")):
             if i:
@@ -383,7 +341,6 @@ def flush_echo():
 
 
 def show(msg):
-    """Copies what an IOPub message of a running cell shows to the run log."""
     kind, content = msg.get("msg_type"), msg.get("content") or {}
     if kind == "stream":
         ECHO.get(content.get("name"), ECHO["stdout"]).write(content.get("text", ""), time.monotonic())
@@ -398,11 +355,7 @@ def show(msg):
             log_line(text if isinstance(text, str) else "".join(text))
 
 
-# ------------------------------------------------------------- running it
-
-
 def kernel_for(nb):
-    """The notebook's kernel when the runtime has it, else python3."""
     from jupyter_client.kernelspec import KernelSpecManager
 
     wanted = (nb.metadata.get("kernelspec") or {}).get("name") or "python3"
@@ -412,11 +365,11 @@ def kernel_for(nb):
     return "python3"
 
 
-def kill_kernel():
-    """Ends the kernel's process group: it runs in a session of its own, so
-    the host's SIGTERM to this worker's group does not reach it."""
-    km = getattr(_client[0], "km", None)
+def on_sigterm(*_):
+    # Kill the kernel's process group: it runs in a session of its own, so the host's SIGTERM to
+    # this worker's group does not reach it.
     # jupyter_client 7 and later keep the process in the provisioner, 6 in `kernel`.
+    km = getattr(_client[0], "km", None)
     proc = getattr(getattr(km, "provisioner", None), "process", None) or getattr(km, "kernel", None)
     pid = getattr(proc, "pid", None)
     if pid:
@@ -424,10 +377,6 @@ def kill_kernel():
             os.killpg(pid, signal.SIGKILL)
         except OSError:
             pass
-
-
-def on_sigterm(*_):
-    kill_kernel()
     try:
         status("failed", message="stopped")
     except OSError:
@@ -436,17 +385,15 @@ def on_sigterm(*_):
 
 
 def save(nb, path):
+    # The copies are there to be downloaded and passed on: the token stays out of them, as it does
+    # out of the run log.
     import nbformat
-
-    # The copies are there to be downloaded and passed on: the token stays out
-    # of them, as it does out of the run log.
     write_atomic(path, redact(nbformat.writes(nb)).encode("utf-8"))
 
 
 def save_html(nb, path):
     try:
         from nbconvert import HTMLExporter
-
         body, _ = HTMLExporter().from_notebook_node(nb)
     except Exception as exc:  # noqa: BLE001
         print("no HTML copy of the notebook: %s: %s" % (type(exc).__name__, exc), flush=True)
@@ -463,7 +410,7 @@ def run_cells(nb, ipynb_path):
 
     class Client(NotebookClient):
         def process_message(self, msg, cell, cell_index):
-            show(msg)  # first: the base raises to end the cell once the kernel is idle
+            show(msg)  # before super(), which raises once the kernel goes idle
             return super().process_message(msg, cell, cell_index)
 
     code = [i for i, c in enumerate(nb.cells) if c.cell_type == "code" and cell_source(c).strip()]
@@ -492,8 +439,7 @@ def run_cells(nb, ipynb_path):
             save(nb, ipynb_path)
         client.set_widgets_metadata()  # what nbclient's own execute() records after the last cell
         try:
-            info = client.wait_for_reply(client.kc.kernel_info())
-            nb.metadata["language_info"] = info["content"]["language_info"]
+            nb.metadata["language_info"] = client.wait_for_reply(client.kc.kernel_info())["content"]["language_info"]
         except Exception:  # noqa: BLE001
             pass
     _client[0] = None
@@ -501,27 +447,21 @@ def run_cells(nb, ipynb_path):
     return total
 
 
-# ------------------------------------------------------------- the results
-
-
 class ResultsHandler(http.server.SimpleHTTPRequestHandler):
-    """Lists and serves /content/outputs. A download is activity for as long as
-    it runs; the host's health probe, every few seconds while a forward is
-    open, is not."""
+    """Lists and serves /content/outputs. A download is activity for as long as it runs; the
+    host's health probe, every few seconds while a forward is open, is not."""
 
     def end_headers(self):
-        # The notebook's own pages are served on a local address that later
-        # forwards reuse. In a sandbox they get an origin of their own, so
-        # their scripts can neither read what that address keeps in the
-        # browser nor install a service worker that takes over what it serves
+        # The notebook's own pages are served on a local address that later forwards reuse. In a
+        # sandbox they get an origin of their own, so their scripts can neither read what that
+        # address keeps in the browser nor install a service worker that takes over what it serves
         # later.
         self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-downloads")
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
     def send_head(self):
-        # A folder is always listed, even with an index.html in it: the
-        # listing is where the results are found.
+        # A folder is always listed, even with an index.html in it: the listing is where the results are found.
         path = self.translate_path(self.path)
         if os.path.isdir(path) and urllib.parse.urlsplit(self.path).path.endswith("/"):
             return self.list_directory(path)
@@ -529,10 +469,7 @@ class ResultsHandler(http.server.SimpleHTTPRequestHandler):
 
     def copyfile(self, source, outputfile):
         last = time.monotonic()
-        while True:
-            chunk = source.read(256 * 1024)
-            if not chunk:
-                return
+        while chunk := source.read(256 * 1024):
             outputfile.write(chunk)
             # A large file takes longer than the idle stop; a stalled one counts as idle.
             if time.monotonic() - last >= 30:
@@ -540,13 +477,12 @@ class ResultsHandler(http.server.SimpleHTTPRequestHandler):
                 last = time.monotonic()
 
     def do_GET(self):
-        if self.path == "/health":
-            body = b"ok"
+        if self.path == "/health":  # health probes must not reset the idle timer
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", "2")
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(b"ok")
             return
         touch_heartbeat()
         super().do_GET()
@@ -560,19 +496,14 @@ class ResultsHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def results_server():
-    """Binds the results port now, so a port in use fails the run before the
-    notebook spends anything; requests are answered once it is done."""
+    """Binds the results port now, so a port in use fails the run before the notebook runs."""
     if PORT == 8080:
         fail("VM port 8080 belongs to Colab; choose another port")
     os.makedirs(OUTPUTS, exist_ok=True)
-    handler = functools.partial(ResultsHandler, directory=OUTPUTS)
     try:
-        return http.server.ThreadingHTTPServer(("127.0.0.1", PORT), handler)
+        return http.server.ThreadingHTTPServer(("127.0.0.1", PORT), functools.partial(ResultsHandler, directory=OUTPUTS))
     except OSError:
         fail("port %d is already in use on the VM; choose another port" % PORT)
-
-
-# ------------------------------------------------------------- main
 
 
 def main():
@@ -581,15 +512,14 @@ def main():
     if not NOTEBOOK:
         fail("missing notebook link")
     try:
-        params = parse_parameters(PARAMETERS)
-        url = notebook_url(NOTEBOOK)
+        params, url = parse_parameters(PARAMETERS), notebook_url(NOTEBOOK)
     except ValueError as exc:
         fail(str(exc))
     server = results_server()
-    # The notebook's kernel inherits this environment: none of the inputs, and
-    # a token given for the run as HF_TOKEN. The notebook could read the token
-    # from this process anyway (/proc/<pid>/environ), which is why there is no
-    # way to give the worker one the notebook should not have.
+    # The notebook's kernel inherits this environment: none of the inputs, and a token given for
+    # the run as HF_TOKEN. The notebook could read the token from this process anyway
+    # (/proc/<pid>/environ), which is why there is no way to give the worker one the notebook
+    # should not have.
     for key in [k for k in os.environ if k.startswith("PLUGIN_")]:
         del os.environ[key]
     if HF_TOKEN:
@@ -609,10 +539,7 @@ def main():
     ipynb_path = os.path.join(OUTPUTS, name[:-6] + ".executed.ipynb")
     if params:
         import nbformat
-
-        def new_cell(source):
-            return nbformat.v4.new_code_cell(source, metadata={"tags": ["injected-parameters"]})
-
+        new_cell = lambda src: nbformat.v4.new_code_cell(src, metadata={"tags": ["injected-parameters"]})  # noqa: E731
         try:
             in_form, in_cell = set_parameters(nb.cells, params, new_cell)
         except ValueError as exc:
@@ -642,12 +569,7 @@ def main():
     server.serve_forever()
 
 
-# ------------------------------------------------------------- self-test
-
-
 def self_test():
-    """Checks the parts that need no kernel; prints FAIL lines and returns 1
-    if any check fails."""
     failures = []
 
     def check(name, got, want):
@@ -664,86 +586,65 @@ def self_test():
         print("FAIL %s: no ValueError" % name)
 
     gh = "https://raw.githubusercontent.com/o/r/main/dir/a%20b.ipynb"
-    check("github blob", notebook_url("https://github.com/o/r/blob/main/dir/a%20b.ipynb"), gh)
-    check("colab github", notebook_url("https://colab.research.google.com/github/o/r/blob/main/dir/a%20b.ipynb#scrollTo=x"), gh)
-    check("colab drive", notebook_url("https://colab.research.google.com/drive/1AbC-d_E?usp=sharing"),
-          "https://drive.google.com/uc?export=download&id=1AbC-d_E")
-    check("drive file", notebook_url("https://drive.google.com/file/d/1AbC/view?usp=sharing"),
-          "https://drive.google.com/uc?export=download&id=1AbC")
-    check("drive open", notebook_url("https://drive.google.com/open?id=1AbC"),
-          "https://drive.google.com/uc?export=download&id=1AbC")
-    check("hf blob", notebook_url("https://huggingface.co/datasets/o/r/blob/main/n.ipynb"),
-          "https://huggingface.co/datasets/o/r/resolve/main/n.ipynb")
-    check("hf repo named blob", notebook_url("https://huggingface.co/o/blob/blob/main/n.ipynb"),
-          "https://huggingface.co/o/blob/resolve/main/n.ipynb")
-    check("hf resolve kept", notebook_url("https://huggingface.co/o/blob/resolve/main/n.ipynb"),
-          "https://huggingface.co/o/blob/resolve/main/n.ipynb")
-    check("hf raw kept", notebook_url("https://huggingface.co/o/blob/raw/main/n.ipynb"),
-          "https://huggingface.co/o/blob/raw/main/n.ipynb")
-    check("hf model without owner", notebook_url("https://huggingface.co/gpt2/blob/main/n.ipynb"),
-          "https://huggingface.co/gpt2/resolve/main/n.ipynb")
-    check("plain", notebook_url("https://example.com/x/n.ipynb?a=1#f"), "https://example.com/x/n.ipynb?a=1")
-    raises("http", lambda: notebook_url("http://example.com/n.ipynb"))
-    raises("no scheme", lambda: notebook_url("github.com/o/r/blob/main/n.ipynb"))
-    raises("colab page", lambda: notebook_url("https://colab.research.google.com/notebooks/intro.ipynb"))
+    for name, url, want in [
+        ("github blob", "https://github.com/o/r/blob/main/dir/a%20b.ipynb", gh),
+        ("colab github", "https://colab.research.google.com/github/o/r/blob/main/dir/a%20b.ipynb#scrollTo=x", gh),
+        ("colab drive", "https://colab.research.google.com/drive/1AbC-d_E?usp=sharing", "https://drive.google.com/uc?export=download&id=1AbC-d_E"),
+        ("drive file", "https://drive.google.com/file/d/1AbC/view?usp=sharing", "https://drive.google.com/uc?export=download&id=1AbC"),
+        ("drive open", "https://drive.google.com/open?id=1AbC", "https://drive.google.com/uc?export=download&id=1AbC"),
+        ("hf blob", "https://huggingface.co/datasets/o/r/blob/main/n.ipynb", "https://huggingface.co/datasets/o/r/resolve/main/n.ipynb"),
+        ("hf repo named blob", "https://huggingface.co/o/blob/blob/main/n.ipynb", "https://huggingface.co/o/blob/resolve/main/n.ipynb"),
+        ("hf resolve kept", "https://huggingface.co/o/blob/resolve/main/n.ipynb", "https://huggingface.co/o/blob/resolve/main/n.ipynb"),
+        ("hf raw kept", "https://huggingface.co/o/blob/raw/main/n.ipynb", "https://huggingface.co/o/blob/raw/main/n.ipynb"),
+        ("hf model without owner", "https://huggingface.co/gpt2/blob/main/n.ipynb", "https://huggingface.co/gpt2/resolve/main/n.ipynb"),
+        ("plain", "https://example.com/x/n.ipynb?a=1#f", "https://example.com/x/n.ipynb?a=1"),
+    ]:
+        check(name, notebook_url(url), want)
+    for name, url in [("http", "http://example.com/n.ipynb"), ("no scheme", "github.com/o/r/blob/main/n.ipynb"),
+                      ("colab page", "https://colab.research.google.com/notebooks/intro.ipynb")]:
+        raises(name, lambda u=url: notebook_url(u))
     check("shown url", shown_url("https://u:p@x.org/a/n.ipynb?token=s3cret#f"), "https://x.org/a/n.ipynb")
 
     hf = urllib.request.Request("https://huggingface.co/o/r/resolve/main/n.ipynb")
     hops = Redirects("hf_x")
-    moved = hops.redirect_request(hf, None, 307, "Temporary Redirect", {}, "https://huggingface.co/o/r2/resolve/main/n.ipynb")
-    check("redirect keeps the token on huggingface.co", moved.unredirected_hdrs.get("Authorization"), "Bearer hf_x")
-    cdn = hops.redirect_request(hf, None, 302, "Found", {}, "https://cdn-lfs.hf.co/n.ipynb")
-    check("redirect drops the token elsewhere", cdn.unredirected_hdrs.get("Authorization"), None)
+    check("redirect keeps token", hops.redirect_request(hf, None, 307, "Temporary Redirect", {}, "https://huggingface.co/o/r2/resolve/main/n.ipynb").unredirected_hdrs.get("Authorization"), "Bearer hf_x")
+    check("redirect drops token", hops.redirect_request(hf, None, 302, "Found", {}, "https://cdn-lfs.hf.co/n.ipynb").unredirected_hdrs.get("Authorization"), None)
     raises("redirect to http", lambda: hops.redirect_request(hf, None, 302, "Found", {}, "http://huggingface.co/n.ipynb"))
 
-    check("name from link", notebook_name("https://x.org/a/My%20Run.ipynb", {}), "My_Run.ipynb")
-    check("name from colab", notebook_name("https://drive.google.com/uc?id=1", {"colab": {"name": "训练.ipynb"}}),
-          "训练.ipynb")
-    check("name fallback", notebook_name("https://drive.google.com/uc?id=1", {}), "notebook.ipynb")
-    check("name no dots", notebook_name("https://x.org/..ipynb", {}), "notebook.ipynb")
+    for name, url, meta, want in [
+        ("name from link", "https://x.org/a/My%20Run.ipynb", {}, "My_Run.ipynb"),
+        ("name from colab", "https://drive.google.com/uc?id=1", {"colab": {"name": "训练.ipynb"}}, "训练.ipynb"),
+        ("name fallback", "https://drive.google.com/uc?id=1", {}, "notebook.ipynb"),
+        ("name no dots", "https://x.org/..ipynb", {}, "notebook.ipynb"),
+    ]:
+        check(name, notebook_name(url, meta), want)
 
     check("params empty", parse_parameters(""), {})
     check("params", parse_parameters('{"epochs": 3, "lr": 1e-4, "name": "a"}'), {"epochs": 3, "lr": 1e-4, "name": "a"})
-    raises("params list", lambda: parse_parameters("[1]"))
-    raises("params json", lambda: parse_parameters("{epochs: 3}"))
-    raises("params keyword", lambda: parse_parameters('{"class": 1}'))
-    raises("params name", lambda: parse_parameters('{"a-b": 1}'))
-    raises("params NaN", lambda: parse_parameters('{"lr": NaN}'))
-    raises("params Infinity inside", lambda: parse_parameters('{"cfg": {"a": [1, -Infinity]}}'))
-    raises("params too large", lambda: parse_parameters('{"lr": 1e400}'))
-    check("params large", parse_parameters('{"x": 1e308, "n": 123456789012345678901}'),
-          {"x": 1e308, "n": 123456789012345678901})
+    check("params large", parse_parameters('{"x": 1e308, "n": 123456789012345678901}'), {"x": 1e308, "n": 123456789012345678901})
+    for name, raw in [("list", "[1]"), ("json", "{epochs: 3}"), ("keyword", '{"class": 1}'), ("name", '{"a-b": 1}'),
+                      ("NaN", '{"lr": NaN}'), ("Inf", '{"cfg": {"a": [1, -Infinity]}}'), ("too large", '{"lr": 1e400}')]:
+        raises("params " + name, lambda r=raw: parse_parameters(r))
 
-    def code(src, *tags):
-        return {"cell_type": "code", "source": src, "metadata": {"tags": list(tags)}}
-
-    def new_cell(src):
-        return code(src, "injected-parameters")
-
-    cells = [code("import x"),
-             {"cell_type": "markdown", "source": "epochs = 1  # @param", "metadata": {}},
-             code("epochs = 1 #@param {type:\"integer\"}\n  color = \"#fff\"  # @param [\"#fff\"]\nother = 2  # @param"),
-             code("lr = 0.1", "parameters"),
-             code("lr = 0.5", "injected-parameters"),
-             code("train(epochs, lr)")]
-    got = set_parameters(cells, {"epochs": 3, "color": "#000", "lr": 0.01, "flag": True, "none": None}, new_cell)
-    check("set result", got, (["color", "epochs"], ["lr", "flag", "none"]))
-    check("form cell", cells[2]["source"],
-          "epochs = 3  #@param {type:\"integer\"}\n  color = '#000'  # @param [\"#fff\"]\nother = 2  # @param")
+    code = lambda src, *tags: {"cell_type": "code", "source": src, "metadata": {"tags": list(tags)}}  # noqa: E731
+    new_cell = lambda src: code(src, "injected-parameters")  # noqa: E731
+    cells = [code("import x"), {"cell_type": "markdown", "source": "epochs = 1  # @param", "metadata": {}},
+             code('epochs = 1 #@param {type:"integer"}\n  color = "#fff"  # @param ["#fff"]\nother = 2  # @param'),
+             code("lr = 0.1", "parameters"), code("lr = 0.5", "injected-parameters"), code("train(epochs, lr)")]
+    check("set result", set_parameters(cells, {"epochs": 3, "color": "#000", "lr": 0.01, "flag": True, "none": None}, new_cell),
+          (["color", "epochs"], ["lr", "flag", "none"]))
+    check("form cell", cells[2]["source"], 'epochs = 3  #@param {type:"integer"}\n  color = \'#000\'  # @param ["#fff"]\nother = 2  # @param')
     check("markdown untouched", cells[1]["source"], "epochs = 1  # @param")
-    check("old injected cell dropped", [c["source"] for c in cells].count("lr = 0.5"), 0)
-    check("injected after parameters", cells[4]["source"], "# Parameters\nlr = 0.01\nflag = True\nnone = None")
+    check("old injected dropped", [c["source"] for c in cells].count("lr = 0.5"), 0)
+    check("injected after params", cells[4]["source"], "# Parameters\nlr = 0.01\nflag = True\nnone = None")
     check("injected tags", cells[4]["metadata"]["tags"], ["injected-parameters"])
     top = [code("print(1)")]
     set_parameters(top, {"n": [1, "a"]}, new_cell)
     check("injected at top", [c["source"] for c in top], ["# Parameters\nn = [1, 'a']", "print(1)"])
-    stale = [code("epochs = 1  # @param", "parameters"), code("epochs = 5", "injected-parameters"),
-             code("train(epochs)")]
+    stale = [code("epochs = 1  # @param", "parameters"), code("epochs = 5", "injected-parameters"), code("train(epochs)")]
     check("form only result", set_parameters(stale, {"epochs": 3}, new_cell), (["epochs"], []))
-    check("form only drops the old injected cell", [c["source"] for c in stale],
-          ["epochs = 3  # @param", "train(epochs)"])
-    multi = [code("values = [  # @param {type:\"raw\"}\n    1,\n]")]
-    raises("form value past its line", lambda: set_parameters(multi, {"values": [3]}, new_cell))
+    check("form only drops old", [c["source"] for c in stale], ["epochs = 3  # @param", "train(epochs)"])
+    raises("multiline form", lambda: set_parameters([code('values = [  # @param {type:"raw"}\n    1,\n]')], {"values": [3]}, new_cell))
 
     lines = []
     echo = Echo(lines.append, every=10)
@@ -760,14 +661,13 @@ def self_test():
     for now, text in enumerate(("10%\r", "20%\r", "done\n", "50%\r", "\n", "90%\r")):
         echo.write(text, now)
     echo.flush()
-    check("echo after a write that ends in \\r", lines, ["10%", "done", "50%", "90%"])
+    check("echo trailing \\r", lines, ["10%", "done", "50%", "90%"])
 
-    check("duration s", duration(59), "59s")
-    check("duration m", duration(61), "1m 01s")
-    check("duration h", duration(3720), "1h 02m")
+    for secs, want in ((59, "59s"), (61, "1m 01s"), (3720, "1h 02m")):
+        check("duration %d" % secs, duration(secs), want)
 
     SECRETS.append("hf_secret")
-    check("shorten hides a secret it would cut", shorten("raised for hf_secret", 16), "raised for ***")
+    check("shorten redacts before cut", shorten("raised for hf_secret", 16), "raised for ***")
     SECRETS.pop()
     print("%d checks failed" % len(failures) if failures else "OK")
     return 1 if failures else 0

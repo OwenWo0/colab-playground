@@ -45,7 +45,7 @@ HEARTBEAT = E("PLUGIN_HEARTBEAT", "")
 MODELS = "/content/models"
 BIN_ROOT = "/content/llama-bin"
 SERVER_LOG = os.path.join(RUN_DIR, "server.log")
-FALLBACK_TAG = "b12430"  # verified build, used when no newer one can be fetched
+FALLBACK_TAG = "b12430"  # verified build when no newer tag can be fetched
 NVIDIA_LIB = "/usr/lib64-nvidia"  # Colab keeps libcuda.so.1 here, off the default path
 
 REPO = E("PLUGIN_INPUT_REPO", "").strip()
@@ -62,9 +62,7 @@ EXTRA = E("PLUGIN_INPUT_EXTRA_ARGS", "")
 HF_TOKEN = E("PLUGIN_HF_TOKEN", "")
 SECRETS = [s for s in (API_KEY, HF_TOKEN) if s]
 
-# ------------------------------------------------------------- fitting
-# Mirrors crates/core/src/quant.rs; both are checked against
-# crates/core/tests/data/quant_fit_vectors.json.
+# Mirrors crates/core/src/quant.rs (verified by quant_fit_vectors.json).
 RESERVE_MIB = 1024.0
 COMPUTE_MIB = 512.0
 COMPUTE_FRACTION = 0.05
@@ -75,6 +73,9 @@ MIN_AUTO_CTX = 8192
 KV_FACTOR = {"f16": 1.0, "q8_0": 34.0 / 64.0, "q4_0": 18.0 / 64.0}
 FULL_PRECISION = ("F16", "BF16", "F32")
 LOW_BIT_PREFIXES = ("Q3", "Q2", "Q1", "IQ3", "IQ2", "IQ1", "TQ")
+
+_current_stage = ["detect"]
+_server = [None]
 
 
 def is_quant_token(token):
@@ -90,38 +91,28 @@ def is_quant_token(token):
     return False
 
 
-def strip_shard_suffix(stem):
-    tail = stem[-15:]
-    if len(stem) >= 15 and tail[0] == "-" and tail[1:6].isdigit() and tail[6:10] == "-of-" and tail[10:15].isdigit():
-        return stem[:-15]
-    return stem
-
-
 def quant_label(path):
     base = path.rsplit("/", 1)[-1]
     if not base.lower().endswith(".gguf"):
         return None
-    tokens = re.split(r"[-.]", strip_shard_suffix(base[:-5]))
+    stem = base[:-5]
+    tail = stem[-15:]
+    if len(stem) >= 15 and tail[0] == "-" and tail[1:6].isdigit() and tail[6:10] == "-of-" and tail[10:15].isdigit():
+        stem = stem[:-15]
+    tokens = re.split(r"[-.]", stem)
     for i in range(len(tokens) - 1, -1, -1):
         if is_quant_token(tokens[i]):
             label = tokens[i].upper()
-            if i > 0 and tokens[i - 1].lower() == "ud":
-                return "UD-" + label
-            return label
+            return "UD-" + label if i > 0 and tokens[i - 1].lower() == "ud" else label
     return None
 
 
-def is_mmproj(path):
-    return "mmproj" in path.rsplit("/", 1)[-1].lower()
-
-
 def group(files):
-    """files: [(path, size)] -> (variants largest first, mmproj files)."""
     by_label, mmproj = {}, []
     for path, size in files:
         if not path.lower().endswith(".gguf"):
             continue
-        if is_mmproj(path):
+        if "mmproj" in path.rsplit("/", 1)[-1].lower():
             mmproj.append((path, size))
             continue
         label = quant_label(path)
@@ -132,19 +123,12 @@ def group(files):
         v["size"] += size
     for v in by_label.values():
         v["files"].sort()
-    variants = sorted(by_label.values(), key=lambda v: (-v["size"], v["quant"]))
-    return variants, mmproj
+    return sorted(by_label.values(), key=lambda v: (-v["size"], v["quant"])), mmproj
 
 
 def is_low_bit(v):
     q = v["quant"][3:] if v["quant"].startswith("UD-") else v["quant"]
     return q.startswith(LOW_BIT_PREFIXES)
-
-
-def estimate_mib(weights, mmproj, kv_bytes_per_token, ctx, kv):
-    mib = 1024.0 * 1024.0
-    w = weights / mib
-    return w + mmproj / mib + kv_bytes_per_token * KV_FACTOR[kv] * ctx / mib + RESERVE_MIB + COMPUTE_MIB + COMPUTE_FRACTION * w
 
 
 def ctx_ladder(inp):
@@ -161,8 +145,11 @@ def ctx_ladder(inp):
 def try_fit(v, inp, ctx, max_ctx):
     kvb = inp.get("kv_bytes_per_token") or FALLBACK_KV_BYTES_PER_TOKEN
     budget = inp["vram_mib"] * BUDGET_FRACTION
+    mib = 1024.0 * 1024.0
+    w = v["size"] / mib
+    mm = inp.get("mmproj_bytes", 0) / mib
     for kv in ([inp["kv"]] if inp.get("kv") else ["f16", "q8_0"]):
-        est = estimate_mib(v["size"], inp.get("mmproj_bytes", 0), kvb, ctx, kv)
+        est = w + mm + kvb * KV_FACTOR[kv] * ctx / mib + RESERVE_MIB + COMPUTE_MIB + COMPUTE_FRACTION * w
         if est <= budget:
             return {"quant": v["quant"], "kv": kv, "ctx": ctx, "estimate_mib": int(est + 0.999),
                     "budget_mib": int(budget), "ctx_reduced": ctx < max_ctx,
@@ -171,8 +158,7 @@ def try_fit(v, inp, ctx, max_ctx):
 
 
 def fit_auto(variants, inp):
-    quantised = [v for v in variants if v["quant"] not in FULL_PRECISION]
-    pool = quantised or list(variants)
+    pool = [v for v in variants if v["quant"] not in FULL_PRECISION] or list(variants)
     normal = [v for v in pool if not is_low_bit(v)]
     ladder, max_ctx = ctx_ladder(inp)
     for tier in (normal, pool):
@@ -193,8 +179,7 @@ def fit_fixed(variants, quant, inp):
         choice = try_fit(v, inp, ctx, max_ctx)
         if choice:
             return choice, None
-    fitting = [w["quant"] for w in variants if any(try_fit(w, inp, c, max_ctx) for c in ladder)]
-    return None, fitting
+    return None, [w["quant"] for w in variants if any(try_fit(w, inp, c, max_ctx) for c in ladder)]
 
 
 def fit_self_test(path):
@@ -204,10 +189,7 @@ def fit_self_test(path):
     for vec in vectors:
         variants, _ = group([(p, s) for p, s in vec["files"]])
         inp = dict(vec["input"])
-        if vec["quant"] == "auto":
-            choice, fitting = fit_auto(variants, inp)
-        else:
-            choice, fitting = fit_fixed(variants, vec["quant"], inp)
+        choice, fitting = fit_auto(variants, inp) if vec["quant"] == "auto" else fit_fixed(variants, vec["quant"], inp)
         exp = vec.get("expect")
         if exp:
             got = choice and (choice["quant"], choice["kv"], choice["ctx"])
@@ -218,11 +200,6 @@ def fit_self_test(path):
         print("%s %s -> %s" % ("ok  " if ok else "FAIL", vec["name"], got))
         failures += 0 if ok else 1
     return 1 if failures else 0
-
-
-# ------------------------------------------------------------- status
-
-_current_stage = ["detect"]
 
 
 def redact(text):
@@ -272,9 +249,6 @@ def heartbeat_while(event, every=30):
     threading.Thread(target=loop, daemon=True).start()
 
 
-# ------------------------------------------------------------- helpers
-
-
 def run(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
@@ -282,23 +256,27 @@ def run(cmd, **kw):
 def http_json(url, data=None, timeout=30, headers=None):
     h = {"Content-Type": "application/json", **(headers or {})}
     body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=h), timeout=timeout) as r:
         return json.load(r)
 
 
-def hf_headers():
-    return {"Authorization": "Bearer " + HF_TOKEN} if HF_TOKEN else {}
+def _bearer(token):
+    return {"Authorization": "Bearer " + token} if token else {}
 
 
-def api_headers():
-    return {"Authorization": "Bearer " + API_KEY} if API_KEY else {}
+def _nvidia_smi(query):
+    try:
+        return subprocess.run(["nvidia-smi", "--query-gpu=" + query, "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, check=True).stdout.strip().splitlines()[0]
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def gpu_info():
+    out = _nvidia_smi("name,memory.total")
+    if not out:
+        return None, 0
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, check=True).stdout.strip().splitlines()[0]
         name, mem = [x.strip() for x in out.split(",")[:2]]
         return name, int(float(mem))
     except Exception:  # noqa: BLE001
@@ -306,15 +284,12 @@ def gpu_info():
 
 
 def gpu_used_mib():
+    out = _nvidia_smi("memory.used")
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, check=True).stdout.strip().splitlines()[0]
-        return int(float(out.strip()))
+        return int(float(out.strip())) if out else 0
     except Exception:  # noqa: BLE001
         return 0
 
-
-# ------------------------------------------------------------- GGUF header
 
 GGUF_SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 
@@ -324,7 +299,6 @@ class _Truncated(Exception):
 
 
 def parse_gguf_metadata(data):
-    """Parses as many metadata key/values as `data` holds (partial is fine)."""
     pos = [0]
 
     def take(n):
@@ -359,13 +333,10 @@ def parse_gguf_metadata(data):
 
     meta = {}
     try:
-        if take(4) != b"GGUF":
-            return meta
-        if unpack("<I") < 2:
+        if take(4) != b"GGUF" or unpack("<I") < 2:
             return meta
         unpack("<Q")
-        count = unpack("<Q")
-        for _ in range(count):
+        for _ in range(unpack("<Q")):
             key = string()
             meta[key] = value(unpack("<I"))
     except _Truncated:
@@ -374,15 +345,11 @@ def parse_gguf_metadata(data):
 
 
 def kv_params(meta):
-    """(kv bytes per token at f16, model context, has MTP layers)."""
     arch = meta.get("general.architecture")
     has_mtp = any("nextn_predict_layers" in k or "mtp_num_hidden_layers" in k for k in meta)
     if not isinstance(arch, str):
         return None, None, has_mtp
-
-    def g(name):
-        return meta.get("%s.%s" % (arch, name))
-
+    g = lambda name: meta.get("%s.%s" % (arch, name))  # noqa: E731
     ctx = g("context_length")
     blocks, heads, kv_heads, embd = g("block_count"), g("attention.head_count"), g("attention.head_count_kv"), g("embedding_length")
     if isinstance(heads, list):
@@ -392,8 +359,7 @@ def kv_params(meta):
     if not blocks or not key_len:
         return None, ctx, has_mtp
     if isinstance(kv_heads, list):
-        per_layer = sum(int(h) for h in kv_heads) * (key_len + val_len)
-        return per_layer * 2, ctx, has_mtp
+        return sum(int(h) for h in kv_heads) * (key_len + val_len) * 2, ctx, has_mtp
     kv_heads = kv_heads or heads
     if not kv_heads:
         return None, ctx, has_mtp
@@ -404,7 +370,7 @@ def kv_params(meta):
 
 def read_gguf_header(repo, path, nbytes=16 * 1024 * 1024):
     url = "https://huggingface.co/%s/resolve/main/%s" % (repo, urllib.parse.quote(path))
-    req = urllib.request.Request(url, headers={"Range": "bytes=0-%d" % (nbytes - 1), **hf_headers()})
+    req = urllib.request.Request(url, headers={"Range": "bytes=0-%d" % (nbytes - 1), **_bearer(HF_TOKEN)})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return parse_gguf_metadata(r.read(nbytes))
@@ -413,15 +379,12 @@ def read_gguf_header(repo, path, nbytes=16 * 1024 * 1024):
         return {}
 
 
-# ------------------------------------------------------------- llama.cpp
-
-
 def candidate_tags():
     """Newest few bNNNN build tags, then the verified fallback.
 
-    Not releases/latest (it points at a v1.0.0 without assets) and not the GitHub
-    API (Colab's shared egress IPs get rate-limited); `git ls-remote` has
-    neither problem. The newest tag may still be uploading, so try several.
+    Not releases/latest (points at v1.0.0 without assets) and not the GitHub API
+    (Colab's shared egress IPs get rate-limited); `git ls-remote` has neither
+    problem. The newest tag may still be uploading, so try several.
     """
     if TAG != "latest":
         return [TAG]
@@ -437,6 +400,7 @@ def candidate_tags():
 
 
 def fetch_llama(tag):
+    """Prebuilt CUDA build (a source build wastes 10+ GPU minutes)."""
     base = "https://github.com/ggml-org/llama.cpp/releases/download/" + tag
     names = ("llama-%s-bin-ubuntu-cuda-12.8-x64.tar.gz" % tag, "cudart-llama-%s-bin-ubuntu-cuda-12.8-x64.tar.gz" % tag)
     for name in names:
@@ -449,7 +413,6 @@ def fetch_llama(tag):
 
 
 def install_llama(result):
-    """Prebuilt CUDA build (a source build wastes 10+ GPU minutes)."""
     try:
         os.makedirs(BIN_ROOT, exist_ok=True)
         tag = None
@@ -466,7 +429,7 @@ def install_llama(result):
             if not found:
                 raise RuntimeError("llama-server not found after extracting %s" % tag)
             bindir = found[0]
-        # The cudart archive (libcudart/libcublas) unpacks separately; put it next to llama-server.
+        # cudart archive unpacks separately; place its shared libraries next to llama-server.
         for r, _, fs in os.walk(BIN_ROOT):
             if "cudart" in os.path.basename(r) and tag in r:
                 for f in fs:
@@ -478,29 +441,24 @@ def install_llama(result):
 
 
 def server_env(bindir):
-    paths = [bindir, NVIDIA_LIB, os.environ.get("LD_LIBRARY_PATH", "")]
     env = {k: v for k, v in os.environ.items() if not k.startswith("PLUGIN_")}
-    env["LD_LIBRARY_PATH"] = ":".join(p for p in paths if p)
+    env["LD_LIBRARY_PATH"] = ":".join(p for p in (bindir, NVIDIA_LIB, os.environ.get("LD_LIBRARY_PATH", "")) if p)
     return env
-
-
-# ------------------------------------------------------------- model
 
 
 def list_repo_files():
     try:
-        tree = http_json("https://huggingface.co/api/models/%s/tree/main?recursive=true" % REPO, headers=hf_headers())
+        tree = http_json("https://huggingface.co/api/models/%s/tree/main?recursive=true" % REPO, headers=_bearer(HF_TOKEN))
     except urllib.error.HTTPError as exc:
         hint = " (private or gated: save a Hugging Face token in Settings)" if exc.code in (401, 403) else ""
         fail("cannot read Hugging Face repo %s: HTTP %d%s" % (REPO, exc.code, hint))
     except Exception as exc:  # noqa: BLE001
         fail("cannot read Hugging Face repo %s (%s)" % (REPO, type(exc).__name__))
-    files = []
-    for f in tree:
-        if f.get("type") == "file" and f.get("path", "").lower().endswith(".gguf"):
-            size = (f.get("lfs") or {}).get("size") or f.get("size") or 0
-            files.append((f["path"], int(size)))
-    return files
+    return [
+        (f["path"], int((f.get("lfs") or {}).get("size") or f.get("size") or 0))
+        for f in tree
+        if f.get("type") == "file" and f.get("path", "").lower().endswith(".gguf")
+    ]
 
 
 def pick_mmproj(mmproj):
@@ -511,7 +469,7 @@ def pick_mmproj(mmproj):
         cands = [p for p in cands if MMPROJ.lower() in p.lower()]
         if not cands:
             fail("no vision projector matches %r" % MMPROJ)
-    # f16 is the most compatible (a T4 has no native bf16), then bf16.
+    # Prefer f16 (T4 lacks native bf16), then bf16.
     cands.sort(key=lambda p: (0 if re.search(r"[-_]f16", p.lower()) else 1 if "bf16" in p.lower() else 2, p))
     return cands[0]
 
@@ -531,13 +489,13 @@ def download(files, total):
     run([sys.executable, "-m", "pip", "install", "-q", "-U", "huggingface_hub[hf_xet]"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.makedirs(MODELS, exist_ok=True)
-    start = dir_size(MODELS)
-    done = threading.Event()
+    start, done = dir_size(MODELS), threading.Event()
 
     def progress():
         while not done.wait(10):
             got = max(0, dir_size(MODELS) - start)
             status("running", "download", "%.1f / %.1f GB" % (got / 1e9, total / 1e9), progress=got / total if total else None)
+
     threading.Thread(target=progress, daemon=True).start()
     env = {k: v for k, v in os.environ.items() if not k.startswith("PLUGIN_")}
     if HF_TOKEN:
@@ -549,11 +507,6 @@ def download(files, total):
         fail("model download failed, see download.log in the run directory")
     finally:
         done.set()
-
-
-# ------------------------------------------------------------- server
-
-_server = [None]
 
 
 def port_busy(port):
@@ -582,7 +535,7 @@ def start_server(bindir, model, mm, alias, ctx, kv, mtp):
     cmd += shlex.split(EXTRA)
     with open(os.path.join(RUN_DIR, "server.cmd"), "w") as fh:
         fh.write(redact(shlex.join(cmd)) + "\n")
-    # start_new_session: detached from the worker and the kernel.
+    # start_new_session: detached from the worker and kernel.
     p = subprocess.Popen(cmd, env=server_env(bindir), stdout=open(SERVER_LOG, "w"), stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     _server[0] = p
@@ -616,12 +569,11 @@ def log_tail(n=6):
 def chat(max_tokens, content):
     return http_json("http://127.0.0.1:%d/v1/chat/completions" % PORT,
                      {"messages": [{"role": "user", "content": content}], "max_tokens": max_tokens},
-                     timeout=900, headers=api_headers())
+                     timeout=900, headers=_bearer(API_KEY))
 
 
 def default_alias():
-    name = REPO.rsplit("/", 1)[-1]
-    name = re.sub(r"[-_]gguf$", "", name, flags=re.I)
+    name = re.sub(r"[-_]gguf$", "", REPO.rsplit("/", 1)[-1], flags=re.I)
     if "_" in name:  # bartowski style "Org_Model"
         name = name.split("_", 1)[1]
     return name.lower()
@@ -642,22 +594,18 @@ def on_sigterm(*_):
 
 
 def monitor():
-    """After `ready`: touch the heartbeat while requests are being served and
-    report a crashed server."""
+    """After `ready`: touch the heartbeat while requests are being served and fail if the server dies."""
     while True:
         time.sleep(30)
         p = _server[0]
         if p is not None and p.poll() is not None:
             fail("llama-server exited: %s" % log_tail())
         try:
-            slots = http_json("http://127.0.0.1:%d/slots" % PORT, timeout=10, headers=api_headers())
+            slots = http_json("http://127.0.0.1:%d/slots" % PORT, timeout=10, headers=_bearer(API_KEY))
             if isinstance(slots, list) and any(s.get("is_processing") for s in slots if isinstance(s, dict)):
                 touch_heartbeat()
         except Exception:  # noqa: BLE001
             pass
-
-
-# ------------------------------------------------------------- main
 
 
 def plan(variants, mmproj_bytes, vram, gguf):
@@ -674,8 +622,7 @@ def plan(variants, mmproj_bytes, vram, gguf):
             fail("%s has no %s files; available: %s" % (REPO, QUANT, ", ".join(v["quant"] for v in variants) or "none"))
         if choice is None:
             fail("%s does not fit in %d MiB; quantisations that would fit: %s" % (QUANT, vram, ", ".join(fitting) or "none"))
-    reasons = []
-    reasons.append("estimated %d of %d MiB" % (choice["estimate_mib"], choice["budget_mib"]))
+    reasons = ["estimated %d of %d MiB" % (choice["estimate_mib"], choice["budget_mib"])]
     if choice["kv_reduced"]:
         reasons.append("KV cache quantised to fit")
     if choice["ctx_reduced"]:
@@ -724,8 +671,7 @@ def main():
         fail("%s has no GGUF model files" % REPO)
     mm_file = pick_mmproj(mmproj)
     mm_size = dict(mmproj).get(mm_file, 0) if mm_file else 0
-    smallest = variants[-1]["files"][0]
-    gguf = read_gguf_header(REPO, smallest)
+    gguf = read_gguf_header(REPO, variants[-1]["files"][0])
     choice = plan(variants, mm_size, vram, gguf) if gpu else cpu_plan(variants)
     status("running", "plan", "%s, KV %s, context %d (%s)" % (choice["quant"], choice["kv"], choice["ctx"], choice["reason"]))
 
@@ -748,8 +694,7 @@ def main():
     mm = os.path.join(MODELS, mm_file) if mm_file else None
     alias = ALIAS or default_alias()
     kv_opts = [choice["kv"]] + (["q8_0"] if KV == "auto" and choice["kv"] == "f16" else [])
-    has_mtp = kv_params(gguf)[2]
-    mtp_opts = ([True, False] if has_mtp else [False]) if MTP == "auto" else [MTP == "on"]
+    mtp_opts = ([True, False] if kv_params(gguf)[2] else [False]) if MTP == "auto" else [MTP == "on"]
 
     kill_server()
     if port_busy(PORT):
@@ -777,13 +722,12 @@ def main():
     status("running", "warmup", "warming up (the first request triggers CUDA JIT, about a minute)")
     try:
         chat(16, "hi")
-        r = chat(256, "Introduce yourself in three sentences.")
-        tps = r.get("timings", {}).get("predicted_per_second", 0)
+        tps = chat(256, "Introduce yourself in three sentences.").get("timings", {}).get("predicted_per_second", 0)
     except Exception as exc:  # noqa: BLE001
         fail("warm-up request failed: %s" % type(exc).__name__)
     try:
         n_ctx = http_json("http://127.0.0.1:%d/props" % PORT, timeout=10,
-                          headers=api_headers())["default_generation_settings"].get("n_ctx", choice["ctx"])
+                          headers=_bearer(API_KEY))["default_generation_settings"].get("n_ctx", choice["ctx"])
     except Exception:  # noqa: BLE001
         n_ctx = choice["ctx"]
     outputs = {"model_id": alias, "quant": choice["quant"], "file": choice["files"][0], "mmproj": mm_file,

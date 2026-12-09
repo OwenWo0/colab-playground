@@ -27,7 +27,7 @@ import errno
 import inspect
 import sys
 
-# The app matches these (crates/core/src/drive.rs).
+# Matched by crates/core/src/drive.rs.
 CONSENT = "[colab-playground] drive consent:"
 REQUESTED = "[colab-playground] drive consent requested"
 HANDED_OVER = "[colab-playground] drive consent handed over"
@@ -35,9 +35,7 @@ NOT_HANDED_OVER = "[colab-playground] drive consent not handed over"
 CANCELLED = "[colab-playground] drive mount cancelled"
 FAILED = "[colab-playground] drive consent failed:"
 UNSUPPORTED = "[colab-playground] unsupported colab CLI"
-
-# What the kernel gets instead of the consent: `drive.mount` raises it as a MessageError.
-REFUSAL = "Google Drive access was not given"
+REFUSAL = "Google Drive access was not given"  # surfaced by drive.mount as MessageError
 
 
 def say(line):
@@ -77,9 +75,7 @@ def no_terminal(file, *args, **kwargs):
     return builtins.open(file, *args, **kwargs)
 
 
-class _Channel:
-    """The kernel's stdin channel, noting whether the CLI answered the request."""
-
+class _WatchedChannel:
     def __init__(self, channel):
         self._channel = channel
         self.answered = False
@@ -92,19 +88,16 @@ class _Channel:
         return getattr(self._channel, name)
 
 
-class _Client:
-    """The kernel client as the CLI's hook sees it, with the stdin channel watched."""
-
+class _WatchedClient:
     def __init__(self, client):
         self._client = client
-        self.stdin_channel = _Channel(client.stdin_channel)
+        self.stdin_channel = _WatchedChannel(client.stdin_channel)
 
     def __getattr__(self, name):
         return getattr(self._client, name)
 
 
 def refuse(message, client):
-    """Answers the kernel's request with an error, which ends `drive.mount`."""
     value = {
         "type": "colab_reply",
         "colab_msg_id": message.get("metadata", {}).get("colab_msg_id"),
@@ -117,10 +110,8 @@ def refuse(message, client):
 
 
 def answering(hook):
-    """`hook`, made to leave no request of the kernel unanswered."""
-
     def run(message, client):
-        watched = _Client(client)
+        watched = _WatchedClient(client)
         if message.get("content", {}).get("request", {}).get("authType") == "dfs_ephemeral":
             say(REQUESTED)
         try:
@@ -143,22 +134,12 @@ def answering(hook):
     return run
 
 
-def recorded_kernel(session):
-    """The kernel `colab exec` recorded for `session`, once it ran there."""
-    from colab_cli.common import state  # noqa: PLC0415
-
-    return getattr(state.store.get(session), "kernel_id", None)
-
-
-def guarded(runtime_class):
-    """The CLI's runtime class, in the session's kernel, with every hook it is given made
-    `answering`."""
-
+def guarded(runtime_class, state_mod):
     class Runtime(runtime_class):
         def __init__(self, *args, **kwargs):
             session = kwargs.get("session_name")
             if kwargs.get("kernel_id") is None and session:
-                kwargs["kernel_id"] = recorded_kernel(session)
+                kwargs["kernel_id"] = getattr(state_mod.store.get(session), "kernel_id", None)
             super().__init__(*args, **kwargs)
 
         @property
@@ -179,29 +160,26 @@ def main():
         say("%s: colab_cli.commands.automation (%s)" % (UNSUPPORTED, type(exc).__name__))
         return 3
     # What this file replaces, all read by the CLI's hook from the module when it runs.
-    missing = [
-        name
-        for name in ("show_drive_auth_url", "ColabRuntime", "run_automation")
-        if not callable(getattr(automation, name, None))
-    ]
+    missing = [n for n in ("show_drive_auth_url", "ColabRuntime", "run_automation")
+               if not callable(getattr(automation, n, None))]
     if missing:
         say("%s: no automation.%s" % (UNSUPPORTED, ", automation.".join(missing)))
         return 3
     # Which session the CLI's hook runs for, and the kernel this file has it use.
-    parameters = inspect.signature(automation.ColabRuntime).parameters
-    unknown = [name for name in ("session_name", "kernel_id") if name not in parameters]
+    params = inspect.signature(automation.ColabRuntime).parameters
+    unknown = [n for n in ("session_name", "kernel_id") if n not in params]
     if unknown:
         say("%s: automation.ColabRuntime takes no %s" % (UNSUPPORTED, ", ".join(unknown)))
         return 3
     try:
         # Where `colab exec` records the session's kernel.
-        from colab_cli.common import state  # noqa: F401, PLC0415
+        from colab_cli.common import state  # noqa: PLC0415
     except Exception as exc:  # noqa: BLE001
         say("%s: colab_cli.common.state (%s)" % (UNSUPPORTED, type(exc).__name__))
         return 3
     automation.show_drive_auth_url = show_consent
     automation.open = no_terminal
-    automation.ColabRuntime = guarded(automation.ColabRuntime)
+    automation.ColabRuntime = guarded(automation.ColabRuntime, state)
     sys.stdin = Answers()
     try:
         from colab_cli.cli import main as colab  # noqa: PLC0415

@@ -87,19 +87,19 @@ class Watchdog:
             ).stdout
         except Exception:  # noqa: BLE001
             return None
-        values = []
+        vals = []
         for line in out.splitlines():
             try:
-                values.append(float(line.strip()))
+                vals.append(float(line.strip()))
             except ValueError:
                 pass
-        return max(values) if values else None
+        return max(vals) if vals else None
 
     def runtime_addr(self):
         addr = self.config.get("runtime_addr") or os.environ.get("TBE_RUNTIME_ADDR")
         if addr:
             return addr
-        # Fall back to any process environment that carries it (the kernel's).
+        # Fall back to scanning /proc for the kernel's environment.
         for pid in os.listdir("/proc"):
             if not pid.isdigit():
                 continue
@@ -119,9 +119,9 @@ class Watchdog:
             return False
         for attempt in range(1, RELEASE_ATTEMPTS + 1):
             try:
-                request = urllib.request.Request("http://%s/unassign" % addr, data=b"", method="POST")
-                with urllib.request.urlopen(request, timeout=30) as response:
-                    status = response.status
+                req = urllib.request.Request("http://%s/unassign" % addr, data=b"", method="POST")
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    status = resp.status
                 if status == 200:
                     self.log("released runtime (%s)" % reason)
                     return True
@@ -132,8 +132,8 @@ class Watchdog:
         return False
 
     def idle_for(self, now):
-        heartbeat = self.config.get("heartbeat")
         last = self.started
+        heartbeat = self.config.get("heartbeat")
         if heartbeat:
             try:
                 last = max(last, os.path.getmtime(heartbeat))
@@ -164,18 +164,18 @@ class Watchdog:
             if not argv or not all(isinstance(a, str) for a in argv):
                 self.log("hook %d skipped: invalid argv" % i)
                 continue
-            env = dict(os.environ)
-            env.update({k: str(v) for k, v in (hook.get("env") or {}).items()})
+            env = {**os.environ, **{k: str(v) for k, v in (hook.get("env") or {}).items()}}
             budget = max(1.0, deadline - time.time())
             timeout = min(budget, float(hook.get("timeout_s") or budget))
+            name = os.path.basename(argv[0])
             try:
                 rc = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, timeout=timeout).returncode
-                self.log("hook %d (%s) exited %d" % (i, os.path.basename(argv[0]), rc))
+                self.log("hook %d (%s) exited %d" % (i, name, rc))
             except subprocess.TimeoutExpired:
-                self.log("hook %d (%s) timed out after %ds" % (i, os.path.basename(argv[0]), timeout))
+                self.log("hook %d (%s) timed out after %ds" % (i, name, timeout))
             except OSError as exc:
-                self.log("hook %d (%s) failed to start (%s)" % (i, os.path.basename(argv[0]), type(exc).__name__))
+                self.log("hook %d (%s) failed to start (%s)" % (i, name, type(exc).__name__))
 
     def run(self):
         self.load()
@@ -197,18 +197,16 @@ class Watchdog:
                 if self.winddown_for is not None and deadline != self.winddown_for and now < deadline - grace:
                     self.log("deadline extended; wind-down reset")
                     self.clear_winddown()
-                if self.winddown_for is None and now >= deadline - grace and now < deadline:
+                if self.winddown_for is None and deadline - grace <= now < deadline:
                     self.winddown(deadline)
                     continue
-            if isinstance(deadline, (int, float)) and now >= deadline:
-                if self.release("deadline"):
+                if now >= deadline and self.release("deadline"):
                     return 0
             idle = self.config.get("idle_timeout_s")
             if isinstance(idle, (int, float)) and idle > 0:
                 idle_s = self.idle_for(now)
-                if idle_s >= idle:
-                    if self.release("idle for %ds" % idle_s):
-                        return 0
+                if idle_s >= idle and self.release("idle for %ds" % idle_s):
+                    return 0
             poll = self.config.get("poll_s", 15)
             time.sleep(max(5, min(60, poll if isinstance(poll, (int, float)) else 15)))
 
@@ -224,7 +222,7 @@ def main():
             value = json.loads(sys.stdin.read() or "[]")
             hooks = value if isinstance(value, list) else []
         except ValueError:
-            hooks = []
+            pass
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     pid_path = os.path.join(os.path.dirname(os.path.abspath(args.config)), "watchdog.pid")
