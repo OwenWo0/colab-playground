@@ -89,23 +89,6 @@ impl GgufListing {
             .iter()
             .find(|v| v.quant.eq_ignore_ascii_case(quant))
     }
-
-    /// The preferred projector (f16 first, then bf16, then any).
-    pub fn preferred_mmproj(&self) -> Option<&GgufFile> {
-        let rank = |p: &str| {
-            let l = p.to_ascii_lowercase();
-            if l.contains("-f16") || l.contains("_f16") {
-                0
-            } else if l.contains("bf16") {
-                1
-            } else {
-                2
-            }
-        };
-        self.mmproj
-            .iter()
-            .min_by_key(|f| (rank(&f.path), f.path.clone()))
-    }
 }
 
 fn is_quant_token(t: &str) -> bool {
@@ -476,7 +459,7 @@ mod tests {
         assert_eq!(l.variants[0].size, 27 * GIB);
         assert_eq!(l.variants[0].files.len(), 2);
         assert!(l.variants[0].files[0].contains("00001"));
-        assert_eq!(l.preferred_mmproj().unwrap().path, "mmproj-M-f16.gguf");
+        assert_eq!(l.mmproj.len(), 2);
     }
 
     #[derive(Deserialize)]

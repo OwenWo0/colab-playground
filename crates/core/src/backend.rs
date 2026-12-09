@@ -705,6 +705,92 @@ pub fn usage_view(
     }
 }
 
+pub(crate) fn target_name(target: &RuntimeRef) -> Result<String> {
+    target
+        .name
+        .clone()
+        .ok_or_else(|| Error::invalid("name", "the session has no local name"))
+}
+
+pub(crate) fn make_run_id(prefix: &str) -> String {
+    format!("{prefix}-{}", &crate::accounts::nonce()[..8])
+}
+
+pub(crate) fn check_removable_account(
+    active: Option<&AccountId>,
+    id: &AccountId,
+    has_live: bool,
+) -> Result<()> {
+    if active == Some(id) {
+        return Err(Error::invalid(
+            "account",
+            "switch to another account before removing this one",
+        ));
+    }
+    if has_live {
+        return Err(Error::invalid("account", "stop its sessions first")
+            .next(crate::error::NextStep::StopASession));
+    }
+    Ok(())
+}
+
+pub(crate) fn provision_for_run(
+    backend: &dyn Backend,
+    spec: ProvisionSpec,
+    events: &Events<PluginRunEvent>,
+    cancel: &CancelToken,
+) -> Result<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ev = events.clone();
+    let fwd = std::thread::spawn(move || {
+        for e in rx {
+            let _ = ev.send(PluginRunEvent::Provision(e));
+        }
+    });
+    let r = backend.provision(spec, tx, cancel);
+    let _ = fwd.join();
+    Ok(r?.name)
+}
+
+pub(crate) fn evaluate_guard_session(
+    e: &TrackedSession,
+    now: SystemTime,
+    snapshot: Option<&UsageSnapshot>,
+    rate: Option<f64>,
+    update_spend: impl FnOnce(crate::guard::SpendMeter),
+    stop: impl FnOnce(&RuntimeRef, StopReason) -> Result<()>,
+) -> GuardDecision {
+    let mut meter = e.spend.clone();
+    meter.record(now, rate);
+    // A stop can take long and the app can quit before it returns: what the
+    // round read is saved first.
+    update_spend(meter.clone());
+    let decision = crate::guard::evaluate(&e.policy, now, snapshot, &meter);
+    let target = RuntimeRef {
+        account: e.account.clone(),
+        endpoint: e.endpoint.clone().unwrap_or_default(),
+        name: Some(e.name.clone()),
+    };
+    let (mut stopped, mut error) = (false, None);
+    if let Decision::Stop(concern) = &decision {
+        match stop(
+            &target,
+            StopReason::Guard {
+                concern: concern.clone(),
+            },
+        ) {
+            Ok(()) => stopped = true,
+            Err(err) => error = Some(err),
+        }
+    }
+    GuardDecision {
+        session: target,
+        decision,
+        stopped,
+        error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

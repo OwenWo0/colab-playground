@@ -319,6 +319,30 @@ pub struct RunRecord {
 }
 
 impl TrackedSession {
+    pub(crate) fn from_provision(
+        account: AccountId,
+        endpoint: Option<String>,
+        spec: &crate::provision::ProvisionSpec,
+        outcome: &crate::provision::ProvisionOutcome,
+    ) -> Self {
+        Self {
+            name: outcome.name.clone(),
+            account,
+            endpoint,
+            accelerator: spec.accelerator,
+            high_mem: spec.high_mem,
+            gpu: outcome.hardware.gpu.clone(),
+            vram_mib: outcome.hardware.vram_mib,
+            policy: spec.guard.clone(),
+            spend: SpendMeter::new(outcome.started_at),
+            watchdog: outcome.watchdog.clone(),
+            stopped: None,
+            measured_rate: None,
+            drive_connected_at: None,
+            run: None,
+        }
+    }
+
     pub fn started_at(&self) -> SystemTime {
         self.spend.started_at
     }

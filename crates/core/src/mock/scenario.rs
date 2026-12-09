@@ -178,6 +178,14 @@ impl MockScenario {
     /// Two accounts; on the active one two managed sessions (A100 + T4) and a
     /// runtime opened in the browser; one runtime on the second account.
     pub fn demo() -> Self {
+        let rt = |account, name: Option<&str>, accelerator, managed| MockRuntime {
+            account,
+            name: name.map(str::to_owned),
+            cli_name: None,
+            accelerator,
+            managed,
+            run: None,
+        };
         MockScenario {
             accounts: vec![
                 MockAccount {
@@ -190,38 +198,10 @@ impl MockScenario {
                 },
             ],
             runtimes: vec![
-                MockRuntime {
-                    account: 0,
-                    name: Some("a100-7f3a".into()),
-                    cli_name: None,
-                    accelerator: Accelerator::A100,
-                    managed: true,
-                    run: None,
-                },
-                MockRuntime {
-                    account: 0,
-                    name: Some("t4-91c2".into()),
-                    cli_name: None,
-                    accelerator: Accelerator::T4,
-                    managed: true,
-                    run: None,
-                },
-                MockRuntime {
-                    account: 0,
-                    name: None,
-                    cli_name: None,
-                    accelerator: Accelerator::L4,
-                    managed: false,
-                    run: None,
-                },
-                MockRuntime {
-                    account: 1,
-                    name: Some("cpu-0b5e".into()),
-                    cli_name: None,
-                    accelerator: Accelerator::None,
-                    managed: true,
-                    run: None,
-                },
+                rt(0, Some("a100-7f3a"), Accelerator::A100, true),
+                rt(0, Some("t4-91c2"), Accelerator::T4, true),
+                rt(0, None, Accelerator::L4, false),
+                rt(1, Some("cpu-0b5e"), Accelerator::None, true),
             ],
         }
     }
@@ -229,30 +209,26 @@ impl MockScenario {
     /// One account with two runtimes this app did not start: a T4 a user started with the
     /// Colab CLI and an L4 opened in the browser.
     pub fn outside() -> Self {
-        MockScenario {
-            accounts: vec![MockAccount {
-                email: "ada@example.com".into(),
-                balance_cu: 100.0,
-            }],
-            runtimes: vec![
-                MockRuntime {
-                    account: 0,
-                    name: None,
-                    cli_name: Some("finetune".into()),
-                    accelerator: Accelerator::T4,
-                    managed: false,
-                    run: None,
-                },
-                MockRuntime {
-                    account: 0,
-                    name: None,
-                    cli_name: None,
-                    accelerator: Accelerator::L4,
-                    managed: false,
-                    run: None,
-                },
-            ],
-        }
+        let mut s = Self::single();
+        s.runtimes = vec![
+            MockRuntime {
+                account: 0,
+                name: None,
+                cli_name: Some("finetune".into()),
+                accelerator: Accelerator::T4,
+                managed: false,
+                run: None,
+            },
+            MockRuntime {
+                account: 0,
+                name: None,
+                cli_name: None,
+                accelerator: Accelerator::L4,
+                managed: false,
+                run: None,
+            },
+        ];
+        s
     }
 
     pub fn single() -> Self {

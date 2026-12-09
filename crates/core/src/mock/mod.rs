@@ -885,10 +885,7 @@ impl MockBackend {
         cancel: &CancelToken,
     ) -> Result<Extension> {
         self.require_active(&target.account)?;
-        let name = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let name = crate::backend::target_name(target)?;
         self.step(cancel)?;
         let gone = || Error::new(ErrorKind::SessionGone).with("session", &name);
         // Like the real backend: the runtime's own state decides between

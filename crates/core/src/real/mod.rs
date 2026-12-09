@@ -696,10 +696,7 @@ impl RealBackend {
         runtime_from_time_left: impl FnOnce(Duration) -> Result<Duration>,
         cancel: &CancelToken,
     ) -> Result<Extension> {
-        let name = target
-            .name
-            .clone()
-            .ok_or_else(|| Error::invalid("name", "the session has no local name"))?;
+        let name = crate::backend::target_name(target)?;
         let (_g, cli, state) = self.inner.cli_for(&target.account, cancel)?;
         // The VM decides: a running watchdog only gets the new deadline; one
         // that is not running (cancelled, exited, never started) is started

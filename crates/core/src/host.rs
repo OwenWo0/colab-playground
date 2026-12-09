@@ -651,11 +651,13 @@ impl Host {
         if configured.needs_resolution() && !configured.colab.starts_with('/') {
             return Err(colab_path_error(&configured.colab, "not_absolute", None));
         }
-        let mut req = ScriptRequest::new(with_shebang_python(PROBE_CONFIGURED_SCRIPT))
-            .arg(&configured.colab)
-            .arg(&configured.helper_python)
-            .login_shell()
-            .timeout(Duration::from_secs(60));
+        let mut req = ScriptRequest::new(format!(
+            "{SHEBANG_PYTHON}{PROBE_CONFIGURED_HEAD}{RESOLVE_BODY}{PROBE_CONFIGURED_TAIL}"
+        ))
+        .arg(&configured.colab)
+        .arg(&configured.helper_python)
+        .login_shell()
+        .timeout(Duration::from_secs(60));
         req.env = env.to_vec();
         let out = self.run_quiet(req, cancel)?;
         report.apply_probe_output(&out.stdout);
@@ -811,10 +813,22 @@ fi
 printf 'CPG home=%s\n' "$HOME"
 "#;
 
+/// Validates a `colab` path in `$c` and derives its interpreter. Prints
+/// `CPG key=value` lines; `reason=` explains a failure.
+const RESOLVE_BODY: &str = r#"[ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
+r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
+[ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
+[ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
+py=$(shebang_python "$r")
+case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
+[ -x "$py" ] || { printf 'CPG interpreter=%s\nCPG reason=interpreter_missing\n' "$py"; exit 0; }
+printf 'CPG helper_python=%s\n' "$py"
+"#;
+
 /// Combined probe script when a `colab` toolchain is configured: probes host
 /// tools without touching any `colab` on PATH, optionally resolves
 /// `helper_python` from `$1`, runs `"$1" version`, and checks `import keyring`.
-const PROBE_CONFIGURED_SCRIPT: &str = r#"orig_path=$PATH
+const PROBE_CONFIGURED_HEAD: &str = r#"orig_path=$PATH
 PATH="$PATH:$HOME/.local/bin"
 for t in bash ssh ssh-keygen git uv python3; do
   p=$(command -v "$t" 2>/dev/null) && printf 'CPG %s=%s\n' "$t" "$p"
@@ -825,15 +839,9 @@ printf 'CPG home=%s\n' "$HOME"
 c=$1
 py=$2
 if [ -z "$py" ]; then
-  [ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
-  r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
-  [ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
-  [ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
-  py=$(shebang_python "$r")
-  case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
-  [ -x "$py" ] || { printf 'CPG interpreter=%s\nCPG reason=interpreter_missing\n' "$py"; exit 0; }
-  printf 'CPG helper_python=%s\n' "$py"
-fi
+"#;
+
+const PROBE_CONFIGURED_TAIL: &str = r#"fi
 "$py" -c 'import keyring' >/dev/null 2>&1 &
 kr_pid=$!
 v_out=$("$c" version 2>&1)
@@ -928,22 +936,6 @@ pub struct Toolchain {
     pub helper_python: String,
 }
 
-/// Validates a `colab` path on the host and derives its interpreter. Prints
-/// `CPG key=value` lines; `reason=` explains a failure.
-const RESOLVE_SCRIPT: &str = r#"c=$1
-[ -e "$c" ] || { echo "CPG reason=not_found"; exit 0; }
-r=$(readlink -f -- "$c" 2>/dev/null || printf %s "$c")
-[ -f "$r" ] || { echo "CPG reason=not_a_file"; exit 0; }
-[ -x "$r" ] || { echo "CPG reason=not_executable"; exit 0; }
-py=$(shebang_python "$r")
-case "$py" in *python*) ;; *) echo "CPG reason=no_python_shebang"; exit 0 ;; esac
-[ -x "$py" ] || { printf 'CPG interpreter=%s
-CPG reason=interpreter_missing
-' "$py"; exit 0; }
-printf 'CPG helper_python=%s
-' "$py"
-"#;
-
 impl Toolchain {
     /// A toolchain from an overridden `colab` path only; the interpreter is
     /// derived from its shebang on first use ([`Toolchain::resolve`]).
@@ -977,7 +969,7 @@ impl Toolchain {
         if !self.colab.starts_with('/') {
             return Err(colab_path_error(&self.colab, "not_absolute", None));
         }
-        let mut req = ScriptRequest::new(with_shebang_python(RESOLVE_SCRIPT))
+        let mut req = ScriptRequest::new(format!("{SHEBANG_PYTHON}c=$1\n{RESOLVE_BODY}"))
             .arg(&self.colab)
             .login_shell()
             .timeout(Duration::from_secs(60));

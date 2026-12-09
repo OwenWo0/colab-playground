@@ -1067,6 +1067,31 @@ impl PluginStore {
         self.flags.get(id).copied().unwrap_or(true)
     }
 
+    pub(crate) fn enabled_plugin(&self, id: &str) -> Result<LoadedPlugin> {
+        let p = self
+            .get(id)
+            .cloned()
+            .ok_or_else(|| Error::new(ErrorKind::PluginNotFound).with("plugin", id))?;
+        if !self.enabled(id) {
+            return Err(Error::invalid("plugin", "the plugin is disabled").with("plugin", id));
+        }
+        Ok(p)
+    }
+
+    pub(crate) fn run_template(
+        &self,
+        id: &str,
+        defaults: &crate::defaults::Defaults,
+        taken: &[String],
+    ) -> Result<crate::backend::PluginRunSpec> {
+        let info = self
+            .list()
+            .into_iter()
+            .find(|p| p.manifest.id == id)
+            .ok_or_else(|| Error::new(ErrorKind::PluginNotFound).with("plugin", id))?;
+        Ok(crate::backend::run_template(&info, defaults, taken))
+    }
+
     /// Validates a folder and stages a copy of its manifest and script.
     pub fn inspect_folder(
         &self,
