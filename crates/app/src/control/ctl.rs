@@ -19,11 +19,10 @@ use colab_playground_core::{
 };
 
 use super::{
-    CancelArgs, CloseForwardArgs, Code, Command, Endpoint, ExtendArgs, ForwardArgs, OperationArgs,
-    OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, SetAutoStopArgs, StartArgs,
-    StopArgs, SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT, state_dir,
+    CancelArgs, CloseForwardArgs, Code, Command, Endpoint, ExecArgs, ForwardArgs, MAX_CODE_BYTES,
+    OperationArgs, OperationState, PROTOCOL_VERSION, RefreshArgs, Request, Response, StartArgs,
+    SwitchAccountArgs, endpoint_file, kind_name, owner::ANSWER_TIMEOUT, state_dir,
 };
-use super::{ExecArgs, MAX_CODE_BYTES};
 use crate::backend::{BackendError, Build, resolve_flavor};
 use colab_playground_core::backend::CodeLanguage;
 
@@ -474,22 +473,19 @@ pub fn parse_args<S: AsRef<str>>(
     // Before `exec` reads its code: a command line refused for its backend never waits on
     // standard input.
     let flavor = resolve_flavor(&backends, env, build).map_err(CtlError::Backend)?;
+    let runtime_args = |runtime| super::RuntimeArgs {
+        runtime,
+        account: account.map(str::to_owned),
+        yes,
+    };
     let command = match (command, target) {
         ("start", _) => Command::Start(StartArgs {
             accelerator,
             name: name.map(str::to_owned),
             yes,
         }),
-        ("stop", Some(runtime)) => Command::Stop(StopArgs {
-            runtime,
-            account: account.map(str::to_owned),
-            yes,
-        }),
-        ("extend", Some(runtime)) => Command::Extend(ExtendArgs {
-            runtime,
-            account: account.map(str::to_owned),
-            yes,
-        }),
+        ("stop", Some(runtime)) => Command::Stop(runtime_args(runtime)),
+        ("extend", Some(runtime)) => Command::Extend(runtime_args(runtime)),
         ("forward", Some(runtime)) => Command::Forward(ForwardArgs {
             runtime,
             account: account.map(str::to_owned),
@@ -502,11 +498,7 @@ pub fn parse_args<S: AsRef<str>>(
             local_port: port("close-forward", &local, PORT_RULE)?,
             yes,
         }),
-        ("set-auto-stop", Some(runtime)) => Command::SetAutoStop(SetAutoStopArgs {
-            runtime,
-            account: account.map(str::to_owned),
-            yes,
-        }),
+        ("set-auto-stop", Some(runtime)) => Command::SetAutoStop(runtime_args(runtime)),
         ("refresh", _) => Command::Refresh(RefreshArgs { yes }),
         ("switch-account", Some(wanted)) => Command::SwitchAccount(SwitchAccountArgs {
             account: wanted,
@@ -605,7 +597,9 @@ pub fn run<S: AsRef<OsStr>>(
         Err(error) => {
             let response = Response::failure(None, Code::InvalidArguments, Some(error.to_string()));
             return Outcome {
-                stdout: line(&serde_json::to_value(response).unwrap_or_default()),
+                stdout: serde_json::to_value(response)
+                    .unwrap_or_default()
+                    .to_string(),
                 stderr: Some(format!("colab-playground ctl: {error}\n{}", usage())),
                 code: MISUSED,
             };
@@ -615,7 +609,7 @@ pub fn run<S: AsRef<OsStr>>(
     let answer = ask(dir.as_deref(), parsed.flavor, &parsed.command, parsed.wait);
     let ok = answer.get("ok") == Some(&serde_json::Value::Bool(true));
     Outcome {
-        stdout: line(&answer),
+        stdout: answer.to_string(),
         stderr: None,
         code: if ok { 0 } else { FAILED },
     }
@@ -656,10 +650,6 @@ fn text<S: AsRef<OsStr>>(args: &[S]) -> Result<Vec<&str>, CtlError> {
                 .ok_or_else(|| CtlError::NotText(arg.to_string_lossy().into_owned()))
         })
         .collect()
-}
-
-fn line(value: &serde_json::Value) -> String {
-    value.to_string()
 }
 
 /// Asks with `ask` until the operation in the answer has ended, the answer is not one about a

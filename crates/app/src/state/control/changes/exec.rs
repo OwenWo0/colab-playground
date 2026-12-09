@@ -17,12 +17,13 @@ use colab_playground_core::{
 };
 use gpui::Context;
 use serde::Serialize;
+use serde_json::{Value, json};
 
-use super::{Body, Kind, Operation, Preview, Refusal, TargetRuntime, unknown_operation};
+use super::{Kind, Operation, Refusal, TargetRuntime};
 use crate::{
-    control::{CancelArgs, Code, ExecArgs, MAX_CODE_BYTES, OperationState},
+    control::{Code, ExecArgs, MAX_CODE_BYTES, OperationState},
     i18n::keys,
-    state::{AppState, Op, control::RuntimeAnswer, key_of, runtime_label},
+    state::{AppState, Op, key_of, runtime_label},
 };
 
 /// How long the app waits between two asks about code that runs.
@@ -215,15 +216,6 @@ fn passes(error: &Error) -> bool {
     )
 }
 
-/// What `exec` would run, and where.
-#[derive(Serialize)]
-pub(super) struct ExecPreview<'a> {
-    runtime: RuntimeAnswer<'a>,
-    language: CodeLanguage,
-    code_bytes: usize,
-    working_dir: &'static str,
-}
-
 #[derive(Serialize)]
 pub(super) struct ExecAnswer<'a> {
     runtime: TargetRuntime<'a>,
@@ -250,7 +242,7 @@ impl AppState {
         &mut self,
         args: ExecArgs,
         cx: &mut Context<Self>,
-    ) -> Result<serde_json::Value, Refusal> {
+    ) -> Result<Value, Refusal> {
         let runtime = self.runtime_on_active_account(&args.runtime, args.account.as_deref())?;
         let label = runtime_label(runtime);
         // The CLI reaches a runtime by its session name, and this app passes it only a name it
@@ -263,66 +255,52 @@ impl AppState {
             .as_deref()
             .is_some_and(|name| validate_session_name(name).is_ok());
         if !reachable {
-            return Err(Refusal::new(
+            return Refusal::err(
                 Code::UnnamedRuntime,
                 format!(
                     "{label} has no session name this app can reach it by, which running code on \
                      it needs"
                 ),
-            ));
+            );
         }
         if args.code.trim().is_empty() {
-            return Err(Refusal::new(
-                Code::InvalidRequest,
-                "there is no code to run",
-            ));
+            return Refusal::err(Code::InvalidRequest, "there is no code to run");
         }
         if args.code.len() > MAX_CODE_BYTES {
-            return Err(Refusal::new(
+            return Refusal::err(
                 Code::InvalidRequest,
                 format!(
                     "the code is {} bytes, more than the {MAX_CODE_BYTES} that exec takes",
                     args.code.len()
                 ),
-            ));
+            );
         }
         if self.running_code() >= RUNNING_CODE_LIMIT {
-            return Err(Refusal::new(
+            return Refusal::err(
                 Code::CodeLimitReached,
                 format!(
                     "code runs in {RUNNING_CODE_LIMIT} operations already, as many as the app \
                      follows at once; wait for one to end, or cancel one"
                 ),
-            ));
+            );
         }
         if !args.yes {
-            let preview = ExecPreview {
-                runtime: self.runtime_answer(runtime),
-                language: args.language,
-                code_bytes: args.code.len(),
-                working_dir: CODE_WORKDIR,
-            };
-            return Ok(self.reply(Body::Preview(Preview::Exec(preview))));
+            return Ok(self.reply_preview(json!({
+                "runtime": self.runtime_answer(runtime),
+                "language": args.language,
+                "code_bytes": args.code.len(),
+                "working_dir": CODE_WORKDIR,
+            })));
         }
         let target = runtime.id.clone();
         let email = runtime.account_email.clone();
-        let started_at = self.backend_now();
         let exec = Exec::new(
             target.clone(),
             label.clone(),
             args.language,
             args.code.len(),
         );
-        let id = self.operations.begin(|id| Operation {
-            id,
-            account: Some(target.account.clone()),
-            email,
-            started_at,
-            ended_at: None,
-            state: OperationState::Running,
-            error: None,
-            kind: Kind::Exec(exec),
-        });
+        let id = self.begin_operation(Some(target.account.clone()), email, Kind::Exec(exec));
         log::info!("control: running code on {label} as operation {id}");
         let (language, code, follow) = (args.language, args.code, id.clone());
         self.run_backend(
@@ -339,29 +317,21 @@ impl AppState {
     /// process group.
     pub(super) fn control_cancel_exec(
         &mut self,
-        args: CancelArgs,
+        id: &str,
         cx: &mut Context<Self>,
-    ) -> Result<serde_json::Value, Refusal> {
-        if !args.yes {
-            let operation = self
-                .operations
-                .find(&args.id)
-                .ok_or_else(|| unknown_operation(&args.id))?;
-            let operation = self.operation_answer(operation);
-            return Ok(self.reply(Body::Preview(Preview::Cancel { operation })));
-        }
+    ) -> Result<Value, Refusal> {
         // A second cancel changes nothing.
-        if let Some(exec) = self.exec_mut(&args.id)
+        if let Some(exec) = self.exec_mut(id)
             && exec.stop == Stop::No
         {
             exec.stop = Stop::Asked;
             let label = exec.label.clone();
-            log::info!("control: cancelling operation {}", args.id);
-            self.code_next(&args.id, cx);
+            log::info!("control: cancelling operation {id}");
+            self.code_next(id, cx);
             self.toast_from_command_line(keys::CTL_STOPPING_CODE_TOAST, &[("name", &label)], cx);
             cx.notify();
         }
-        self.operation_reply(&args.id)
+        self.operation_reply(id)
     }
 
     /// How many operations run code now.

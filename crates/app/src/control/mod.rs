@@ -150,10 +150,11 @@ pub struct StartArgs {
     pub yes: bool,
 }
 
-/// Stops a runtime on any saved account and ends its billing.
+/// Arguments for commands that act on one listed runtime ([`StopArgs`], [`ExtendArgs`],
+/// [`SetAutoStopArgs`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StopArgs {
+pub struct RuntimeArgs {
     /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
     /// An account's email or id, for a name that more than one account has.
@@ -162,28 +163,28 @@ pub struct StopArgs {
     #[serde(default)]
     pub yes: bool,
 }
+
+/// Stops a runtime on any saved account and ends its billing.
+pub type StopArgs = RuntimeArgs;
 
 /// Moves a runtime's auto-stop later by what the window's Extend adds; the caller chooses no
 /// amount, so no extension goes beyond what a click would. It is refused while more than that
 /// is left, so extensions do not pile up: no caller puts an auto-stop more than two extensions
 /// away.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExtendArgs {
-    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
-    pub runtime: String,
-    /// An account's email or id, for a name that more than one account has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    #[serde(default)]
-    pub yes: bool,
-}
+pub type ExtendArgs = RuntimeArgs;
+
+/// Gives a runtime whose auto-stop is off one, as the card's "Set auto-stop in …" does: the
+/// runtime limit from now. The caller chooses no time, and a runtime that has an auto-stop is
+/// refused with [`Code::HasAutoStop`], so nothing here moves an auto-stop: only `extend` does.
+pub type SetAutoStopArgs = RuntimeArgs;
 
 /// Forwards a port of a runtime on the active account to this computer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForwardArgs {
+    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
     pub runtime: String,
+    /// An account's email or id, for a name that more than one account has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     /// The port on the runtime. `None`: the one the window's dialog starts with.
@@ -205,21 +206,6 @@ pub struct ForwardArgs {
 #[serde(deny_unknown_fields)]
 pub struct CloseForwardArgs {
     pub local_port: u16,
-    #[serde(default)]
-    pub yes: bool,
-}
-
-/// Gives a runtime whose auto-stop is off one, as the card's "Set auto-stop in …" does: the
-/// runtime limit from now. The caller chooses no time, and a runtime that has an auto-stop is
-/// extended instead, so nothing here moves an auto-stop later than `extend` would.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetAutoStopArgs {
-    /// A session name, a name in the Colab CLI or an endpoint, as `sessions` lists them.
-    pub runtime: String,
-    /// An account's email or id, for a name that more than one account has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
     #[serde(default)]
     pub yes: bool,
 }
