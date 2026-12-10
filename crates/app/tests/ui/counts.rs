@@ -10,12 +10,18 @@ use colab_playground::{
     ui::{
         dialogs::{
             SWITCH_COLAB_MAY_END_SELECTOR, SWITCH_NOTHING_SELECTOR,
-            SWITCH_UNMANAGED_UNKNOWN_SELECTOR, switch_session_selector,
+            SWITCH_SESSIONS_UNWATCHED_SELECTOR, SWITCH_SESSIONS_WATCHED_SELECTOR,
+            SWITCH_UNMANAGED_UNKNOWN_SELECTOR, switch_session_app_only_selector,
+            switch_session_deadline_selector, switch_session_selector,
         },
+        overlays::CANCEL_AUTO_STOP_CONFIRM,
         pages::{
             accounts::{ADD_SELECTOR, switch_selector},
             overview::{RUNTIMES_INCOMPLETE_SELECTOR, RUNTIMES_UNCOUNTED_SELECTOR},
-            sessions::{EMPTY_PARTIAL_SELECTOR, EMPTY_SELECTOR},
+            sessions::{
+                EMPTY_PARTIAL_SELECTOR, EMPTY_SELECTOR, cancel_auto_stop_selector,
+                set_auto_stop_selector,
+            },
         },
     },
 };
@@ -237,4 +243,101 @@ fn switching_never_lets_usage_stand_in_for_runtimes_it_could_not_list(cx: &mut T
         "and the warning comes with them"
     );
     assert!(!app.shown(SWITCH_NOTHING_SELECTOR));
+}
+
+#[gpui::test]
+fn switching_never_promises_auto_stop_after_watchdog_is_cancelled(cx: &mut TestAppContext) {
+    use colab_playground_core::{CancelToken, backend::Backend as _};
+
+    let mut app = TestApp::new(cx);
+    let runtimes = app.mock.runtimes(&CancelToken::new()).unwrap().runtimes;
+    let a100 = runtimes
+        .iter()
+        .find(|r| r.id.name.as_deref() == Some("a100-7f3a"))
+        .unwrap()
+        .id
+        .clone();
+    let t4 = runtimes
+        .iter()
+        .find(|r| r.id.name.as_deref() == Some("t4-91c2"))
+        .unwrap()
+        .id
+        .clone();
+
+    // Cancel auto-stop on a100 while t4 keeps its armed watchdog.
+    app.mock
+        .cancel_auto_stop(&a100, &CancelToken::new())
+        .unwrap();
+    ask_to_switch(&mut app);
+    assert!(
+        app.shown(SWITCH_SESSIONS_WATCHED_SELECTOR),
+        "t4 still stops automatically"
+    );
+    assert!(app.shown(&switch_session_deadline_selector("t4-91c2")));
+    assert!(!app.shown(&switch_session_app_only_selector("t4-91c2")));
+    assert!(
+        app.shown(SWITCH_SESSIONS_UNWATCHED_SELECTOR),
+        "a100 is grouped as having no automatic stop"
+    );
+    assert!(app.shown(&switch_session_selector("a100-7f3a")));
+    assert!(
+        !app.shown(&switch_session_deadline_selector("a100-7f3a")),
+        "cancelled watchdog must not display a countdown"
+    );
+    assert!(!app.shown(&switch_session_app_only_selector("a100-7f3a")));
+
+    // Cancel auto-stop on the remaining managed session too.
+    app.click("dialog-cancel");
+    app.mock.cancel_auto_stop(&t4, &CancelToken::new()).unwrap();
+    ask_to_switch(&mut app);
+    assert!(
+        !app.shown(SWITCH_SESSIONS_WATCHED_SELECTOR),
+        "auto-stop heading disappears when no watchdog is armed"
+    );
+    assert!(app.shown(SWITCH_SESSIONS_UNWATCHED_SELECTOR));
+    assert!(!app.shown(&switch_session_deadline_selector("a100-7f3a")));
+    assert!(!app.shown(&switch_session_deadline_selector("t4-91c2")));
+}
+
+#[gpui::test]
+fn switching_groups_app_only_auto_stop_as_watched_and_notes_app_must_stay_open(
+    cx: &mut TestAppContext,
+) {
+    let mut app = TestApp::new(cx);
+    app.go(Route::Sessions);
+    app.click(&cancel_auto_stop_selector("a100-7f3a"));
+    app.click(CANCEL_AUTO_STOP_CONFIRM);
+    app.fail(|f| f.watchdog_restart_fails = true);
+    app.click(&set_auto_stop_selector("a100-7f3a"));
+
+    ask_to_switch(&mut app);
+    assert!(app.shown(SWITCH_SESSIONS_WATCHED_SELECTOR));
+    assert!(
+        !app.shown(SWITCH_SESSIONS_UNWATCHED_SELECTOR),
+        "app-side runtime limit still stops the session while the app stays open"
+    );
+    assert!(app.shown(&switch_session_deadline_selector("a100-7f3a")));
+    assert!(
+        app.shown(&switch_session_app_only_selector("a100-7f3a")),
+        "app-only limit notes that it applies only while the app is open"
+    );
+    assert!(app.shown(&switch_session_deadline_selector("t4-91c2")));
+    assert!(
+        !app.shown(&switch_session_app_only_selector("t4-91c2")),
+        "armed watchdog is not marked app-only"
+    );
+
+    // Cancel auto-stop on t4 so both groups appear alongside the app-only session.
+    app.click("dialog-cancel");
+    app.go(Route::Sessions);
+    app.click(&cancel_auto_stop_selector("t4-91c2"));
+    app.click(CANCEL_AUTO_STOP_CONFIRM);
+    ask_to_switch(&mut app);
+    assert!(app.shown(SWITCH_SESSIONS_WATCHED_SELECTOR));
+    assert!(app.shown(&switch_session_deadline_selector("a100-7f3a")));
+    assert!(app.shown(&switch_session_app_only_selector("a100-7f3a")));
+    assert!(app.shown(SWITCH_SESSIONS_UNWATCHED_SELECTOR));
+    assert!(app.shown(&switch_session_selector("t4-91c2")));
+    assert!(!app.shown(&switch_session_deadline_selector("t4-91c2")));
+    assert!(!app.shown(&switch_session_app_only_selector("t4-91c2")));
 }
