@@ -284,8 +284,9 @@ pub struct TrackedSession {
     pub watchdog: Option<WatchdogInfo>,
     #[serde(default)]
     pub stopped: Option<StopRecord>,
-    /// The account's burn rate at the last reading where this session was
-    /// the account's only runtime: what its hardware burns, not an estimate.
+    /// The account's burn rate while this session was the account's only
+    /// runtime, read once that rate had held ([`crate::usage::MEASURE_HOLD`]):
+    /// what its hardware burns, not an estimate.
     #[serde(default)]
     pub measured_rate: Option<RateReading>,
     /// When the app connected the user's Google Drive to it, which stays connected until the

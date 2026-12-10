@@ -45,23 +45,10 @@ pub struct Usage {
     pub assignments: u32,
 }
 
-impl Usage {
-    /// The session this reading measures: the only managed session of an
-    /// account with a single runtime burns the whole account rate. `None`
-    /// while nothing burns (the account rate can lag behind a new runtime).
-    pub fn sole_session<'a>(&self, live: &'a BTreeSet<String>) -> Option<&'a str> {
-        let burning = self.rate_cu_per_hour.is_finite() && self.rate_cu_per_hour > NO_RATE;
-        if self.assignments != 1 || live.len() != 1 || !burning {
-            return None;
-        }
-        live.first().map(String::as_str)
-    }
-}
-
 /// What users who measured this hardware published as its burn rate (CU/h),
 /// for hardware the app has not measured itself. Colab publishes no rates and
 /// changes them, so this is only where the figure starts: a reading of the
-/// app's own replaces it ([`Usage::sole_session`]). `vram_gib` is the card's
+/// app's own replaces it ([`MeasurementUpdate`]). `vram_gib` is the card's
 /// size where the accelerator comes in several ([`HardwareRate::vram_gib`]).
 ///
 /// From the table measured at
@@ -693,17 +680,6 @@ mod tests {
             ..Defaults::default()
         };
         assert!(poll_due(Some(t(0)), t(5), true, &fast));
-    }
-
-    #[test]
-    fn a_reading_measures_the_only_runtime_of_an_account() {
-        let one = set(&["s1"]);
-        assert_eq!(u(50.0, 4.82, 1).sole_session(&one), Some("s1"));
-        // A runtime the app does not manage, a second session, or no rate yet.
-        assert_eq!(u(50.0, 6.58, 2).sole_session(&one), None);
-        assert_eq!(u(50.0, 6.58, 2).sole_session(&set(&["s1", "s2"])), None);
-        assert_eq!(u(50.0, 0.0, 1).sole_session(&one), None);
-        assert_eq!(u(50.0, 4.82, 1).sole_session(&set(&[])), None);
     }
 
     #[test]
