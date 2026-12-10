@@ -303,6 +303,13 @@ fn a_runtime_alone_on_its_account_measures_its_hardware() {
     assert!(m.measured_rates().is_empty());
     let t4 = start(Accelerator::T4);
     m.refresh_usage(&[], &nc()).unwrap();
+    assert_eq!(
+        rate(Accelerator::T4),
+        None,
+        "a first reading has not held for MEASURE_HOLD yet"
+    );
+    clock.advance(crate::usage::MEASURE_HOLD);
+    m.refresh_usage(&[], &nc()).unwrap();
     let measured = rate(Accelerator::T4).unwrap();
     assert_eq!(measured.cu_per_hour, mock_rate(Accelerator::T4));
     // A guard round reads usage too, and keeps what it measured.
@@ -318,7 +325,7 @@ fn a_runtime_alone_on_its_account_measures_its_hardware() {
     assert_eq!(rate(Accelerator::T4), before);
     assert_eq!(rate(Accelerator::A100), None);
 
-    // The stopped session's reading stays; the one left alone is measured.
+    // The stopped session's reading stays; the one left alone is measured once held.
     let t4 = m
         .runtimes(&nc())
         .unwrap()
@@ -328,6 +335,9 @@ fn a_runtime_alone_on_its_account_measures_its_hardware() {
         .unwrap();
     m.stop_session(&t4.id, StopOptions::default(), &nc())
         .unwrap();
+    m.guard_poll(&nc()).unwrap();
+    assert_eq!(rate(Accelerator::A100), None);
+    clock.advance(crate::usage::MEASURE_HOLD);
     m.guard_poll(&nc()).unwrap();
     assert_eq!(rate(Accelerator::T4), before);
     assert_eq!(

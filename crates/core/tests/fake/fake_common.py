@@ -180,7 +180,7 @@ def account_state(s, name):
 
 def usage_of(s, name):
     a = account_state(s, name)
-    rate = sum(RATES.get(x["accelerator"], 1.0) for x in a["assignments"].values())
+    rate = a["rate"] if "rate" in a else sum(RATES.get(x["accelerator"], 1.0) for x in a["assignments"].values())
     return {"currentBalance": a["balance"], "consumptionRateHourly": rate, "assignmentsCount": len(a["assignments"])}
 
 

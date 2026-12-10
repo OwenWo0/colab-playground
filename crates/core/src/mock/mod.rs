@@ -40,7 +40,7 @@ use crate::provision;
 use crate::quant::{GgufFile, GgufListing, group};
 use crate::sessions::{Accelerator, Ledger, RunRecord, StopReason, TrackedSession, WatchdogInfo};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelState};
-use crate::usage::{AccountUsage, RateReading, Usage};
+use crate::usage::{AccountUsage, Usage};
 
 use provisioning::MockOps;
 
@@ -437,16 +437,8 @@ impl World {
         let entry = self.usage.entry(id.clone()).or_default();
         match (fails, reading) {
             (false, Some(u)) => {
-                entry.record_success(u, now, &live, verified);
-                if verified && let Some(name) = u.sole_session(&live) {
-                    let reading = RateReading {
-                        cu_per_hour: u.rate_cu_per_hour,
-                        at: now,
-                    };
-                    let _ = self
-                        .ledger
-                        .update(id, name, |e| e.measured_rate = Some(reading));
-                }
+                let update = entry.record_success(u, now, &live, verified);
+                entry.apply_measured_rate(&mut self.ledger, id, update);
             }
             _ => entry.record_failure(
                 Error::new(ErrorKind::Http).detail("simulated usage failure"),
