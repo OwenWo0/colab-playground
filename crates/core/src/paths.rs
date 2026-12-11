@@ -84,21 +84,6 @@ impl DataLayout {
         self.local.join("outside.json")
     }
 
-    /// `<local>/plugins/`: user-installed plugins, one directory per id.
-    pub fn plugins_dir(&self) -> PathBuf {
-        self.local.join("plugins")
-    }
-
-    /// `<local>/plugins.json`: enabled/disabled flags.
-    pub fn plugins_json(&self) -> PathBuf {
-        self.local.join("plugins.json")
-    }
-
-    /// `<local>/staging/`: temporary plugin checkouts.
-    pub fn staging_dir(&self) -> PathBuf {
-        self.local.join("staging")
-    }
-
     /// `<host>/accounts/<id>/sessions.json`: the account's `--config` state file.
     pub fn account_state(&self, id: &AccountId) -> HostPath {
         self.host

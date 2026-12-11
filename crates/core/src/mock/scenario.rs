@@ -8,8 +8,6 @@ use crate::clock::{Clock, ManualClock, SystemClock};
 use crate::defaults::Defaults;
 use crate::sessions::Accelerator;
 
-use super::{LEFT_RUNNING_SESSION, LLAMA_CPP};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MockLoginFailure {
     CancelledBeforeUrl,
@@ -45,8 +43,6 @@ pub struct MockFailures {
     pub a100_vram_sequence: Vec<u32>,
     /// The first N tunnel connections fail with HTTP 429 (`u32::MAX`: always).
     pub ssh_busy_attempts: u32,
-    /// A plugin run fails at this stage id.
-    pub plugin_fail_stage: Option<String>,
     /// Code run on a runtime prints a traceback and exits with code 1 when it ends.
     pub code_fails: bool,
     /// Usage fetches fail (snapshots turn stale).
@@ -89,18 +85,10 @@ pub struct MockFailures {
     pub update_relaunch_fails: bool,
     /// `switch_impact` cannot list the unmanaged runtimes either.
     pub runtimes_listing_fails: bool,
-    /// The plugins directory holds [`UNLOADABLE_PLUGIN`], a folder whose manifest is for a newer
-    /// `api` than this build. Applied at construction and whenever the switch changes.
-    ///
-    /// [`UNLOADABLE_PLUGIN`]: super::UNLOADABLE_PLUGIN
-    pub plugin_unloadable: bool,
     /// Accounts (by email) whose runtimes cannot be listed: listings leave their runtimes out
     /// and report each account in `RuntimesView::errors`. Leaving such an account affects
     /// `switch_impact` as `runtimes_listing_fails` does.
     pub unlisted_accounts: Vec<String>,
-    /// Colab does not get the first consent a run connecting Google Drive asks for, so the run
-    /// asks again.
-    pub drive_consent_missed: bool,
 }
 
 impl Default for MockFailures {
@@ -118,7 +106,6 @@ impl Default for MockFailures {
             unavailable_requests: 0,
             a100_vram_sequence: vec![40_960, 81_920],
             ssh_busy_attempts: 0,
-            plugin_fail_stage: None,
             code_fails: false,
             usage_fetch_fails: false,
             unadopted_slot: false,
@@ -133,9 +120,7 @@ impl Default for MockFailures {
             update_relaunch: false,
             update_relaunch_fails: false,
             runtimes_listing_fails: false,
-            plugin_unloadable: false,
             unlisted_accounts: vec![],
-            drive_consent_missed: false,
         }
     }
 }
@@ -166,9 +151,6 @@ pub struct MockRuntime {
     pub accelerator: Accelerator,
     /// Tracked by the app (ledger entry with the default guard policy).
     pub managed: bool,
-    /// A plugin (by id) the app started on it before this launch, with the run's endpoints on
-    /// their default ports (managed runtimes only).
-    pub run: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,7 +170,6 @@ impl MockScenario {
             cli_name: None,
             accelerator,
             managed,
-            run: None,
         };
         MockScenario {
             accounts: vec![
@@ -221,7 +202,6 @@ impl MockScenario {
                 cli_name: Some("finetune".into()),
                 accelerator: Accelerator::T4,
                 managed: false,
-                run: None,
             },
             MockRuntime {
                 account: 0,
@@ -229,7 +209,6 @@ impl MockScenario {
                 cli_name: None,
                 accelerator: Accelerator::L4,
                 managed: false,
-                run: None,
             },
         ];
         s
@@ -243,21 +222,6 @@ impl MockScenario {
             }],
             runtimes: vec![],
         }
-    }
-
-    /// One account with an A100 session the app started for a deployment of the bundled
-    /// plugin before it was last closed: the deployment is picked up again on start.
-    pub fn left_running() -> Self {
-        let mut scenario = Self::single();
-        scenario.runtimes.push(MockRuntime {
-            account: 0,
-            name: Some(LEFT_RUNNING_SESSION.into()),
-            cli_name: None,
-            accelerator: Accelerator::A100,
-            managed: true,
-            run: Some(LLAMA_CPP.into()),
-        });
-        scenario
     }
 
     /// No account yet (first run).

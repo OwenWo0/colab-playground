@@ -295,7 +295,6 @@ fn code_is_refused_on_a_runtime_the_app_cannot_reach_by_name(cx: &mut TestAppCon
         cli_name: None,
         accelerator: Accelerator::A100,
         managed: false,
-        run: None,
     });
     let mut app = TestApp::with(
         cx,

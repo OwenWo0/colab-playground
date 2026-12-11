@@ -237,7 +237,6 @@ impl AppState {
                 } else {
                     state.accounts = Load::Idle;
                 }
-                state.load_plugins(cx);
             },
         );
         cx.notify();

@@ -165,7 +165,6 @@ type Inject = fn(&mut MockFailures);
 const SCENARIOS: &[(&str, StartWorld)] = &[
     ("demo", MockScenario::demo),
     ("single", MockScenario::single),
-    ("left-running", MockScenario::left_running),
     ("outside", MockScenario::outside),
     ("signed-out", MockScenario::signed_out),
 ];
@@ -195,9 +194,6 @@ const FAILURES: &[(&str, Inject)] = &[
         f.unavailable_requests = 3;
     }),
     ("ssh-busy", |f| f.ssh_busy_attempts = 1),
-    ("plugin-fails", |f| {
-        f.plugin_fail_stage = Some("download".into())
-    }),
     ("watchdog-restart-fails", |f| {
         f.watchdog_restart_fails = true
     }),
@@ -208,8 +204,6 @@ const FAILURES: &[(&str, Inject)] = &[
     ("update-unverified", |f| f.update_unverified = true),
     ("update-install-fails", |f| f.update_install_fails = true),
     ("runtimes-fail", |f| f.runtimes_listing_fails = true),
-    ("plugin-unloadable", |f| f.plugin_unloadable = true),
-    ("drive-consent-missed", |f| f.drive_consent_missed = true),
 ];
 
 #[cfg(feature = "mock")]

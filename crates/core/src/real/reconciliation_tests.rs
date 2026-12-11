@@ -24,8 +24,6 @@ fn entry(account: &AccountId, name: &str, endpoint: Option<&str>) -> TrackedSess
         watchdog: None,
         stopped: None,
         measured_rate: None,
-        drive_connected_at: None,
-        run: None,
     }
 }
 

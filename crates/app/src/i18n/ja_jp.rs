@@ -4,7 +4,6 @@ pub(super) const MESSAGES: Messages = &[
     (APP_NAME, "Colab Playground"),
     (NAV_OVERVIEW, "概要"),
     (NAV_SESSIONS, "セッション"),
-    (NAV_PLUGINS, "プラグイン"),
     (NAV_ACCOUNTS, "アカウント"),
     (NAV_SETTINGS, "設定"),
     (SHELL_ACCOUNT_SIGNED_OUT, "未ログイン"),
@@ -34,10 +33,6 @@ pub(super) const MESSAGES: Messages = &[
     (
         SESSIONS_EMPTY_BODY,
         "セッションを開始すると、CPU・GPU・TPU ランタイムを利用できます。保存済みのすべてのアカウントのランタイムが、ブラウザーで開いたものも含めてここに表示されます。",
-    ),
-    (
-        PLUGINS_SUBTITLE,
-        "Colab ランタイムで実行するスクリプト（llama.cpp サーバーなど）。",
     ),
     (
         ACCOUNTS_SUBTITLE,
@@ -675,23 +670,9 @@ pub(super) const MESSAGES: Messages = &[
         ERR_ORPHAN_SUSPECTED,
         "ランタイムがまだ実行中で、課金が続いている可能性があります。",
     ),
-    (ERR_MANIFEST_INVALID, "プラグインの説明ファイルが無効です。"),
-    (
-        ERR_PLUGIN_EXISTS,
-        "このプラグインはすでにインストールされています。",
-    ),
-    (
-        ERR_PLUGIN_NOT_FOUND,
-        "そのプラグインはインストールされていません。",
-    ),
-    (ERR_PLUGIN_RUN_FAILED, "プラグインがエラーで停止しました。"),
     (
         ERR_CODE_FAILED,
         "コードが失敗しました。終了コードが 0 以外だったか、ランタイム上の何かによって終了されました。",
-    ),
-    (
-        ERR_GIT_FAILED,
-        "Git リポジトリをダウンロードできませんでした。",
     ),
     (
         ERR_INSTALL_FAILED,
@@ -746,13 +727,9 @@ pub(super) const MESSAGES: Messages = &[
         "繰り返し発生する場合は、下の詳細を添えて報告してください。",
     ),
     // Batch 2: actions
-    (ACTION_BACK, "戻る"),
     (ACTION_CLEAR, "クリア"),
-    (ACTION_DELETE, "削除"),
     (ACTION_HIDE, "非表示"),
     (ACTION_OPEN_BROWSER, "ブラウザーで開く"),
-    (ACTION_REMOVE, "削除"),
-    (ACTION_SAVE, "保存"),
     (ACTION_SHOW, "表示"),
     (
         ACCOUNT_CHANGE_BLOCKED,
@@ -993,7 +970,6 @@ pub(super) const MESSAGES: Messages = &[
     (TUNNEL_UP, "接続済み"),
     (TUNNEL_UP_UNHEALTHY, "接続済み、応答なし"),
     (TUNNEL_RECONNECTING, "再接続中（{n}）"),
-    (TUNNEL_RECONNECTING_SHORT, "再接続中"),
     (TUNNEL_FAILED, "失敗"),
     (TUNNEL_STOPPED, "閉じました"),
     // Quit
@@ -1015,7 +991,6 @@ pub(super) const MESSAGES: Messages = &[
         "{count} 件のランタイムには自動停止がなく、停止されるまで課金が続きます。",
     ),
     (QUIT_PROVISIONING, "ランタイムを開始しています。"),
-    (QUIT_RUNNING_PLUGIN, "デプロイを実行中です。"),
     (
         QUIT_UNKNOWN,
         "確認できなかったアカウントがあるため、ほかにも実行中のものがある可能性があります。",
@@ -1029,209 +1004,8 @@ pub(super) const MESSAGES: Messages = &[
     (QUIT_LEAVE, "実行したまま終了"),
     (QUIT_STOP_ALL, "すべて停止して終了"),
     // Plugins
-    (PLUGINS_LOADING, "プラグインを読み込んでいます…"),
-    (PLUGIN_BUILT_IN, "組み込み"),
-    (PLUGIN_OFF, "無効"),
-    (PLUGIN_UNLOADABLE, "読み込み失敗"),
-    (PLUGIN_ENABLED, "有効"),
-    (PLUGIN_ON_OVERVIEW, "概要に表示"),
-    (PLUGIN_OPEN, "開く"),
-    (
-        PLUGIN_BUILT_IN_REMOVE,
-        "組み込みプラグインは無効にできますが、削除はできません。",
-    ),
-    (PLUGIN_VERSION_SHORT, "v{version}"),
-    (PLUGIN_INSTALL_TITLE, "プラグインをインストール"),
-    (
-        PLUGIN_INSTALL_HINT,
-        "このコンピューター上のフォルダーまたは Git URL からインストールします。何をするプラグインかは、インストールする前に確認できます。",
-    ),
-    (PLUGIN_COMMUNITY, "コミュニティプラグイン"),
-    (PLUGIN_SOURCE, "フォルダーまたは Git URL"),
-    (
-        PLUGIN_SOURCE_PLACEHOLDER,
-        "フォルダーのパスまたは https://github.com/…",
-    ),
-    (PLUGIN_CHECK, "確認"),
-    (PLUGIN_CHECKING, "プラグインを確認しています…"),
-    (PLUGIN_VERSION, "バージョン"),
-    (PLUGIN_FROM, "入手元"),
-    (PLUGIN_SCRIPT, "スクリプト"),
-    (PLUGIN_SCRIPT_VALUE, "{file}（{size}）"),
-    (PLUGIN_ASKS, "入力項目"),
-    (PLUGIN_INPUT_SECRET, "{name}（秘密）"),
-    (PLUGIN_RECEIVES, "渡される情報"),
-    (PLUGIN_RECEIVES_NOTHING, "フォームに入力した内容のみ"),
-    (
-        PLUGIN_NEEDS_HF_TOKEN,
-        "保存済みの Hugging Face トークン（保存されている場合）",
-    ),
-    (PLUGIN_OFFERS, "提供するもの"),
-    (
-        PLUGIN_RUNS_ON_RUNTIME,
-        "開始すると、そのスクリプトは有料の Colab ランタイム上で実行され、コンピューティング ユニットを消費します。このコンピューターでは何も実行されません。",
-    ),
-    (
-        PLUGIN_REPLACES,
-        "インストール済みのバージョン {version} を置き換えます。",
-    ),
-    (PLUGIN_INSTALL_ACTION, "インストール"),
-    (PLUGIN_INSTALLED, "「{name}」をインストールしました"),
-    (PLUGIN_REMOVE_TITLE, "「{name}」を削除しますか？"),
-    (
-        PLUGIN_REMOVE_BODY,
-        "そのファイルはこのコンピューターから削除されます。このプラグインが開始したランタイムには影響しません。",
-    ),
-    (PLUGIN_REMOVED, "「{name}」を削除しました"),
-    (HF_TOKEN_TITLE, "Hugging Face トークン"),
-    (
-        HF_TOKEN_HINT,
-        "非公開のモデルやアクセス制限のあるモデルに使います。システムのキーリングに保存され、二度と表示されません。",
-    ),
-    (HF_TOKEN_FIELD, "トークン"),
-    (HF_TOKEN_PLACEHOLDER, "hf_…"),
-    (HF_TOKEN_STORED, "保存済み"),
-    (HF_TOKEN_NONE, "未保存"),
-    (HF_TOKEN_UNKNOWN, "確認できません"),
-    (HF_TOKEN_SAVED, "トークンを保存しました"),
-    (HF_TOKEN_DELETED, "トークンを削除しました"),
     // Run form and run view
-    (RUN_INPUTS, "今回の実行の設定"),
-    (
-        RUN_SECRET_NOTE,
-        "今回の実行に限りランタイムへ送信されます。保存されないため、次回もう一度入力を求められます。",
-    ),
-    (
-        RUN_HF_TOKEN_SENT,
-        "保存済みの Hugging Face トークンがランタイムに渡されます。",
-    ),
-    (
-        RUN_HF_TOKEN_NONE,
-        "Hugging Face トークンは保存されていません。公開モデルはトークンなしで使用できます。",
-    ),
-    (RUN_TARGET, "実行先"),
-    (
-        RUN_TARGET_HINT,
-        "下のオプションで作成する新しいセッション、またはすでに実行中のセッション。",
-    ),
-    (RUN_TARGET_NEW, "新しいセッション"),
-    (
-        RUN_TARGET_ENDED,
-        "{name} は終了しました。このままデプロイすると新しいセッションが開始され、課金されます。",
-    ),
-    (
-        RUN_TARGET_OTHER_ACCOUNT,
-        "{name} は使用中のアカウントではなく、別のアカウントにあります。このままデプロイすると新しいセッションが開始され、課金されます。",
-    ),
-    (
-        RUN_EXISTING_NOTE,
-        "そのセッション上でそのまま実行されます。制限と自動停止は現在の設定のまま変わりません。",
-    ),
-    (RUN_STOP_ON_FAILURE, "失敗したら新しいセッションを停止"),
-    (
-        RUN_STOP_ON_FAILURE_ON,
-        "いずれかの段階が失敗すると、今回の実行のために開始したセッションは停止され、課金が終了します。",
-    ),
-    (
-        RUN_STOP_ON_FAILURE_OFF,
-        "いずれかの段階が失敗しても、調査できるようにセッションは実行を続けます（課金も続きます）。",
-    ),
-    (RUN_START, "デプロイ"),
-    (RUN_START_NOTE, "課金はランタイムの開始時に始まります。"),
-    (RUN_SUBTITLE, "開始しています…"),
-    (RUN_ON_SESSION, "実行先：{name}"),
-    (RUN_PROVISIONING, "ランタイムを取得"),
-    (RUN_STAGES, "進行状況"),
-    (RUN_LOG, "ログ"),
-    (
-        RUN_LOG_SKIPPED,
-        "ログの一部はここに表示されていません。スクリプトの書き込みがアプリの読み取りより速かったためです。ログ全体はランタイムの {path} にあります。",
-    ),
-    (
-        RUN_LOG_WITHHELD,
-        "ここにはログを表示しません。このデプロイに渡した秘密の値をランタイムが把握しておらず、隠せないためです。ログ全体はランタイムの {path} にあります。",
-    ),
-    (RUN_OUTPUTS, "詳細"),
-    (RUN_READY, "準備ができました。アドレスは下にあります。"),
-    (RUN_FAILED, "デプロイに失敗しました"),
-    (RUN_CANCELLED, "キャンセルしました。"),
-    (
-        RUN_SESSION_STOPPED,
-        "このデプロイのために開始したランタイムは停止され、課金は終了しました。",
-    ),
-    (
-        RUN_CHECKING,
-        "そのランタイムがまだ実行中かを確認しています…",
-    ),
-    (
-        RUN_SESSION_UNKNOWN,
-        "そのランタイムがまだ実行中かを確認できませんでした。「セッション」で確認してください。",
-    ),
-    (
-        RUN_SESSION_BILLING,
-        "ランタイムはまだ実行中で、課金が続いています。",
-    ),
-    (RUN_NO_SESSION, "ランタイムは開始されませんでした。"),
-    (RUN_AGAIN, "もう一度実行"),
-    (
-        RUN_CANCEL_NOTE_NEW,
-        "キャンセルすると、このデプロイのために開始したランタイムも停止します。",
-    ),
-    (
-        RUN_CANCEL_NOTE_EXISTING,
-        "キャンセルするとスクリプトは停止しますが、セッションは実行を続けます。",
-    ),
-    (RUN_READY_TOAST, "「{name}」の準備ができました"),
-    (
-        RUN_REATTACHED_TOAST,
-        "{session} に再接続しました：「{name}」",
-    ),
-    (RUN_BANNER_RUNNING, "「{name}」を実行しています。"),
-    (RUN_BANNER_READY, "「{name}」の準備ができました。"),
-    (RUN_BANNER_FAILED, "「{name}」は失敗しました。"),
-    (RUN_BANNER_CANCELLED, "「{name}」はキャンセルされました。"),
-    (ENDPOINT_FORWARD, "このコンピューターに転送"),
-    (ENDPOINT_HEALTHY, "応答あり"),
-    (ENDPOINT_UNHEALTHY, "応答なし"),
-    (ENDPOINT_NOT_FORWARDED, "未転送"),
-    (ENDPOINT_CURL, "試してみる"),
-    (
-        ENDPOINT_CURL_KEY,
-        "API キーを設定した場合は、先にそれを API_KEY に入れてください。",
-    ),
-    (HF_SEARCH, "Hugging Face を検索"),
-    (HF_SEARCH_PLACEHOLDER, "モデル名（例：qwen3）"),
-    (HF_SEARCH_ACTION, "検索"),
-    (HF_LIST_FILES, "ファイルを確認"),
-    (HF_SEARCHING, "検索しています…"),
-    (HF_NO_RESULTS, "GGUF モデルが見つかりませんでした。"),
-    (HF_RESULT, "{downloads} 回ダウンロード"),
-    (
-        HF_RESULT_GATED,
-        "{downloads} 回ダウンロード · アクセス申請が必要",
-    ),
-    (HF_LISTING, "ファイルを一覧表示しています…"),
-    (QUANT_FILES, "利用可能：{list}"),
-    (
-        QUANT_FITS,
-        "{gpu} GPU：{quant}、コンテキスト {ctx} トークン（≈ {estimate}）",
-    ),
-    (QUANT_NOTHING_FITS, "{gpu} GPU：収まる量子化がありません"),
-    (
-        QUANT_NO_GPU,
-        "GPU を選択すると、収まる量子化を確認できます。",
-    ),
-    (
-        QUANT_ESTIMATE_NOTE,
-        "推定値です。最終的な選択は、割り当てられた GPU に応じてランタイムが行います。",
-    ),
     // Overview quick deploy
-    (DEPLOY_TITLE, "クイックデプロイ"),
-    (
-        DEPLOY_SUBTITLE,
-        "ランタイムの開始から準備までを一度に行います。",
-    ),
-    (DEPLOY_ACTION, "デプロイ"),
     // Fix round
     (FMT_HOURS, "{h} 時間"),
     (FMT_DAYS, "{d} 日"),
@@ -1285,16 +1059,8 @@ pub(super) const MESSAGES: Messages = &[
     (PROV_RELEASED, "そのランタイムを停止しました"),
     (PROV_RETRIED, "{time}待ってから再試行しました"),
     (
-        QUANT_FITS_ASSUMED,
-        "{gpu} GPU：{quant}（≈ {estimate}。コンテキスト {ctx} トークンとしての推定値で、収まる場合、実行時にはモデル自体の最大値を使用します）",
-    ),
-    (
         SESSIONS_ESTIMATE_NOTE,
         "≈ の付いた値は推定値です。Colab が報告するのは各アカウントの合計だけなので、アプリがそれをそのアカウントのランタイムに割り振っています。",
-    ),
-    (
-        RUN_LIMIT_HINT,
-        "上ですでに実行中のセッションを選ぶか、1 件停止するか、設定で上限を引き上げてください。",
     ),
     (
         RUNTIME_AUTO_STOP_APP_ONLY,
@@ -1446,10 +1212,6 @@ pub(super) const MESSAGES: Messages = &[
         "ランタイムを開始しています。準備ができるまで待つかキャンセルしてから更新してください。",
     ),
     (
-        UPDATE_BLOCKED_RUN,
-        "デプロイを実行中です。準備ができるまで待つかキャンセルしてから更新してください。",
-    ),
-    (
         UPDATE_BLOCKED_SIGN_IN,
         "アカウントを追加しています。完了するかキャンセルしてから更新してください。",
     ),
@@ -1561,56 +1323,6 @@ pub(super) const MESSAGES: Messages = &[
     ),
     (SETTINGS_SPONSOR, "GitHub でスポンサーになる"),
     (
-        PLUGIN_NEEDS_DRIVE,
-        "Google ドライブ（デプロイ時に接続した場合）",
-    ),
-    (RUN_DRIVE_TITLE, "Google ドライブ"),
-    (RUN_DRIVE_SWITCH, "Google ドライブを接続"),
-    (
-        RUN_DRIVE_ON,
-        "プラグインの開始前に、ブラウザーでアクセスを許可します。ランタイムが停止するまで、その上のすべてのコード（このプラグインを含む）が、ドライブ内のすべてを読み取り、変更し、削除できます。",
-    ),
-    (
-        RUN_DRIVE_ON_CONNECTED,
-        "このセッションにはドライブが接続済みのため、その後に切断されていなければ、プラグインは改めて確認せずにフォルダーを受け取ります。",
-    ),
-    (
-        RUN_DRIVE_OFF,
-        "プラグインは Google ドライブなしで実行されます。",
-    ),
-    (
-        RUN_DRIVE_OFF_CONNECTED,
-        "このセッションにはドライブが接続済みのため、オフにしてもプラグインはドライブにアクセスできます。",
-    ),
-    (
-        RUN_TARGET_DRIVE,
-        "{name} には Google ドライブが接続されています。停止するまで、その上のすべてのコード（このプラグインを含む）が、ドライブ内のすべてを読み取り、変更し、削除できます。",
-    ),
-    (RUN_DRIVE_CONNECTING, "Google ドライブを接続しています…"),
-    (
-        RUN_DRIVE_CONSENT,
-        "認証ページを開いて {email} としてアクセスを許可してから、ここに戻って「続行」をクリックしてください。Colab が待つのは約 2 分です。",
-    ),
-    (
-        RUN_DRIVE_MISSED,
-        "Colab はドライブへのアクセス権を受け取れませんでした。認証ページで {email} としてアクセスを許可してから、「続行」をクリックしてください。",
-    ),
-    (RUN_DRIVE_OPEN, "認証ページを開く"),
-    (RUN_DRIVE_CONTINUE, "続行"),
-    (
-        RUN_DRIVE_CONNECTED,
-        "ランタイムが停止するまで接続されています。プラグインは {folder} でファイルを見つけます。",
-    ),
-    (RUNTIME_DRIVE, "ドライブ接続中"),
-    (
-        RUNTIME_DRIVE_HINT,
-        "このランタイムには、停止するまで Google ドライブが接続されています。その上のすべてのコードが、ドライブ内のすべてを読み取り、変更し、削除できます。",
-    ),
-    (
-        ERR_DRIVE_NOT_CONNECTED,
-        "Google ドライブを接続できませんでした。",
-    ),
-    (
         ERR_ACCELERATOR_UNAVAILABLE,
         "Colab には今、このハードウェアの空きがありません。",
     ),
@@ -1680,7 +1392,6 @@ pub(super) const MESSAGES: Messages = &[
     (NOTIFY_READY_BODY, "{name} の準備ができました（{hardware}）。"),
     (NOTIFY_FAILED_TITLE, "Colab 起動失敗"),
     (NOTIFY_FAILED_BODY, "{name}：{why}"),
-    (NOTIFY_RUN_READY_TITLE, "Colab デプロイ準備完了"),
     (RUNTIME_METRIC_GPU, "VRAM {used} / {total}"),
     (RUNTIME_METRIC_GPU_UTIL, "VRAM {used} / {total}（{util}%）"),
     (RUNTIME_METRIC_RAM, "RAM {used} / {total}"),

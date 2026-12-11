@@ -337,8 +337,6 @@ impl AppState {
     pub fn update_block(&self) -> Option<&'static str> {
         if self.is_provisioning() {
             Some(keys::UPDATE_BLOCKED_PROVISION)
-        } else if self.ops.is_running(Op::PluginRun) {
-            Some(keys::UPDATE_BLOCKED_RUN)
         } else if self.login_flow.is_some()
             || self.ops.is_running(Op::Login)
             || self.ops.is_running(Op::LoginRollback)

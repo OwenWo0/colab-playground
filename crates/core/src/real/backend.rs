@@ -1,7 +1,6 @@
 //! [`Backend`] through the Colab CLI, the helper and the host.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::accounts::{Account, AccountId, AccountsView, RemoteAssignment};
@@ -10,24 +9,17 @@ use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
 use crate::error::{Error, ErrorKind, Result};
-use crate::hf::{HfClient, HfModel};
 use crate::host::{ConfiguredProbe, Host, Line, LineAction, ProbeReport, ScriptRequest, tail};
-use crate::plugins::{
-    Capability, PluginInfo, PluginList, PluginOrigin, PluginPreview, clone_git, discard_preview,
-    resolve_endpoints, resolve_inputs,
-};
 use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
-use crate::quant::GgufListing;
-use crate::sessions::{HardwareRate, RunRecord, StopReason, TrackedSession};
+use crate::sessions::{HardwareRate, TrackedSession};
 use crate::tunnel::{TunnelCtx, TunnelEvent, TunnelId, TunnelInfo, TunnelSpec};
 use crate::updater::{self, Installed, SelfUpdate, UpdateProgress};
 use crate::usage::{
     UnmanagedRateInput, estimate_unmanaged_rates, estimate_unmanaged_spend, poll_due,
 };
-use crate::vm::{self};
+use crate::vm;
 use crate::watchdog;
 
-use super::runs::ends_run;
 use super::slot::slot_write;
 use super::{Inner, RealBackend, SLOT_TIMEOUT};
 
@@ -704,62 +696,6 @@ impl Backend for RealBackend {
         self.inner.tunnels.list()
     }
 
-    fn plugins(&self) -> Result<PluginList> {
-        self.inner.st().plugins.refresh()
-    }
-
-    fn plugin_run_template(&self, plugin: &str) -> Result<PluginRunSpec> {
-        let st = self.inner.st();
-        let mut taken = st.ledger.names();
-        taken.extend(st.starting.iter().cloned());
-        st.plugins.run_template(plugin, &st.defaults, &taken)
-    }
-
-    fn inspect_plugin_folder(&self, path: &Path) -> Result<PluginPreview> {
-        let staging = self.inner.local_layout().staging_dir();
-        self.inner.st().plugins.inspect_folder(
-            path,
-            &staging,
-            PluginOrigin::Folder {
-                path: path.display().to_string(),
-            },
-        )
-    }
-
-    fn inspect_plugin_git(&self, url: &str, cancel: &CancelToken) -> Result<PluginPreview> {
-        let staging = self.inner.local_layout().staging_dir();
-        let dir = clone_git(url, &staging, cancel)?;
-        let r = self.inner.st().plugins.inspect_folder(
-            &dir,
-            &staging,
-            PluginOrigin::Git {
-                url: url.to_owned(),
-            },
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        r
-    }
-
-    fn install_plugin(&self, preview: &PluginPreview) -> Result<PluginInfo> {
-        self.inner.st().plugins.install(preview)
-    }
-
-    fn discard_plugin_preview(&self, preview: &PluginPreview) {
-        discard_preview(preview);
-    }
-
-    fn set_plugin_enabled(&self, id: &str, enabled: bool) -> Result<()> {
-        self.inner.st().plugins.set_enabled(id, enabled)
-    }
-
-    fn remove_plugin(&self, id: &str) -> Result<()> {
-        self.inner.st().plugins.remove(id)
-    }
-
-    fn remove_failed_plugin(&self, folder: &str) -> Result<()> {
-        self.inner.st().plugins.remove_failed(folder)
-    }
-
     fn start_code(
         &self,
         target: &RuntimeRef,
@@ -813,203 +749,6 @@ impl Backend for RealBackend {
             .get("signalled")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false))
-    }
-
-    fn run_plugin(
-        &self,
-        spec: PluginRunSpec,
-        events: Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<PluginRunOutcome> {
-        let plugin = self.inner.st().plugins.enabled_plugin(&spec.plugin)?;
-        let manifest = &plugin.manifest;
-        let resolved = resolve_inputs(manifest, &spec.inputs)?;
-        let endpoints = resolve_endpoints(manifest, &resolved.values)?;
-        let mut env = resolved.env.clone();
-        let mut secrets = resolved.secrets.clone();
-        let mut secret_keys: Vec<String> = manifest
-            .inputs
-            .iter()
-            .filter(|i| i.kind == crate::plugins::InputKind::Secret)
-            .map(|i| i.env_key())
-            .collect();
-        let helper = self.inner.helper()?;
-        for need in &manifest.needs {
-            let Some(name) = need.secret_name() else {
-                continue;
-            };
-            if let Ok(Some(v)) = helper.secret_get(name, cancel) {
-                env.push((need.env_key().to_owned(), v.clone()));
-                secret_keys.push(need.env_key().to_owned());
-                secrets.push(v);
-            }
-        }
-        let drive = spec.drive && manifest.needs.contains(&Capability::Drive);
-        // Names only (no values): lets the VM-side poll scrub these values.
-        env.push((vm::ENV_SECRET_KEYS.to_owned(), secret_keys.join(",")));
-        let account = self
-            .inner
-            .active(cancel)?
-            .ok_or_else(|| Error::new(ErrorKind::NoActiveAccount))?;
-        let (session, provisioned) = match &spec.target {
-            RunTarget::Existing { name } => (name.clone(), false),
-            RunTarget::Provision(p) => (provision_for_run(self, p.clone(), &events, cancel)?, true),
-        };
-        let target = |inner: &Inner| -> RuntimeRef {
-            let endpoint = inner
-                .st()
-                .ledger
-                .live(&account, &session)
-                .and_then(|e| e.endpoint.clone())
-                .unwrap_or_default();
-            RuntimeRef {
-                account: account.clone(),
-                endpoint,
-                name: Some(session.clone()),
-            }
-        };
-        let connected = if drive {
-            self.connect_drive(&account, &session, &events, cancel)
-                .map(Some)
-        } else {
-            Ok(None)
-        };
-        let record = RunRecord {
-            plugin: manifest.id.clone(),
-            run_id: make_run_id(&manifest.id),
-            started_at: self.inner.now(),
-            endpoints,
-            provisioned,
-            stop_on_failure: spec.stop_on_failure,
-            secrets: !secrets.is_empty(),
-        };
-        let result = connected.and_then(|folder| {
-            env.extend(folder.map(|f| (Capability::Drive.env_key().to_owned(), f)));
-            self.run_on(
-                &plugin, &account, &session, env, &secrets, &record, &events, cancel,
-            )
-        });
-        if let Err(e) = &result {
-            if ends_run(e) {
-                self.forget_run(&account, &session, &record.run_id);
-            }
-            // A cancelled run always gives back the runtime it provisioned.
-            if provisioned && (e.kind == ErrorKind::Cancelled || spec.stop_on_failure) {
-                let _ = self.inner.stop(
-                    &target(&self.inner),
-                    &StopOptions {
-                        reason: StopReason::Provision,
-                    },
-                    &CancelToken::new(),
-                );
-            }
-        }
-        result
-    }
-
-    fn reattach_run(
-        &self,
-        target: &RuntimeRef,
-        events: Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<PluginRunOutcome> {
-        let session = target_name(target)?;
-        let (record, saved) = {
-            let st = self.inner.st();
-            let record = st
-                .ledger
-                .live(&target.account, &session)
-                .and_then(|e| e.run.clone())
-                .ok_or_else(|| {
-                    Error::invalid("session", "no plugin run is recorded on it")
-                        .with("session", &session)
-                })?;
-            let saved: Vec<&'static str> = st
-                .plugins
-                .get(&record.plugin)
-                .map(|p| {
-                    p.manifest
-                        .needs
-                        .iter()
-                        .filter_map(|need| need.secret_name())
-                        .collect()
-                })
-                .unwrap_or_default();
-            (record, saved)
-        };
-        // The secrets the app keeps hide what the run prints here too. The ones typed into the
-        // run's form left with the app that started it: the runtime's kernel still hides them,
-        // and if it no longer can, nothing the script wrote is shown. (A Google Drive the run
-        // was given stays connected until the runtime stops: nothing to do for it here.)
-        let mut secrets = Vec::new();
-        if !saved.is_empty()
-            && let Ok(helper) = self.inner.helper()
-        {
-            for name in saved {
-                if let Ok(Some(v)) = helper.secret_get(name, cancel) {
-                    secrets.push(v);
-                }
-            }
-        }
-        let result = self
-            .inner
-            .cli_for(&target.account, cancel)
-            .and_then(|(_g, cli, state)| {
-                self.follow(
-                    &cli,
-                    &state,
-                    &target.account,
-                    &session,
-                    &record,
-                    &secrets,
-                    &events,
-                    cancel,
-                )
-            });
-        if !secrets.is_empty() {
-            self.scrub_history(&session, &secrets, &events);
-        }
-        // Only the run's own end stops anything: a runtime the app could not reach may well
-        // be running the script still.
-        if let Err(e) = &result
-            && ends_run(e)
-        {
-            self.forget_run(&target.account, &session, &record.run_id);
-            if record.provisioned && (e.kind == ErrorKind::Cancelled || record.stop_on_failure) {
-                let _ = self.inner.stop(
-                    target,
-                    &StopOptions {
-                        reason: StopReason::Provision,
-                    },
-                    &CancelToken::new(),
-                );
-            }
-        }
-        result
-    }
-
-    fn confirm_drive_access(&self, account: &AccountId, session: &str) -> Result<()> {
-        self.inner.drive_consents.confirm(account, session)
-    }
-
-    fn set_secret(&self, name: &str, value: &str, cancel: &CancelToken) -> Result<()> {
-        self.inner.helper()?.secret_set(name, value, cancel)
-    }
-
-    fn has_secret(&self, name: &str, cancel: &CancelToken) -> Result<bool> {
-        self.inner.helper()?.secret_has(name, cancel)
-    }
-
-    fn delete_secret(&self, name: &str, cancel: &CancelToken) -> Result<()> {
-        self.inner.helper()?.secret_delete(name, cancel)
-    }
-
-    fn hf_search(&self, query: &str, limit: u32, cancel: &CancelToken) -> Result<Vec<HfModel>> {
-        HfClient::new(self.inner.cfg.http.clone(), self.hf_token(cancel)).search(query, limit)
-    }
-
-    fn hf_files(&self, repo: &str, cancel: &CancelToken) -> Result<GgufListing> {
-        HfClient::new(self.inner.cfg.http.clone(), self.hf_token(cancel)).gguf_files(repo)
     }
 
     fn check_for_update(&self, cancel: &CancelToken) -> Result<crate::update::UpdateStatus> {

@@ -791,7 +791,6 @@ fn the_guard_keeps_watching_an_account_whose_runtimes_could_not_be_listed(cx: &m
             cli_name: None,
             accelerator: Accelerator::A100,
             managed: true,
-            run: None,
         }],
     };
     let mut app = TestApp::scenario(cx, scenario);

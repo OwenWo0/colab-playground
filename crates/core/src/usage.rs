@@ -1381,8 +1381,6 @@ mod tests {
                 watchdog: None,
                 stopped: None,
                 measured_rate: None,
-                drive_connected_at: None,
-                run: None,
             })
             .unwrap();
 
@@ -1431,8 +1429,6 @@ mod tests {
                 watchdog: None,
                 stopped: None,
                 measured_rate: None,
-                drive_connected_at: None,
-                run: None,
             })
             .unwrap();
         let both = set(&["a100", "t4"]);

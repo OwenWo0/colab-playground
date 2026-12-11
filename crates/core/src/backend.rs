@@ -5,7 +5,6 @@
 //! through an [`Events`] sender and accept a [`CancelToken`].
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, SystemTime};
 
@@ -14,20 +13,15 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::{Account, AccountId, AccountsView};
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
-use crate::drive::DriveStep;
 use crate::error::{Error, ErrorKind, Result};
 use crate::guard::Decision;
-use crate::hf::HfModel;
 use crate::host::{Line, ProbeReport};
 use crate::outside::{CliSession, ObservedSince};
-use crate::plugins::{InputValue, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint};
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
-use crate::quant::GgufListing;
 use crate::sessions::{Accelerator, HardwareRate, StopReason, TrackedSession, WatchdogInfo};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec};
 use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::{BalancePoint, UsageSnapshot};
-use crate::vm::RunStatus;
 
 /// Event channel for long operations (send errors are ignored).
 pub type Events<T> = Sender<T>;
@@ -246,78 +240,6 @@ pub struct SwitchImpact {
     pub unmanaged_left_running: Option<Vec<RuntimeRef>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RunTarget {
-    /// An existing session on the active account.
-    Existing {
-        name: String,
-    },
-    Provision(ProvisionSpec),
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PluginRunSpec {
-    pub plugin: String,
-    /// Input values by id (missing ones take manifest defaults).
-    pub inputs: BTreeMap<String, InputValue>,
-    pub target: RunTarget,
-    /// Stop a session provisioned for this run when the run fails. (A
-    /// cancelled run always stops the session it provisioned.)
-    pub stop_on_failure: bool,
-    /// Connect the user's Google Drive to the runtime before the script starts. Only for a
-    /// plugin that declares `needs = ["drive"]`; the user chooses it for each run.
-    #[serde(default)]
-    pub drive: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum PluginRunEvent {
-    /// Provisioning progress (fresh sessions only).
-    Provision(ProvisionEvent),
-    /// Connecting the user's Google Drive to the session, before the script starts.
-    Drive {
-        account: AccountId,
-        session: String,
-        step: DriveStep,
-    },
-    Launched {
-        session: String,
-        /// Run id (run directory name on the VM).
-        run_id: String,
-    },
-    /// `status.json` changed.
-    Status(RunStatus),
-    /// New log lines (secrets redacted).
-    Log {
-        /// Lines.
-        lines: Vec<String>,
-    },
-    /// The script wrote its log faster than it was read: the part before the next
-    /// [`PluginRunEvent::Log`] is left out.
-    LogSkipped {
-        /// The whole log, a file on the runtime.
-        path: String,
-    },
-    /// The log and the status text cannot be shown: the run was given secrets, and the
-    /// runtime no longer holds what hides them ([`crate::vm::ENV_SCRUB_REQUIRED`]). Sent once.
-    LogWithheld {
-        /// The whole log, a file on the runtime.
-        path: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PluginRunOutcome {
-    pub session: String,
-    pub account: AccountId,
-    pub run_id: String,
-    /// Final status (`ready`).
-    pub status: RunStatus,
-    pub endpoints: Vec<ResolvedEndpoint>,
-}
-
 /// What code run on a runtime is written in ([`Backend::start_code`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -522,50 +444,6 @@ pub trait Backend: Send + Sync {
     fn close_tunnel(&self, id: TunnelId) -> Result<()>;
     fn tunnels(&self) -> Vec<TunnelInfo>;
 
-    // ---- plugins
-    /// Reads the plugins directory again and lists what it holds, the folders that failed to
-    /// load included.
-    fn plugins(&self) -> Result<PluginList>;
-    /// A run request pre-filled from the manifest and [`Defaults`] (fresh
-    /// session with a generated name).
-    fn plugin_run_template(&self, plugin: &str) -> Result<PluginRunSpec>;
-    /// Validates a local plugin folder for the install confirmation.
-    fn inspect_plugin_folder(&self, path: &Path) -> Result<PluginPreview>;
-    /// Clones a Git URL with the local `git` and validates it.
-    fn inspect_plugin_git(&self, url: &str, cancel: &CancelToken) -> Result<PluginPreview>;
-    /// Installs a previewed plugin. The preview is used up whether or not this succeeds.
-    fn install_plugin(&self, preview: &PluginPreview) -> Result<PluginInfo>;
-    /// Drops a preview that will not be installed, with the copy staged for it.
-    fn discard_plugin_preview(&self, preview: &PluginPreview);
-    fn set_plugin_enabled(&self, id: &str, enabled: bool) -> Result<()>;
-    /// Removes a user plugin.
-    fn remove_plugin(&self, id: &str) -> Result<()>;
-    /// Deletes a folder of the plugins directory that failed to load.
-    fn remove_failed_plugin(&self, folder: &str) -> Result<()>;
-    /// Runs a plugin until it reports `ready` (or fails / is cancelled). Once the script is
-    /// started, the run is recorded on its session ([`TrackedSession::run`]) until it fails or
-    /// is cancelled.
-    fn run_plugin(
-        &self,
-        spec: PluginRunSpec,
-        events: Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<PluginRunOutcome>;
-    /// Follows the run recorded on `target` again, from the start of its log, as
-    /// [`Backend::run_plugin`] follows it after the start: for a run this app started before it
-    /// was closed (active account only). It ends the way that run would have, the session it
-    /// provisioned stopped where the run would have stopped it.
-    fn reattach_run(
-        &self,
-        target: &RuntimeRef,
-        events: Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<PluginRunOutcome>;
-    /// The user says they allowed access on the consent page that a run connecting Google
-    /// Drive to `session` showed ([`DriveStep::Consent`]); the run goes on. Refused when no
-    /// connection waits on that session.
-    fn confirm_drive_access(&self, account: &AccountId, session: &str) -> Result<()>;
-
     // ---- code on a runtime
     /// Starts `code` on a named runtime of the active account and returns once it runs. It runs
     /// as a process of its own, apart from the kernel that `colab exec` runs cells in, so it
@@ -587,15 +465,6 @@ pub trait Backend: Send + Sync {
     /// left after [`crate::vm::CODE_STOP_GRACE_SECS`]. `Ok(false)`: it was not running.
     fn stop_code(&self, run: &CodeRun, cancel: &CancelToken) -> Result<bool>;
 
-    // ---- app secrets (stored in the keyring vault; never returned to the UI)
-    /// Stores a secret such as `hf_token`.
-    fn set_secret(&self, name: &str, value: &str, cancel: &CancelToken) -> Result<()>;
-    fn has_secret(&self, name: &str, cancel: &CancelToken) -> Result<bool>;
-    fn delete_secret(&self, name: &str, cancel: &CancelToken) -> Result<()>;
-
-    // ---- Hugging Face
-    fn hf_search(&self, query: &str, limit: u32, cancel: &CancelToken) -> Result<Vec<HfModel>>;
-    fn hf_files(&self, repo: &str, cancel: &CancelToken) -> Result<GgufListing>;
     // ---- updates
     /// Whether a newer release of this app is published (one request to GitHub; nothing is
     /// downloaded). Backends that cannot check say so.
@@ -666,33 +535,6 @@ pub fn accelerator_prefix(a: Accelerator) -> String {
     }
 }
 
-pub fn run_template(info: &PluginInfo, defaults: &Defaults, taken: &[String]) -> PluginRunSpec {
-    let m = &info.manifest;
-    let mut spec = defaults.provision_spec(generate_session_name(&m.id, taken));
-    if let Some(a) = m.provision.accelerator {
-        spec.accelerator = a;
-    }
-    spec.high_mem = m.provision.high_mem || spec.high_mem;
-    spec.min_vram_mib = (m.provision.min_vram_mib > 0)
-        .then_some(m.provision.min_vram_mib)
-        .or(spec.min_vram_mib);
-    if !spec.accelerator.is_gpu() {
-        spec.min_vram_mib = None;
-    }
-    let inputs = m
-        .inputs
-        .iter()
-        .filter_map(|i| i.default.clone().map(|d| (i.id.clone(), d)))
-        .collect();
-    PluginRunSpec {
-        plugin: m.id.clone(),
-        inputs,
-        target: RunTarget::Provision(spec),
-        stop_on_failure: true,
-        drive: false,
-    }
-}
-
 pub fn usage_view(
     account: &AccountId,
     email: Option<String>,
@@ -739,24 +581,6 @@ pub(crate) fn check_removable_account(
             .next(crate::error::NextStep::StopASession));
     }
     Ok(())
-}
-
-pub(crate) fn provision_for_run(
-    backend: &dyn Backend,
-    spec: ProvisionSpec,
-    events: &Events<PluginRunEvent>,
-    cancel: &CancelToken,
-) -> Result<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let ev = events.clone();
-    let fwd = std::thread::spawn(move || {
-        for e in rx {
-            let _ = ev.send(PluginRunEvent::Provision(e));
-        }
-    });
-    let r = backend.provision(spec, tx, cancel);
-    let _ = fwd.join();
-    Ok(r?.name)
 }
 
 pub(crate) fn evaluate_guard_session(

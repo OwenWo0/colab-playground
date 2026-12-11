@@ -62,17 +62,6 @@ pub enum Op {
     CloseForward(u64),
     /// Starting, reading or stopping code run on a runtime (keyed by its operation).
     Code(u64),
-    Plugins,
-    /// Checking a plugin folder or Git URL before installing.
-    InspectPlugin,
-    /// Installing, enabling, disabling or removing a plugin (keyed by plugin id).
-    PluginChange(u64),
-    PluginRun,
-    RunTemplate,
-    /// Reading, saving or deleting a stored secret.
-    Secret,
-    /// Listing a Hugging Face repo's files (keyed by repo).
-    HfFiles(u64),
     /// Stopping every runtime before quitting.
     StopAll,
     /// Checking GitHub for a newer release.
@@ -120,9 +109,6 @@ impl Op {
                 | Op::UpdateInstall
                 | Op::UpdateRestart
                 | Op::SessionName
-                | Op::RunTemplate
-                | Op::Plugins
-                | Op::HfFiles(_)
         )
     }
 }

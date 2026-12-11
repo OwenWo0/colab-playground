@@ -1,7 +1,6 @@
 //! [`Backend`] on the simulated world.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use crate::accounts::{Account, AccountId, AccountsView};
@@ -10,15 +9,9 @@ use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
 use crate::error::{Error, ErrorKind, Result};
-use crate::hf::HfModel;
 use crate::host::{Host, Line, ProbeReport, Stream};
-use crate::plugins::{
-    Capability, PluginInfo, PluginList, PluginOrigin, PluginPreview, discard_preview,
-    resolve_endpoints, resolve_inputs,
-};
 use crate::provision::{self, ProvisionEvent, ProvisionOutcome, ProvisionSpec};
-use crate::quant::GgufListing;
-use crate::sessions::{HardwareRate, RunRecord, TrackedSession};
+use crate::sessions::{HardwareRate, TrackedSession};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
 use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
 use crate::usage::{
@@ -27,8 +20,8 @@ use crate::usage::{
 
 use super::provisioning::MockOps;
 use super::{
-    MCodeRun, MOCK_CODE_RUN, MOCK_UPDATE_SIZE, MOCK_UPDATE_STEPS, MockBackend, catalog,
-    mock_app_folder, mock_listing, mock_vram,
+    MCodeRun, MOCK_CODE_RUN, MOCK_UPDATE_SIZE, MOCK_UPDATE_STEPS, MockBackend, mock_app_folder,
+    mock_vram,
 };
 
 impl Backend for MockBackend {
@@ -625,57 +618,6 @@ impl Backend for MockBackend {
         self.w().tunnels.values().cloned().collect()
     }
 
-    fn plugins(&self) -> Result<PluginList> {
-        let mut w = self.w();
-        w.plugin_listings += 1;
-        w.plugins.refresh()
-    }
-
-    fn plugin_run_template(&self, plugin: &str) -> Result<PluginRunSpec> {
-        let w = self.w();
-        w.plugins
-            .run_template(plugin, &w.defaults, &w.taken_names())
-    }
-
-    fn inspect_plugin_folder(&self, path: &Path) -> Result<PluginPreview> {
-        let staging =
-            std::env::temp_dir().join(format!("colab-playground-mock-{}", std::process::id()));
-        self.w().plugins.inspect_folder(
-            path,
-            &staging,
-            PluginOrigin::Folder {
-                path: path.display().to_string(),
-            },
-        )
-    }
-
-    fn inspect_plugin_git(&self, url: &str, _: &CancelToken) -> Result<PluginPreview> {
-        crate::plugins::validate_git_url(url)?;
-        Err(Error::new(ErrorKind::GitFailed)
-            .with("url", url)
-            .detail("Git installs are not simulated; use a folder"))
-    }
-
-    fn install_plugin(&self, preview: &PluginPreview) -> Result<PluginInfo> {
-        self.w().plugins.install(preview)
-    }
-
-    fn discard_plugin_preview(&self, preview: &PluginPreview) {
-        discard_preview(preview);
-    }
-
-    fn set_plugin_enabled(&self, id: &str, enabled: bool) -> Result<()> {
-        self.w().plugins.set_enabled(id, enabled)
-    }
-
-    fn remove_plugin(&self, id: &str) -> Result<()> {
-        self.w().plugins.remove(id)
-    }
-
-    fn remove_failed_plugin(&self, folder: &str) -> Result<()> {
-        self.w().plugins.remove_failed(folder)
-    }
-
     fn start_code(
         &self,
         target: &RuntimeRef,
@@ -774,155 +716,6 @@ impl Backend for MockBackend {
             }
             _ => false,
         })
-    }
-
-    fn run_plugin(
-        &self,
-        spec: PluginRunSpec,
-        events: Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<PluginRunOutcome> {
-        let account = self.active()?;
-        let plugin = self.w().plugins.enabled_plugin(&spec.plugin)?;
-        let resolved = resolve_inputs(&plugin.manifest, &spec.inputs)?;
-        let endpoints = resolve_endpoints(&plugin.manifest, &resolved.values)?;
-        let (session, provisioned) = match &spec.target {
-            RunTarget::Existing { name } => {
-                if self.w().runtime(&account, name).is_none() {
-                    return Err(Error::new(ErrorKind::SessionGone).with("session", name));
-                }
-                (name.clone(), false)
-            }
-            RunTarget::Provision(p) => (provision_for_run(self, p.clone(), &events, cancel)?, true),
-        };
-        if spec.drive && plugin.manifest.needs.contains(&Capability::Drive) {
-            match self.connect_drive(&account, &session, &events, cancel) {
-                Ok(folder) => {
-                    let _ = events.send(PluginRunEvent::Log {
-                        lines: vec![format!("[mock] Google Drive: {folder}")],
-                    });
-                }
-                Err(e) => {
-                    if provisioned && (e.is(ErrorKind::Cancelled) || spec.stop_on_failure) {
-                        self.give_back(&account, &session);
-                    }
-                    return Err(e);
-                }
-            }
-        }
-        let record = RunRecord {
-            plugin: plugin.manifest.id.clone(),
-            run_id: make_run_id(&plugin.manifest.id),
-            started_at: self.now_(),
-            endpoints,
-            provisioned,
-            stop_on_failure: spec.stop_on_failure,
-            secrets: !resolved.secrets.is_empty(),
-        };
-        self.w()
-            .ledger
-            .change(&account, &session, |e| e.run = Some(record.clone()));
-        let _ = events.send(PluginRunEvent::Launched {
-            session: session.clone(),
-            run_id: record.run_id.clone(),
-        });
-        let result = self.simulate_run(
-            &plugin,
-            &account,
-            &session,
-            &record,
-            Some(&resolved.values),
-            &events,
-            cancel,
-        );
-        self.end_run(&account, &session, &record, &result);
-        result
-    }
-
-    fn reattach_run(
-        &self,
-        target: &RuntimeRef,
-        events: Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<PluginRunOutcome> {
-        let account = self.active()?;
-        if target.account != account {
-            return Err(Error::new(ErrorKind::AccountNotActive).with("account", &target.account));
-        }
-        let session = target_name(target)?;
-        let (record, plugin) = {
-            let w = self.w();
-            if w.runtime(&account, &session).is_none() {
-                return Err(Error::new(ErrorKind::SessionGone).with("session", &session));
-            }
-            let record = w
-                .ledger
-                .live(&account, &session)
-                .and_then(|e| e.run.clone())
-                .ok_or_else(|| {
-                    Error::invalid("session", "no plugin run is recorded on it")
-                        .with("session", &session)
-                })?;
-            let plugin = w.plugins.get(&record.plugin).cloned().ok_or_else(|| {
-                Error::new(ErrorKind::PluginNotFound).with("plugin", &record.plugin)
-            })?;
-            (record, plugin)
-        };
-        let result = self.simulate_run(&plugin, &account, &session, &record, None, &events, cancel);
-        self.end_run(&account, &session, &record, &result);
-        result
-    }
-
-    fn confirm_drive_access(&self, account: &AccountId, session: &str) -> Result<()> {
-        self.drive_consents.confirm(account, session)
-    }
-
-    fn set_secret(&self, name: &str, value: &str, _: &CancelToken) -> Result<()> {
-        crate::accounts::validate_secret_name(name)?;
-        if value.trim().is_empty() {
-            return Err(Error::invalid("secret", "empty secret"));
-        }
-        self.w().secrets.insert(name.to_owned(), value.to_owned());
-        Ok(())
-    }
-
-    fn has_secret(&self, name: &str, _: &CancelToken) -> Result<bool> {
-        crate::accounts::validate_secret_name(name)?;
-        Ok(self.w().secrets.contains_key(name))
-    }
-
-    fn delete_secret(&self, name: &str, _: &CancelToken) -> Result<()> {
-        crate::accounts::validate_secret_name(name)?;
-        self.w().secrets.remove(name);
-        Ok(())
-    }
-
-    fn hf_search(&self, query: &str, limit: u32, cancel: &CancelToken) -> Result<Vec<HfModel>> {
-        self.step(cancel)?;
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return Ok(vec![]);
-        }
-        Ok(catalog()
-            .into_iter()
-            .filter(|(r, _)| r.to_ascii_lowercase().contains(&q))
-            .take(limit as usize)
-            .enumerate()
-            .map(|(i, (r, _))| HfModel {
-                id: r.into(),
-                downloads: 100_000 / (i as u64 + 1),
-                likes: 500 / (i as u64 + 1),
-                gated: false,
-            })
-            .collect())
-    }
-
-    fn hf_files(&self, repo: &str, cancel: &CancelToken) -> Result<GgufListing> {
-        if !crate::plugins::is_repo_id(repo) {
-            return Err(Error::invalid("repo", "expected owner/name").with("value", repo));
-        }
-        self.step(cancel)?;
-        Ok(mock_listing(repo))
     }
 
     fn check_for_update(&self, cancel: &CancelToken) -> Result<crate::update::UpdateStatus> {

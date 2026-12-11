@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default = ["http", "mock"]
-# Blocking HTTPS client used for Hugging Face lookups. Disabled builds keep the
+# Blocking HTTPS client used for release update checks. Disabled builds keep the
 # whole API and report `ErrorKind::HttpUnavailable` instead.
 http = ["dep:ureq"]
 # The simulated backend behind demo data and the UI tests. Release downloads leave it out
@@ -28,7 +28,6 @@ serde_json = "1"
 sha2 = { version = "0.11", default-features = false }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
-toml = "1"
 ureq = { version = "3", optional = true }
 
 [dev-dependencies]

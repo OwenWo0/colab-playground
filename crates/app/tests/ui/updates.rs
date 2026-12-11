@@ -581,35 +581,6 @@ fn a_copy_that_cannot_replace_itself_says_why_and_offers_the_download_page(
 }
 
 #[gpui::test]
-fn updating_waits_while_a_deployment_runs(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, with(MockFailures::default()));
-    app.advance(POLL_CHECK);
-    app.click(Route::Plugins.nav_selector());
-    app.click("plugin-run llama-cpp");
-    app.update_and_draw(|state, cx| {
-        state.edit_run_form(|form| form.existing = Some("a100-7f3a".into()), cx);
-        state.start_run(
-            vec![("repo".into(), "unsloth/Qwen3-0.6B-GGUF".into())],
-            String::new(),
-            cx,
-        );
-        state.begin_update(cx);
-        assert_eq!(state.update_block(), Some(keys::UPDATE_BLOCKED_RUN));
-        state.confirm_update(cx);
-        assert!(
-            matches!(
-                state.update_prompt().map(|p| &p.phase),
-                Some(UpdatePhase::Confirm)
-            ),
-            "nothing starts while it runs"
-        );
-    });
-    assert!(app.shown("update-blocked"));
-    app.settle();
-    assert_eq!(app.mock.update_installs(), 0);
-}
-
-#[gpui::test]
 fn the_restart_quits_without_asking_again_once_the_update_is_in_place(cx: &mut TestAppContext) {
     // The demo scenario has runtimes billing, which would otherwise open the quit prompt.
     let mut app = confirming(

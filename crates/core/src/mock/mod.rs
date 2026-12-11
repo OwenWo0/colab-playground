@@ -18,11 +18,9 @@
 mod backend;
 mod login;
 mod provisioning;
-mod runs;
 mod scenario;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -31,14 +29,11 @@ use crate::allocations::AllocationGate;
 use crate::backend::*;
 use crate::clock::CancelToken;
 use crate::defaults::Defaults;
-use crate::drive::{self, DriveStep};
 use crate::error::{Error, ErrorKind, Result};
 use crate::guard::SpendMeter;
 use crate::outside::CliSession;
-use crate::plugins::{Manifest, PluginFailure, PluginStore, resolve_endpoints};
 use crate::provision;
-use crate::quant::{GgufFile, GgufListing, group};
-use crate::sessions::{Accelerator, Ledger, RunRecord, StopReason, TrackedSession, WatchdogInfo};
+use crate::sessions::{Accelerator, Ledger, StopReason, TrackedSession, WatchdogInfo};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelState};
 use crate::usage::{AccountUsage, Usage};
 
@@ -164,8 +159,6 @@ struct World {
     ssh_busy_left: u32,
     /// "No free machine" answers still to give ([`MockFailures::unavailable`]).
     unavailable_left: u32,
-    plugins: PluginStore,
-    secrets: BTreeMap<String, String>,
     a100_attempt: usize,
     defaults: Defaults,
     /// Names of the starts under way.
@@ -179,7 +172,6 @@ struct World {
     login_live: bool,
     update_checks: u32,
     runtime_listings: u32,
-    plugin_listings: u32,
     update_installs: u32,
     update_relaunches: u32,
     /// Code started on runtimes, by run id.
@@ -201,32 +193,8 @@ struct MCodeRun {
     ended: Option<Option<i32>>,
 }
 
-/// The session of [`MockScenario::left_running`].
-pub const LEFT_RUNNING_SESSION: &str = "a100-3f9c";
-
 /// Email of the credential `MockFailures::unadopted_slot` puts in the slot.
 pub const MOCK_UNADOPTED_EMAIL: &str = "pat@example.com";
-
-/// The folder [`MockFailures::plugin_unloadable`] puts in the plugins directory.
-pub const UNLOADABLE_PLUGIN: &str = "image-studio";
-
-/// The consent page a simulated Google Drive connection asks the user to open.
-pub const MOCK_DRIVE_CONSENT_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo.apps.googleusercontent.com&scope=drive";
-
-/// Where a simulated Google Drive connection puts the user's files.
-pub const MOCK_DRIVE_FOLDER: &str = "/content/drive/MyDrive";
-
-/// How often a simulated Drive connection looks whether the user allowed access.
-const CONSENT_POLL: Duration = Duration::from_millis(250);
-
-fn unloadable_plugin() -> PluginFailure {
-    let error = Manifest::parse("api = 2\n").expect_err("api 2 is newer than this build");
-    PluginFailure {
-        folder: UNLOADABLE_PLUGIN.to_owned(),
-        path: PathBuf::from(UNLOADABLE_PLUGIN),
-        error,
-    }
-}
 
 impl World {
     /// Applies switches that model state (rather than being read on use)
@@ -251,11 +219,6 @@ impl World {
             let previous = self.active.take();
             self.pending_add = Some(previous);
             self.tunnels.clear();
-        }
-        if new.plugin_unloadable && !old.plugin_unloadable {
-            self.plugins.add_failure(unloadable_plugin());
-        } else if !new.plugin_unloadable && old.plugin_unloadable {
-            let _ = self.plugins.remove_failed(UNLOADABLE_PLUGIN);
         }
     }
 
@@ -492,8 +455,6 @@ pub struct MockBackend {
     cfg: Arc<MockConfig>,
     world: Arc<Mutex<World>>,
     allocations: Arc<AllocationGate>,
-    /// Runs connecting Google Drive that wait for the user's consent.
-    drive_consents: Arc<drive::Consents>,
 }
 
 impl std::fmt::Debug for MockBackend {
@@ -530,8 +491,6 @@ impl MockBackend {
             next_tunnel: 0,
             ssh_busy_left: cfg.failures.ssh_busy_attempts,
             unavailable_left: cfg.failures.unavailable_requests,
-            plugins: PluginStore::load(None, None).expect("bundled plugins are valid"),
-            secrets: BTreeMap::new(),
             a100_attempt: 0,
             defaults: cfg.defaults.clone(),
             starting: Vec::new(),
@@ -542,7 +501,6 @@ impl MockBackend {
             login_live: false,
             update_checks: 0,
             runtime_listings: 0,
-            plugin_listings: 0,
             update_installs: 0,
             update_relaunches: 0,
             code_runs: BTreeMap::new(),
@@ -584,18 +542,6 @@ impl MockBackend {
                 }),
             });
             if let (true, Some(name)) = (r.managed, &r.name) {
-                let run = r.run.as_ref().and_then(|id| {
-                    let plugin = world.plugins.get(id)?;
-                    Some(RunRecord {
-                        plugin: id.clone(),
-                        run_id: format!("{id}-{}", &crate::accounts::nonce()[..8]),
-                        started_at: started,
-                        endpoints: default_endpoints(&plugin.manifest),
-                        provisioned: true,
-                        stop_on_failure: true,
-                        secrets: false,
-                    })
-                });
                 let _ = world.ledger.upsert(TrackedSession {
                     name: name.clone(),
                     account: account.clone(),
@@ -609,8 +555,6 @@ impl MockBackend {
                     spend: SpendMeter::new(started),
                     stopped: None,
                     measured_rate: None,
-                    drive_connected_at: None,
-                    run,
                 });
             }
         }
@@ -618,7 +562,6 @@ impl MockBackend {
             cfg: Arc::new(cfg),
             world: Arc::new(Mutex::new(world)),
             allocations: Arc::default(),
-            drive_consents: Arc::default(),
         }
     }
 
@@ -630,11 +573,6 @@ impl MockBackend {
     /// How many times the runtimes were listed for the app (`Backend::runtimes`).
     pub fn runtime_listings(&self) -> u32 {
         self.w().runtime_listings
-    }
-
-    /// How many times the plugins were listed for the app (`Backend::plugins`).
-    pub fn plugin_listings(&self) -> u32 {
-        self.w().plugin_listings
     }
 
     /// How many simulated updates completed (nothing is ever downloaded or replaced).
@@ -689,71 +627,6 @@ impl MockBackend {
 
     fn step(&self, cancel: &CancelToken) -> Result<()> {
         self.cfg.clock.sleep(self.cfg.step_delay, cancel)
-    }
-
-    /// Simulates connecting the user's Google Drive: the consent page, waiting for the user to
-    /// say they allowed access ([`Backend::confirm_drive_access`]), and the folder.
-    fn connect_drive(
-        &self,
-        account: &AccountId,
-        session: &str,
-        events: &Events<PluginRunEvent>,
-        cancel: &CancelToken,
-    ) -> Result<String> {
-        let step = |step| {
-            let _ = events.send(PluginRunEvent::Drive {
-                account: account.clone(),
-                session: session.to_owned(),
-                step,
-            });
-        };
-        let record = || {
-            let now = self.now_();
-            let _ = self.w().ledger.update(account, session, |e| {
-                e.drive_connected_at.get_or_insert(now);
-            });
-        };
-        step(DriveStep::Connecting);
-        self.step(cancel)?;
-        let connected = self
-            .w()
-            .ledger
-            .live(account, session)
-            .is_some_and(|e| e.drive_connected_at.is_some());
-        if !connected {
-            let mut miss = self.w().failures.drive_consent_missed;
-            loop {
-                let waiting = self.drive_consents.wait(account, session);
-                step(DriveStep::Consent {
-                    url: MOCK_DRIVE_CONSENT_URL.into(),
-                });
-                let asked = self.now_();
-                while !waiting.confirmed() {
-                    if self.now_().duration_since(asked).unwrap_or_default() > drive::CONSENT_WAIT {
-                        return Err(drive::not_connected(
-                            "nobody said access was allowed in time",
-                        ));
-                    }
-                    self.cfg.clock.sleep(CONSENT_POLL, cancel)?;
-                }
-                drop(waiting);
-                step(DriveStep::Connecting);
-                if !miss {
-                    // Colab has the consent: the runtime keeps it even if the run ends here.
-                    record();
-                    self.step(cancel)?;
-                    break;
-                }
-                self.step(cancel)?;
-                miss = false;
-                step(DriveStep::Missed);
-            }
-        }
-        record();
-        step(DriveStep::Connected {
-            folder: MOCK_DRIVE_FOLDER.into(),
-        });
-        Ok(MOCK_DRIVE_FOLDER.into())
     }
 
     fn ready(&self) -> Result<()> {
@@ -826,50 +699,6 @@ impl MockBackend {
         }
         Ok(())
     }
-}
-
-fn catalog() -> Vec<(&'static str, f64)> {
-    // (repo, billions of parameters) for synthetic file sizes
-    vec![
-        ("unsloth/Qwen3-0.6B-GGUF", 0.6),
-        ("unsloth/Qwen3-8B-GGUF", 8.2),
-        ("bartowski/ScarletKc_ScarletKc-2.0-GGUF", 27.0),
-        ("unsloth/gpt-oss-20b-GGUF", 20.9),
-        ("bartowski/Llama-3.3-70B-Instruct-GGUF", 70.6),
-    ]
-}
-
-/// The bundled plugin whose worker's outputs a simulated run reports.
-const LLAMA_CPP: &str = "llama-cpp";
-
-fn mock_listing(repo: &str) -> GgufListing {
-    let params = catalog()
-        .into_iter()
-        .find(|(r, _)| *r == repo)
-        .map(|(_, p)| p)
-        .unwrap_or(7.0);
-    let name = repo
-        .rsplit('/')
-        .next()
-        .unwrap_or("model")
-        .trim_end_matches("-GGUF");
-    let bits = [
-        ("BF16", 16.0),
-        ("Q8_0", 8.5),
-        ("Q6_K", 6.56),
-        ("Q5_K_M", 5.69),
-        ("Q4_K_M", 4.85),
-        ("IQ4_XS", 4.25),
-        ("Q3_K_M", 3.91),
-    ];
-    let files: Vec<GgufFile> = bits
-        .iter()
-        .map(|(q, b)| GgufFile {
-            path: format!("{name}-{q}.gguf"),
-            size: (params * 1e9 * b / 8.0) as u64,
-        })
-        .collect();
-    group(&files)
 }
 
 impl MockBackend {
@@ -949,16 +778,6 @@ pub fn mock_app_folder() -> &'static str {
 /// The simulated download: its size and the steps it takes (long enough to watch).
 const MOCK_UPDATE_SIZE: u64 = 31_457_280;
 const MOCK_UPDATE_STEPS: u64 = 16;
-
-/// A plugin's endpoints on the ports its inputs default to.
-fn default_endpoints(manifest: &Manifest) -> Vec<crate::plugins::ResolvedEndpoint> {
-    let values = manifest
-        .inputs
-        .iter()
-        .filter_map(|i| i.default.clone().map(|d| (i.id.clone(), d)))
-        .collect();
-    resolve_endpoints(manifest, &values).unwrap_or_default()
-}
 
 #[cfg(test)]
 mod tests;

@@ -1,7 +1,6 @@
 //! The window's root view: the app's title strip over Ely's app shell (sidebar and page), the
 //! toasts, and Ely's resize border for client-drawn windows.
 
-use colab_playground_core::plugins::InputKind;
 use ely_gpui_component::{
     feedback::ToastViewport,
     forms::TextInput,
@@ -32,9 +31,6 @@ pub struct RootView {
     focus: FocusHandle,
     state: Entity<AppState>,
     inputs: Inputs,
-    fields_plugin: Option<String>,
-    /// The label and kind each run-form field was made with.
-    field_specs: std::collections::BTreeMap<String, (String, InputKind)>,
     page_scroll: gpui::ScrollHandle,
     shown_route: crate::route::Route,
     _subscriptions: Vec<Subscription>,
@@ -54,14 +50,12 @@ impl RootView {
         };
         let plain = |label: &'static str,
                      placeholder: &'static str,
-                     masked: bool,
                      window: &mut Window,
                      cx: &mut Context<Self>| {
             cx.new(|cx| {
-                let input = TextInput::new(window, cx)
+                TextInput::new(window, cx)
                     .label_key(label)
-                    .placeholder_key(placeholder);
-                if masked { input.masked() } else { input }
+                    .placeholder_key(placeholder)
             })
         };
         let port = |label: &'static str, window: &mut Window, cx: &mut Context<Self>| {
@@ -90,51 +84,15 @@ impl RootView {
             }),
             colab_path: field(colab_path, keys::HOST_COLAB_PATH, window, cx),
             colab_python: field(colab_python, keys::HOST_PYTHON_PATH, window, cx),
-            session_name: plain(
-                keys::NEW_NAME,
-                keys::NEW_NAME_PLACEHOLDER,
-                false,
-                window,
-                cx,
-            ),
-            run_session_name: plain(
-                keys::NEW_NAME,
-                keys::NEW_NAME_PLACEHOLDER,
-                false,
-                window,
-                cx,
-            ),
+            session_name: plain(keys::NEW_NAME, keys::NEW_NAME_PLACEHOLDER, window, cx),
             health: plain(
                 keys::FORWARD_HEALTH,
                 keys::FORWARD_HEALTH_PLACEHOLDER,
-                false,
                 window,
                 cx,
             ),
             forward_remote: port(keys::FORWARD_REMOTE, window, cx),
             forward_local: port(keys::FORWARD_LOCAL, window, cx),
-            plugin_source: plain(
-                keys::PLUGIN_SOURCE,
-                keys::PLUGIN_SOURCE_PLACEHOLDER,
-                false,
-                window,
-                cx,
-            ),
-            hf_query: plain(
-                keys::HF_SEARCH,
-                keys::HF_SEARCH_PLACEHOLDER,
-                false,
-                window,
-                cx,
-            ),
-            hf_token: plain(
-                keys::HF_TOKEN_FIELD,
-                keys::HF_TOKEN_PLACEHOLDER,
-                true,
-                window,
-                cx,
-            ),
-            fields: Default::default(),
         };
         // Closing (system and drawn close alike) closes the window into the tray while its
         // icon shows. Otherwise it quits, asking first while runtimes still bill, and the close
@@ -177,8 +135,6 @@ impl RootView {
             focus,
             state,
             inputs,
-            fields_plugin: None,
-            field_specs: Default::default(),
             page_scroll: gpui::ScrollHandle::new(),
             shown_route: crate::route::Route::default(),
             _subscriptions: subscriptions,
@@ -197,82 +153,14 @@ impl RootView {
         &self.focus
     }
 
-    /// Makes the open run form's text, secret and model fields, then applies the text
-    /// state asked for (`AppState::set_input`).
-    fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (plugin_changed, updates, has_pending) = {
+    /// Applies the text state asked for (`AppState::set_input`).
+    fn sync_inputs(&mut self, cx: &mut Context<Self>) {
+        let has_pending = {
             let state = self.state.read(cx);
             // A window that closed into the tray can still draw before it is gone (tests draw it
             // at once): the texts wait for the next window.
-            let has_pending = !state.window_hidden() && state.has_pending_inputs();
-            let info = state.run_form().and_then(|form| state.plugin(&form.plugin));
-            if let Some(info) = info {
-                let tag = state.language().tag();
-                let changed = self.fields_plugin.as_deref() != Some(info.manifest.id.as_str());
-                let mut updates = Vec::new();
-                for input in &info.manifest.inputs {
-                    if !matches!(
-                        input.kind,
-                        InputKind::Text
-                            | InputKind::Secret
-                            | InputKind::HfModel
-                            | InputKind::Number
-                    ) {
-                        continue;
-                    }
-                    let label = input.label.get(tag).unwrap_or(&input.id);
-                    if !changed
-                        && self
-                            .field_specs
-                            .get(&input.id)
-                            .is_some_and(|(old_label, old_kind)| {
-                                old_label == label && *old_kind == input.kind
-                            })
-                    {
-                        continue;
-                    }
-                    updates.push((input.id.clone(), label.to_owned(), input.kind));
-                }
-                let plugin_changed = changed.then(|| info.manifest.id.clone());
-                (plugin_changed, updates, has_pending)
-            } else {
-                (None, Vec::new(), has_pending)
-            }
+            !state.window_hidden() && state.has_pending_inputs()
         };
-        if let Some(plugin) = plugin_changed {
-            self.inputs.fields.clear();
-            self.field_specs.clear();
-            self.fields_plugin = Some(plugin);
-        }
-        for (id, label, kind) in updates {
-            // New, or made for another label or kind (the language changed, or the plugin was
-            // installed again under its id): made again, keeping what was typed into the
-            // same kind of field.
-            let typed = self
-                .inputs
-                .fields
-                .get(&id)
-                .filter(|_| self.field_specs.get(&id).is_some_and(|old| old.1 == kind))
-                .map(|old| old.read(cx).text().to_owned());
-            self.field_specs.insert(id.clone(), (label.clone(), kind));
-            let field = cx.new(|cx| {
-                let input = TextInput::new(window, cx).label(label);
-                let mut input = match kind {
-                    InputKind::Secret => input.masked(),
-                    // Numbers are typed as text: Ely's number field groups digits, and
-                    // a port must never read "8,000".
-                    InputKind::Number => {
-                        input.filter(|c| c.is_ascii_digit() || c == '.' || c == '-')
-                    }
-                    _ => input,
-                };
-                if let Some(typed) = typed {
-                    input.set_text(typed, cx);
-                }
-                input
-            });
-            self.inputs.fields.insert(id, field);
-        }
         if has_pending {
             let pending = self
                 .state
@@ -296,7 +184,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_inputs(window, cx);
+        self.sync_inputs(cx);
         // A new page starts at its top, not at the previous page's scroll offset.
         let route = self.state.read(cx).route();
         if route != self.shown_route {

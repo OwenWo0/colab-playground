@@ -6,7 +6,6 @@
 mod feedback;
 mod forward;
 mod new_session;
-mod plugin;
 mod quit;
 mod stop;
 mod update;
@@ -27,7 +26,6 @@ pub use forward::{FORWARD_BODY, FORWARD_SUBMIT, RESERVED_NOTE};
 pub use new_session::{
     NEW_SESSION_CANCEL_RUN, NEW_SESSION_FORM, NEW_SESSION_LIMIT, NEW_SESSION_START,
 };
-pub use plugin::{INSTALL_CONFIRM, REMOVE_CONFIRM};
 pub use quit::{QUIT_CHECKING, QUIT_LEAVE, QUIT_STOP_ALL, QUIT_UNCHECKED};
 pub use stop::{CANCEL_AUTO_STOP_CONFIRM, STOP_CONFIRM};
 pub use update::{
@@ -50,8 +48,6 @@ pub fn render(
         Overlay::CancelAutoStop(prompt) => stop::cancel_auto_stop(prompt, state, handle, cx),
         Overlay::NewSession => new_session::render(state, handle, inputs, cx)?,
         Overlay::Forward(form) => forward::render(form, state, handle, inputs, cx),
-        Overlay::InstallPlugin(prompt) => plugin::install(prompt, state, handle, cx),
-        Overlay::RemovePlugin(prompt) => plugin::remove(prompt, handle, cx),
         Overlay::Quit(prompt) => quit::render(prompt, state, handle, cx),
         Overlay::Update(prompt) => update::render(prompt, state, handle, cx),
         Overlay::Feedback => feedback::render(state, handle, cx),

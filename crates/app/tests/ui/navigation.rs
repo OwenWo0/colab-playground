@@ -10,7 +10,6 @@ fn every_sidebar_entry_opens_its_page(cx: &mut TestAppContext) {
     assert!(app.shown("page overview Overview"));
     for route in [
         Route::Sessions,
-        Route::Plugins,
         Route::Accounts,
         Route::Settings,
         Route::Overview,

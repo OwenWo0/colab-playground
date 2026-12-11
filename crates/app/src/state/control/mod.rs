@@ -103,10 +103,6 @@ pub(super) struct RuntimeAnswer<'a> {
     /// `None`: nothing on the runtime stops it, so the stop holds only while the app is open.
     #[serde(serialize_with = "serde_secs::option::serialize")]
     auto_stop_on_runtime_at: Option<SystemTime>,
-    /// When the app connected the user's Google Drive to it. `None` says only that the app did
-    /// not, not that nothing else did.
-    #[serde(serialize_with = "serde_secs::option::serialize")]
-    drive_connected_at: Option<SystemTime>,
     policy: Option<&'a GuardPolicy>,
     stopping: bool,
     warnings: &'a [Concern],
@@ -280,7 +276,6 @@ impl AppState {
             ("adding_account", ops.is_running(Op::Login)),
             ("switching_account", ops.is_running(Op::Switch)),
             ("starting_runtime", self.is_provisioning()),
-            ("deploying", ops.is_running(Op::PluginRun)),
             ("running_code", self.running_code() > 0),
             (
                 "stopping_runtimes",
@@ -388,7 +383,6 @@ impl AppState {
             auto_stop_on_runtime_at: tracked
                 .and_then(|t| t.watchdog.as_ref())
                 .and_then(|w| w.enforced_deadline()),
-            drive_connected_at: tracked.and_then(|t| t.drive_connected_at),
             policy: tracked.map(|t| &t.policy),
             stopping: self.is_stopping(&runtime.id),
             warnings: self.guard_warnings(&runtime.id),

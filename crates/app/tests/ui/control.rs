@@ -240,7 +240,7 @@ fn the_answers_carry_what_the_window_shows(cx: &mut TestAppContext) {
     ] {
         assert!(a100.get(field).is_some(), "{field} is in {a100}");
     }
-    assert_eq!(a100.get("drive_connected_at"), Some(&Value::Null));
+    assert_eq!(a100.get("stopping"), Some(&Value::Bool(false)));
     let unmanaged = runtimes
         .iter()
         .find(|runtime| runtime["managed"] == false)
@@ -315,7 +315,6 @@ fn a_name_a_session_and_a_runtime_started_with_the_cli_share_names_neither(
         cli_name: None,
         accelerator: Accelerator::A100,
         managed: true,
-        run: None,
     });
     let mut app = TestApp::with(cx, changes_allowed(CHANGES_ALLOWED, scenario));
     app.go(Route::Sessions);

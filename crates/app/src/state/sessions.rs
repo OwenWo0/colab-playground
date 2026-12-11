@@ -186,8 +186,6 @@ impl AppState {
                             .retain(|k, _| live.contains(&k));
                         state.sessions.tunnels = tunnels.into_iter().map(|t| (t.id, t)).collect();
                         state.sessions.runtimes = Load::Ready(view);
-                        state.drop_gone_run_target();
-                        state.reattach_run(cx);
                     }
                     Err(error) => {
                         log::warn!("sessions: listing failed: {error}");

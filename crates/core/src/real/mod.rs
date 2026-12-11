@@ -12,7 +12,6 @@
 mod backend;
 mod login;
 mod provisioning;
-mod runs;
 mod slot;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,14 +26,12 @@ use crate::backend::*;
 use crate::cli::{Cli, StopOutcome};
 use crate::clock::{CancelToken, Clock};
 use crate::defaults::Defaults;
-use crate::drive;
 use crate::error::{Error, ErrorKind, Result};
 use crate::host::{Host, HostKeepalive, ScriptRequest, Toolchain, tail};
 use crate::hostfs::HostFs;
 use crate::http::HttpClient;
 use crate::outside;
 use crate::paths::{DataLayout, HostPath};
-use crate::plugins::{PluginStore, clear_staging};
 use crate::provision;
 use crate::sessions::{Ledger, StopReason, TrackedSession};
 use crate::tunnel::TunnelManager;
@@ -58,10 +55,9 @@ pub struct RealConfig {
     /// Environment added to every host script (tests isolate `HOME` here).
     pub base_env: Vec<(String, String)>,
     pub clock: Arc<dyn Clock>,
-    /// HTTP client for Hugging Face.
+    /// HTTP client for release update checks.
     pub http: Arc<dyn HttpClient>,
     pub defaults: Defaults,
-    pub run_poll_interval: Duration,
 }
 
 impl RealConfig {
@@ -79,7 +75,6 @@ impl RealConfig {
             clock: Arc::new(crate::clock::SystemClock),
             http: crate::http::default_client(),
             defaults,
-            run_poll_interval: Duration::from_secs(10),
         })
     }
 }
@@ -87,7 +82,6 @@ impl RealConfig {
 struct State {
     accounts: AccountStore,
     ledger: Ledger,
-    plugins: PluginStore,
     usage: BTreeMap<AccountId, AccountUsage>,
     /// Listed runtimes this app did not start, looked up in the Colab CLI's own records.
     outside: outside::Lookups,
@@ -111,8 +105,6 @@ struct Inner {
     login_active: AtomicBool,
     /// Keeps WSL up between commands, so its keyring stays unlocked (see [`HostKeepalive`]).
     keepalive: HostKeepalive,
-    /// Runs connecting Google Drive that wait for the user's consent.
-    drive_consents: drive::Consents,
 }
 
 #[derive(Clone)]
@@ -138,19 +130,13 @@ mkdir -p -- "$(dirname -- "$1")" && cp -- "$src" "$1""#;
 const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl RealBackend {
-    /// Loads app-side files and removes what an earlier run left in the plugin staging
-    /// directory; spawns nothing.
+    /// Loads app-side files; spawns nothing.
     pub fn new(cfg: RealConfig) -> Result<RealBackend> {
         std::fs::create_dir_all(&cfg.local_dir)?;
         let probe_layout = DataLayout::new(cfg.local_dir.clone(), HostPath::new("/"));
-        clear_staging(&probe_layout.staging_dir());
         let state = State {
             accounts: AccountStore::load(&probe_layout.accounts_json())?,
             ledger: Ledger::load(&probe_layout.ledger_json())?,
-            plugins: PluginStore::load(
-                Some(&probe_layout.plugins_dir()),
-                Some(&probe_layout.plugins_json()),
-            )?,
             usage: BTreeMap::new(),
             outside: outside::Lookups::load(&probe_layout.outside_json()),
             defaults: cfg.defaults.clone(),
@@ -170,7 +156,6 @@ impl RealBackend {
                 state: Mutex::new(state),
                 tunnels: TunnelManager::new(),
                 login_active: AtomicBool::new(false),
-                drive_consents: drive::Consents::default(),
             }),
         })
     }
@@ -231,10 +216,6 @@ impl Inner {
             .ok_or_else(|| Error::new(ErrorKind::Other).detail(tail(&out.stderr, 300)))?;
         self.st().host_dir = Some(dir.clone());
         Ok(DataLayout::new(self.cfg.local_dir.clone(), dir))
-    }
-
-    fn local_layout(&self) -> DataLayout {
-        DataLayout::new(self.cfg.local_dir.clone(), HostPath::new("/"))
     }
 
     // Both read the keyring, so both keep the host up first.
@@ -752,15 +733,6 @@ impl RealBackend {
             watchdog: info,
             set_at: now,
         })
-    }
-
-    fn hf_token(&self, cancel: &CancelToken) -> Option<String> {
-        self.inner
-            .helper()
-            .ok()?
-            .secret_get("hf_token", cancel)
-            .ok()
-            .flatten()
     }
 }
 

@@ -93,21 +93,9 @@ pub enum ErrorKind {
     /// A VM may have been left allocated and could not be verified as released.
     /// Param: `endpoint` (when known).
     OrphanSuspected,
-    /// A plugin manifest is invalid. Params: `field`, `reason`.
-    ManifestInvalid,
-    /// A plugin with this id is already installed. Param: `plugin`.
-    PluginExists,
-    /// No plugin with this id. Param: `plugin`.
-    PluginNotFound,
-    /// A plugin run reported `failed`. Params: `stage`, `message`.
-    PluginRunFailed,
-    /// The user's Google Drive could not be connected to the runtime; `detail` says why.
-    DriveNotConnected,
     /// Code run on a runtime exited with a code other than 0 (param: `exit_code`), or ended
     /// without one ([`crate::backend::Backend::poll_code`]).
     CodeFailed,
-    /// `git clone` failed. Param: `url`.
-    GitFailed,
     /// Installing the CLI failed. Param: `exit_code`.
     InstallFailed,
     /// An HTTP request failed. Params: `status` (when there was one), `url`.
@@ -146,9 +134,7 @@ impl ErrorKind {
             K::AuthRequired | K::LoginVerificationFailed | K::LegacyTokenPresent => {
                 NextStep::SignInAgain
             }
-            K::LoginInvalidCode | K::LoginCancelled | K::AddInProgress | K::DriveNotConnected => {
-                NextStep::TryAgain
-            }
+            K::LoginInvalidCode | K::LoginCancelled | K::AddInProgress => NextStep::TryAgain,
             K::NotEntitled
             | K::ProvisionExhausted
             | K::AllocationTimeout
@@ -160,9 +146,9 @@ impl ErrorKind {
             | K::Timeout
             | K::RateLimited => NextStep::RetryLater,
             K::SshBusy => NextStep::CloseOtherConnection,
-            K::SessionGone | K::AccountNotFound | K::PluginNotFound => NextStep::Refresh,
+            K::SessionGone | K::AccountNotFound => NextStep::Refresh,
             K::PortInUse | K::PortReserved => NextStep::ChooseOtherPort,
-            K::InvalidInput | K::ManifestInvalid => NextStep::CheckInput,
+            K::InvalidInput => NextStep::CheckInput,
             K::NoActiveAccount | K::ActiveAccountNotAdopted => NextStep::AddAccount,
             K::AccountNotActive => NextStep::SwitchAccount,
             K::KeyringUnavailable => NextStep::UnlockKeyring,
@@ -170,13 +156,11 @@ impl ErrorKind {
             K::OrphanSuspected => NextStep::ReviewRuntimes,
             K::WslUnavailable => NextStep::InstallWsl,
             K::UnsupportedCliVersion => NextStep::UpdateApp,
-            K::InstallFailed | K::PluginRunFailed | K::CodeFailed => NextStep::ViewLog,
-            K::Http | K::HttpUnavailable | K::GitFailed => NextStep::CheckNetwork,
+            K::InstallFailed | K::CodeFailed => NextStep::ViewLog,
+            K::Http | K::HttpUnavailable => NextStep::CheckNetwork,
             // For the update kinds another attempt would fetch the same files; the app offers
             // what is left itself.
-            K::PluginExists | K::Cancelled | K::UpdateUnverified | K::UpdateUnavailable => {
-                NextStep::None
-            }
+            K::Cancelled | K::UpdateUnverified | K::UpdateUnavailable => NextStep::None,
             // Asking again helps only once less time is left, and the program that asked, not
             // the person who reads the message, decides when that is.
             K::ExtensionNotDue => NextStep::None,

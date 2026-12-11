@@ -91,13 +91,7 @@ pub fn kind_key(kind: ErrorKind) -> Option<&'static str> {
         K::Busy => keys::ERR_BUSY,
         K::ProvisionExhausted => keys::ERR_PROVISION_EXHAUSTED,
         K::OrphanSuspected => keys::ERR_ORPHAN_SUSPECTED,
-        K::ManifestInvalid => keys::ERR_MANIFEST_INVALID,
-        K::PluginExists => keys::ERR_PLUGIN_EXISTS,
-        K::PluginNotFound => keys::ERR_PLUGIN_NOT_FOUND,
-        K::PluginRunFailed => keys::ERR_PLUGIN_RUN_FAILED,
-        K::DriveNotConnected => keys::ERR_DRIVE_NOT_CONNECTED,
         K::CodeFailed => keys::ERR_CODE_FAILED,
-        K::GitFailed => keys::ERR_GIT_FAILED,
         K::InstallFailed => keys::ERR_INSTALL_FAILED,
         K::Http => keys::ERR_HTTP,
         K::HttpUnavailable => keys::ERR_HTTP_UNAVAILABLE,
@@ -187,7 +181,6 @@ mod tests {
             ErrorKind::UpdateUnverified,
             ErrorKind::UpdateUnavailable,
             ErrorKind::ExtensionNotDue,
-            ErrorKind::DriveNotConnected,
             ErrorKind::Other,
         ];
         for kind in kinds {

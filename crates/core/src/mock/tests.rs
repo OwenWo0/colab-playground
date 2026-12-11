@@ -5,7 +5,6 @@ use crate::clock::{Clock, ManualClock};
 use crate::guard::Decision;
 use crate::provision::{ProvisionEvent, ProvisionSpec};
 use crate::tunnel::TunnelSpec;
-use crate::vm::RunState;
 
 fn mock(scenario: MockScenario) -> (MockBackend, ManualClock) {
     let (cfg, clock) = MockConfig::headless(scenario);
@@ -630,54 +629,6 @@ impl Clock for HeldRetry {
 }
 
 #[test]
-fn a_plugin_run_reports_its_provisioning_while_it_happens() {
-    let (cfg, clock) = MockConfig::headless(MockScenario::single());
-    let held = Duration::from_secs(77);
-    let (waiting, at_the_wait) = mpsc::channel();
-    let (go, let_go) = mpsc::channel();
-    let m = MockBackend::new(MockConfig {
-        clock: Arc::new(HeldRetry {
-            inner: clock,
-            held,
-            waiting: Mutex::new(waiting),
-            go: Mutex::new(let_go),
-        }),
-        ..cfg
-    });
-    let mut spec = m.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        crate::plugins::InputValue::Text("bartowski/ScarletKc_ScarletKc-2.0-GGUF".into()),
-    );
-    if let RunTarget::Provision(p) = &mut spec.target {
-        p.min_vram_mib = Some(70_000);
-        p.retry_delay = held;
-    }
-    let (tx, rx) = mpsc::channel();
-    std::thread::scope(|scope| {
-        let run = scope.spawn(|| m.run_plugin(spec, tx, &nc()));
-        at_the_wait
-            .recv_timeout(TOLD_WITHIN)
-            .expect("the first GPU is too small, so the run waits to ask again");
-        // Still waiting to ask again, and what happened so far is already out.
-        let until = std::time::Instant::now() + TOLD_WITHIN;
-        let next = || {
-            let left = until.saturating_duration_since(std::time::Instant::now());
-            rx.recv_timeout(left).ok()
-        };
-        let told = std::iter::from_fn(next).any(|event| {
-            matches!(
-                event,
-                PluginRunEvent::Provision(ProvisionEvent::Retrying { .. })
-            )
-        });
-        go.send(()).unwrap();
-        assert!(told, "the retry is only reported once provisioning is over");
-        assert_eq!(run.join().unwrap().unwrap().status.state, RunState::Ready);
-    });
-}
-
-#[test]
 fn a_name_that_is_being_started_is_not_started_twice() {
     let (cfg, clock) = MockConfig::headless(MockScenario::single());
     let held = Duration::from_secs(77);
@@ -716,183 +667,6 @@ fn a_name_that_is_being_started_is_not_started_twice() {
         m.w().starting.is_empty(),
         "no start is left marked as under way"
     );
-}
-
-#[test]
-fn a_run_of_another_plugin_reports_none_of_the_llama_cpp_outputs() {
-    let (m, _) = mock(MockScenario::single());
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("plugin.toml"),
-        "api = 1\nid = \"images\"\nversion = \"0.1.0\"\n[name]\nen = \"Images\"\n\
-             [[inputs]]\nid = \"repo\"\ntype = \"text\"\n[inputs.label]\nen = \"Repository\"\n\
-             [run]\nscript = \"main.py\"\n",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("main.py"), "print('hi')\n").unwrap();
-    let preview = m.inspect_plugin_folder(dir.path()).unwrap();
-    m.install_plugin(&preview).unwrap();
-    let mut spec = m.plugin_run_template("images").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        crate::plugins::InputValue::Text("someone/model".into()),
-    );
-    let (tx, _rx) = mpsc::channel();
-    let out = m.run_plugin(spec, tx, &nc()).unwrap();
-    assert_eq!(out.status.state, RunState::Ready);
-    assert!(out.status.outputs.is_empty(), "{:?}", out.status.outputs);
-}
-
-fn install_drive_plugin(m: &MockBackend) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("plugin.toml"),
-        "api = 1\nid = \"drive-demo\"\nversion = \"0.1.0\"\nneeds = [\"drive\"]\n\
-             [name]\nen = \"Drive demo\"\n[run]\nscript = \"main.py\"\n",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("main.py"), "print('hi')\n").unwrap();
-    let preview = m.inspect_plugin_folder(dir.path()).unwrap();
-    m.install_plugin(&preview).unwrap();
-}
-
-#[test]
-fn drive_is_connected_only_when_the_run_asks_and_waits_for_the_users_consent() {
-    let (m, clock) = mock(MockScenario::single());
-    install_drive_plugin(&m);
-    let drive_steps = |rx: mpsc::Receiver<PluginRunEvent>| -> Vec<DriveStep> {
-        rx.try_iter()
-            .filter_map(|e| match e {
-                PluginRunEvent::Drive { step, .. } => Some(step),
-                _ => None,
-            })
-            .collect()
-    };
-
-    let (tx, rx) = mpsc::channel();
-    let spec = m.plugin_run_template("drive-demo").unwrap();
-    assert!(!spec.drive, "off until the user turns it on");
-    m.run_plugin(spec, tx, &nc()).unwrap();
-    assert!(drive_steps(rx).is_empty());
-
-    // Nobody says access was allowed: the run gives up and stops the runtime it started.
-    let mut spec = m.plugin_run_template("drive-demo").unwrap();
-    spec.drive = true;
-    let before = m.runtimes(&nc()).unwrap().runtimes.len();
-    let started = clock.now();
-    let (tx, rx) = mpsc::channel();
-    let err = m.run_plugin(spec, tx, &nc()).unwrap_err();
-    assert!(err.is(ErrorKind::DriveNotConnected), "{err:?}");
-    assert!(clock.now().duration_since(started).unwrap() > drive::CONSENT_WAIT);
-    assert_eq!(
-        drive_steps(rx),
-        [
-            DriveStep::Connecting,
-            DriveStep::Consent {
-                url: MOCK_DRIVE_CONSENT_URL.into()
-            }
-        ]
-    );
-    assert_eq!(m.runtimes(&nc()).unwrap().runtimes.len(), before);
-    let account = m.accounts(&nc()).unwrap().active.unwrap();
-    assert!(
-        m.confirm_drive_access(&account, "anything").is_err(),
-        "nothing waits"
-    );
-}
-
-#[test]
-fn quick_deploy_reaches_a_ready_endpoint_and_tunnel() {
-    let (m, _) = mock(MockScenario::single());
-    let mut spec = m.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        crate::plugins::InputValue::Text("bartowski/ScarletKc_ScarletKc-2.0-GGUF".into()),
-    );
-    if let RunTarget::Provision(p) = &mut spec.target {
-        p.min_vram_mib = Some(70_000);
-    }
-    let (tx, rx) = mpsc::channel();
-    let out = m.run_plugin(spec, tx, &nc()).unwrap();
-    assert_eq!(out.status.state, RunState::Ready);
-    assert_eq!(
-        out.status.outputs["quant"], "Q8_0",
-        "80 GB A100 after a retry gets Q8_0"
-    );
-    assert!(rx.try_iter().any(|e| matches!(
-        e,
-        PluginRunEvent::Provision(ProvisionEvent::Retrying { .. })
-    )));
-    let ep = &out.endpoints[0];
-    let (tx, trx) = mpsc::channel();
-    let id = m
-        .open_tunnel(
-            TunnelSpec {
-                account: out.account.clone(),
-                session: out.session.clone(),
-                local_port: ep.remote_port,
-                remote_port: ep.remote_port,
-                health_path: ep.health.clone(),
-            },
-            tx,
-        )
-        .unwrap();
-    assert!(trx.try_iter().any(|e| matches!(
-        e,
-        TunnelEvent::State {
-            state: TunnelState::Up,
-            ..
-        }
-    )));
-    assert_eq!(m.tunnels()[0].id, id);
-}
-
-#[test]
-fn plugin_failure_at_a_stage_stops_the_fresh_session_and_429_is_reported() {
-    let (cfg, _) = MockConfig::headless(MockScenario::single());
-    let mut cfg = cfg;
-    cfg.failures.plugin_fail_stage = Some("download".into());
-    cfg.failures.ssh_busy_attempts = 1;
-    let m = MockBackend::new(cfg);
-    let mut spec = m.plugin_run_template("llama-cpp").unwrap();
-    spec.inputs.insert(
-        "repo".into(),
-        crate::plugins::InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-    );
-    let (tx, _rx) = mpsc::channel();
-    let err = m.run_plugin(spec, tx, &nc()).unwrap_err();
-    assert!(err.is(ErrorKind::PluginRunFailed));
-    assert_eq!(err.param("stage"), Some("download"));
-    assert!(
-        m.runtimes(&nc()).unwrap().runtimes.is_empty(),
-        "no billed VM left behind"
-    );
-    // 429 on the first tunnel attempt.
-    let spec = m.defaults().provision_spec("t");
-    let (tx, _rx) = mpsc::channel();
-    m.provision(
-        ProvisionSpec {
-            accelerator: Accelerator::T4,
-            ..spec
-        },
-        tx,
-        &nc(),
-    )
-    .unwrap();
-    let acct = m.accounts(&nc()).unwrap().active.unwrap();
-    let (tx, trx) = mpsc::channel();
-    m.open_tunnel(
-        TunnelSpec {
-            account: acct,
-            session: "t".into(),
-            local_port: 18001,
-            remote_port: 8000,
-            health_path: None,
-        },
-        tx,
-    )
-    .unwrap();
-    assert!(trx.try_iter().any(|e| matches!(e, TunnelEvent::State { state: TunnelState::Failed { ref error }, .. } if error.is(ErrorKind::SshBusy))));
 }
 
 #[test]
@@ -1134,32 +908,6 @@ fn every_failure_switch_flips_at_runtime() {
             ..
         }
     )));
-
-    on(MockFailures {
-        plugin_fail_stage: Some("plan".into()),
-        ..d()
-    });
-    let mut run = m.plugin_run_template("llama-cpp").unwrap();
-    run.inputs.insert(
-        "repo".into(),
-        crate::plugins::InputValue::Text("unsloth/Qwen3-0.6B-GGUF".into()),
-    );
-    run.target = RunTarget::Existing {
-        name: "t4-x".into(),
-    };
-    let (tx, _rx) = mpsc::channel();
-    assert_eq!(
-        m.run_plugin(run.clone(), tx, &nc())
-            .unwrap_err()
-            .param("stage"),
-        Some("plan")
-    );
-    off();
-    let (tx, _rx) = mpsc::channel();
-    assert_eq!(
-        m.run_plugin(run, tx, &nc()).unwrap().status.state,
-        RunState::Ready
-    );
 
     // The A100 sequence restarts when it changes.
     on(MockFailures {

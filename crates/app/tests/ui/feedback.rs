@@ -5,14 +5,13 @@ use colab_playground::{
     route::Route,
     state::{
         ASK_AGAIN_AFTER, MOST_ASKS, Overlay, PROJECT_PAGE, ProvisionPhase, READY_BEFORE_ASKING,
-        RunPhase, SPONSOR_PAGE, feedback_page, runtime_label,
+        SPONSOR_PAGE, feedback_page, runtime_label,
     },
     ui::{
         overlays::{
             FEEDBACK_GIVE, FEEDBACK_PROMPT, FEEDBACK_STAR, NEW_SESSION_START, STOP_CONFIRM,
         },
         pages::{
-            plugins::RUN_START,
             sessions::{NEW_SESSION_SELECTOR, stop_selector},
             settings::{FEEDBACK_LINK_SELECTOR, SPONSOR_LINK_SELECTOR},
         },
@@ -81,29 +80,6 @@ fn it_asks_after_a_few_runtimes_at_the_pause_after_a_stop(cx: &mut TestAppContex
     assert_eq!(saved.feedback_asked, 1);
     assert!(saved.feedback_asked_at.is_some());
     assert!(!saved.feedback_answered);
-}
-
-#[gpui::test]
-fn a_deployment_counts_too(cx: &mut TestAppContext) {
-    let mut app = TestApp::with(cx, used(READY_BEFORE_ASKING - 1));
-    app.click(Route::Plugins.nav_selector());
-    app.click("plugin-run llama-cpp");
-    app.fill(
-        |inputs| inputs.field("repo").expect("the model field"),
-        "unsloth/Qwen3-0.6B-GGUF",
-    );
-    app.click(RUN_START);
-    let phase = app.read(|state, _| state.plugin_run().map(|run| run.phase.clone()));
-    let Some(RunPhase::Ready(outcome)) = phase else {
-        panic!("expected a ready run, got {phase:?}");
-    };
-    assert_eq!(
-        app.saved_settings().map(|s| s.ready_count),
-        Some(READY_BEFORE_ASKING)
-    );
-    assert!(!asking(&mut app), "not while the model is served");
-    stop(&mut app, &outcome.session);
-    assert!(asking(&mut app));
 }
 
 #[gpui::test]

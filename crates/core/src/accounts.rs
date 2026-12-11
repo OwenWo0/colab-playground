@@ -619,57 +619,6 @@ impl Helper {
         Ok(out)
     }
 
-    /// `secret-set <name>`: stores an app secret (value via stdin).
-    pub fn secret_set(&self, name: &str, value: &str, cancel: &CancelToken) -> Result<()> {
-        validate_secret_name(name)?;
-        self.call_with_input("secret-set", &[name.to_owned()], value.as_bytes(), cancel)
-            .map(|_| ())
-    }
-
-    /// `secret-get <name>`: the secret's value. Never log it.
-    pub fn secret_get(&self, name: &str, cancel: &CancelToken) -> Result<Option<String>> {
-        validate_secret_name(name)?;
-        let v = self.call("secret-get", &[name.to_owned()], cancel)?;
-        Ok(v.get("value").and_then(|x| x.as_str()).map(str::to_owned))
-    }
-
-    /// `secret-has <name>`.
-    pub fn secret_has(&self, name: &str, cancel: &CancelToken) -> Result<bool> {
-        validate_secret_name(name)?;
-        let v = self.call("secret-has", &[name.to_owned()], cancel)?;
-        Ok(v.get("present").and_then(|x| x.as_bool()).unwrap_or(false))
-    }
-
-    /// `secret-delete <name>`.
-    pub fn secret_delete(&self, name: &str, cancel: &CancelToken) -> Result<()> {
-        validate_secret_name(name)?;
-        self.call("secret-delete", &[name.to_owned()], cancel)
-            .map(|_| ())
-    }
-
-    /// `history-redact <session>`: replaces `secrets` (sent as JSON on stdin,
-    /// never in argv or env) with `***` in the CLI's history file for that
-    /// session (`~/.config/colab-cli/history/<session>.jsonl` on the host),
-    /// rewriting it atomically with mode 0600. Values shorter than 4
-    /// characters are left alone. A missing file is not an error.
-    pub fn history_redact(
-        &self,
-        session: &str,
-        secrets: &[String],
-        cancel: &CancelToken,
-    ) -> Result<HistoryRedaction> {
-        crate::sessions::validate_session_name(session)?;
-        let input = serde_json::to_vec(secrets)?;
-        let v = self.call_with_input("history-redact", &[session.to_owned()], &input, cancel)?;
-        Ok(HistoryRedaction {
-            present: v.get("present").and_then(|p| p.as_bool()).unwrap_or(false),
-            redacted_lines: v
-                .get("redacted_lines")
-                .and_then(|n| n.as_u64())
-                .unwrap_or(0) as u32,
-        })
-    }
-
     /// `assignments <id>…`: runtimes of saved accounts, listed through the
     /// CLI's own API client without switching. Each account succeeds or
     /// fails on its own (`UnsupportedCliVersion` if the CLI internals changed).
@@ -765,14 +714,6 @@ impl Helper {
         }
         Ok(out)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryRedaction {
-    /// The history file existed.
-    pub present: bool,
-    /// Lines that contained a secret and were rewritten.
-    pub redacted_lines: u32,
 }
 
 /// Best-effort live resource metrics read from a runtime's proxy endpoints
@@ -956,21 +897,6 @@ fn per_account(reply: &serde_json::Value) -> impl Iterator<Item = (&str, &serde_
         .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
 }
 
-/// App secret names: `[a-z][a-z0-9_]*`, at most 32 chars (e.g. `hf_token`).
-pub fn validate_secret_name(name: &str) -> Result<()> {
-    let ok = !name.is_empty()
-        && name.len() <= 32
-        && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::invalid("secret", "invalid secret name"))
-    }
-}
-
 pub fn classify_login_failure(stdout: &str, stderr: &str) -> Error {
     let all = format!("{stdout}\n{stderr}");
     let kind = if all.contains("invalid_grant")
@@ -1052,38 +978,12 @@ mod tests {
         assert!(stdin.ends_with(b"hf_secret"));
         assert!(!req.args.iter().any(|a| a.contains("hf_secret")));
         assert!(!req.env.iter().any(|(_, v)| v.contains("hf_secret")));
-        assert!(validate_secret_name("hf_token").is_ok());
-        assert!(validate_secret_name("HF").is_err());
         assert!(
             req.env
                 .contains(&("CPG_PY".into(), "/venv/bin/python".into()))
         );
         // Must fit through wsl.exe: the helper source is not on the command line.
         assert!(h.host.invocation(&req, true).is_ok());
-    }
-
-    #[test]
-    fn history_redaction_sends_secrets_on_stdin_only() {
-        let h = Helper::new(Host::Wsl { distro: None }, "/venv/bin/python", vec![]);
-        let secrets = vec!["hf_TOPSECRET".to_owned(), "sk-'quoted\"".to_owned()];
-        let input = serde_json::to_vec(&secrets).unwrap();
-        let req = h.request_with_input("history-redact", &["llama-cpp-1a2b".into()], &input);
-        assert_eq!(req.args, ["history-redact", "llama-cpp-1a2b"]);
-        let crate::host::StdinMode::Bytes(stdin) = &req.stdin else {
-            panic!("stdin")
-        };
-        assert!(stdin.ends_with(&input));
-        assert!(
-            !req.args
-                .iter()
-                .chain(req.env.iter().map(|(_, v)| v))
-                .any(|a| a.contains("TOPSECRET"))
-        );
-        // Session names are validated before anything runs.
-        let err = h
-            .history_redact("../etc", &secrets, &CancelToken::new())
-            .unwrap_err();
-        assert!(err.is(ErrorKind::InvalidInput));
     }
 
     #[test]

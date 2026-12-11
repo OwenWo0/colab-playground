@@ -11,10 +11,8 @@ mod defaults;
 mod environment;
 mod feedback;
 mod ops;
-mod plugins;
 mod provision;
 mod quit;
-mod runs;
 mod sessions;
 mod tunnels;
 mod updates;
@@ -53,13 +51,8 @@ pub use feedback::{
     ASK_AGAIN_AFTER, MOST_ASKS, PROJECT_PAGE, READY_BEFORE_ASKING, SPONSOR_PAGE, feedback_page,
 };
 pub use ops::{Op, key_of};
-pub use plugins::{HF_TOKEN, InstallPrompt, RemovePrompt, failed_op, is_git_source};
 pub use provision::{LimitReached, NewSession, ProvisionPhase, ProvisionProgress, Start};
 pub use quit::{Billing, QuitPrompt};
-pub use runs::{
-    DriveProgress, HF_RESULTS, HfLookup, PluginRun, PluginView, RUN_LOG_LINES_KEPT, RunForm,
-    RunLog, RunPhase, TargetLost,
-};
 pub use sessions::{EndReason, Ended, StopPrompt, runtime_label};
 pub use tunnels::{FORWARD_START_PORT, ForwardForm, local_url};
 pub use updates::{UPDATE_INTERVAL, UpdateCheck, UpdatePhase, UpdatePrompt, is_newer};
@@ -171,10 +164,6 @@ pub struct AppState {
     /// The start the New session dialog shows instead of the form.
     shown_start: Option<u64>,
     next_start: u64,
-    plugins: plugins::PluginsState,
-    plugin_view: PluginView,
-    run_form: Option<RunForm>,
-    plugin_run: Option<PluginRun>,
     pending_inputs: Vec<PendingInput>,
     quit: quit::QuitState,
     stop_all_pending: bool,
@@ -205,9 +194,6 @@ pub enum Overlay {
     CancelAutoStop(StopPrompt),
     NewSession,
     Forward(ForwardForm),
-    /// Install a plugin, after checking it.
-    InstallPlugin(InstallPrompt),
-    RemovePlugin(RemovePrompt),
     /// Quit with runtimes still billing.
     Quit(QuitPrompt),
     /// Download, install and restart into a newer release.
@@ -230,25 +216,17 @@ pub struct PendingInput {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum InputSlot {
     SessionName,
-    /// The fresh session name in the run form.
-    RunSessionName,
-    /// The plugin folder or Git URL.
-    PluginSource,
     /// The forward's port on the runtime.
     ForwardRemote,
     /// The forward's port on this computer.
     ForwardLocal,
     Health,
-    /// A run-form text, secret or model field, by input id.
-    Field(String),
     /// The sign-in code.
     Code,
     /// The path of `colab`.
     ColabPath,
     /// The path of its Python interpreter.
     ColabPython,
-    /// The Hugging Face search query.
-    HfQuery,
 }
 
 struct GlobalAppState(Entity<AppState>);
@@ -319,10 +297,6 @@ impl AppState {
                 starts: Vec::new(),
                 shown_start: None,
                 next_start: 0,
-                plugins: plugins::PluginsState::default(),
-                plugin_view: PluginView::default(),
-                run_form: None,
-                plugin_run: None,
                 pending_inputs: Vec::new(),
                 quit: quit::QuitState::default(),
                 stop_all_pending: false,
@@ -399,7 +373,6 @@ impl AppState {
         match self.overlay {
             Some(Overlay::NewSession) => self.close_new_session(cx),
             Some(Overlay::Update(_)) => self.close_update_dialog(cx),
-            Some(Overlay::InstallPlugin(_)) => self.close_install_plugin(cx),
             Some(_) => {
                 self.overlay = None;
                 cx.notify();
@@ -453,10 +426,9 @@ impl AppState {
             .is_some_and(|view| !view.accounts.is_empty())
     }
 
-    /// Why switching or adding an account must wait (a provision or plugin run is tied to
-    /// the active account), if it must.
+    /// Why switching or adding an account must wait (provisioning is tied to the active account).
     pub fn account_change_block(&self) -> Option<&'static str> {
-        (self.is_provisioning() || self.ops.is_running(Op::PluginRun))
+        self.is_provisioning()
             .then_some(keys::ACCOUNT_CHANGE_BLOCKED)
     }
 
@@ -466,9 +438,6 @@ impl AppState {
             self.route = route;
             if route != Route::Settings {
                 self.settings_focus = None;
-            }
-            if route == Route::Plugins {
-                self.refresh_plugins(cx);
             }
             cx.notify();
         }

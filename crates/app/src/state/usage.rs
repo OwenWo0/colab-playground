@@ -343,7 +343,7 @@ impl AppState {
             self.settle_pending_restart(cx);
             return;
         }
-        if self.is_provisioning() || self.ops.is_running(Op::PluginRun) {
+        if self.is_provisioning() {
             // A provisioning progress shows how long Colab has not answered.
             cx.notify();
         }

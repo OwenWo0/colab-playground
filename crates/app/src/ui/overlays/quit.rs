@@ -83,9 +83,6 @@ pub(super) fn render(
     if billing.provisioning {
         lines.push((Severity::Warning, tr(cx, keys::QUIT_PROVISIONING)));
     }
-    if billing.running_plugin {
-        lines.push((Severity::Warning, tr(cx, keys::QUIT_RUNNING_PLUGIN)));
-    }
     let unchecked = (billing.unknown && !checking).then(|| {
         let text = if list_failed {
             keys::QUIT_UNCHECKED

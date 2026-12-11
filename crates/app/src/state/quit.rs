@@ -22,7 +22,6 @@ pub struct Billing {
     /// Runtimes with no automatic stop.
     pub unwatched: Vec<RuntimeRef>,
     pub provisioning: bool,
-    pub running_plugin: bool,
     /// The runtime list, or an account in it, could not be loaded, so there may be more.
     pub unknown: bool,
     /// The app is still finding out what runs (checking the CLI, listing accounts or
@@ -37,10 +36,7 @@ impl Billing {
 
     /// Whether something is known to bill or to be starting.
     pub fn known(&self) -> bool {
-        !self.watched.is_empty()
-            || !self.unwatched.is_empty()
-            || self.provisioning
-            || self.running_plugin
+        !self.watched.is_empty() || !self.unwatched.is_empty() || self.provisioning
     }
 }
 
@@ -66,7 +62,6 @@ impl AppState {
     pub fn billing(&self) -> Billing {
         let mut billing = Billing {
             provisioning: self.is_provisioning(),
-            running_plugin: self.ops.is_running(Op::PluginRun),
             ..Billing::default()
         };
         match &self.sessions.runtimes {
@@ -158,7 +153,6 @@ impl AppState {
             return;
         }
         self.close_dialog(cx);
-        self.drop_install_preview(cx);
         self.overlay = Some(Overlay::Quit(QuitPrompt {
             waiting: billing.checking || listing,
             billing,
@@ -215,7 +209,6 @@ impl AppState {
         }
         self.stop_all_pending = true;
         self.cancel_starts();
-        self.ops.cancel(Op::PluginRun);
         if let Some(Overlay::Quit(prompt)) = &mut self.overlay {
             prompt.failures.clear();
         }
@@ -231,11 +224,7 @@ impl AppState {
             self.stop_all_pending = false;
             return;
         }
-        if self.stop_all_pending
-            && !self.ops.is_running(Op::StopAll)
-            && !self.is_provisioning()
-            && !self.ops.is_running(Op::PluginRun)
-        {
+        if self.stop_all_pending && !self.ops.is_running(Op::StopAll) && !self.is_provisioning() {
             self.stop_everything(cx);
         }
     }

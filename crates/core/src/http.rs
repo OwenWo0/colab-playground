@@ -218,19 +218,6 @@ fn parse_status_line(bytes: &[u8]) -> Result<u16> {
     }
 }
 
-/// Percent-encodes a query component (RFC 3986 unreserved characters kept).
-pub fn encode_query(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,12 +227,6 @@ mod tests {
         assert_eq!(parse_status_line(b"HTTP/1.1 200 OK\r\n").unwrap(), 200);
         assert_eq!(parse_status_line(b"HTTP/1.0 503 Busy\r\n").unwrap(), 503);
         assert!(parse_status_line(b"garbage").is_err());
-    }
-
-    #[test]
-    fn query_encoding() {
-        assert_eq!(encode_query("qwen 3/gguf&x"), "qwen%203%2Fgguf%26x");
-        assert_eq!(encode_query("a-b_c.d~"), "a-b_c.d~");
     }
 
     #[test]

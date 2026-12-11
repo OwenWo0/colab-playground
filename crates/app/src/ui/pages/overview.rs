@@ -10,7 +10,7 @@ use ely_gpui_component::{
     layout::{Card, CardHeader, Page, ScrollArea, Well},
     lists::List,
     motion::Spinner,
-    primitives::{Icon, IconName, Severity},
+    primitives::{IconName, Severity},
     terminal::AnsiText,
     theme::{ActiveTheme, ControlSize, IconSize, TextSize},
     typography::Caption,
@@ -57,7 +57,6 @@ pub const INSTALL_OPEN_SETTINGS_SELECTOR: &str = "install-open-settings";
 /// Selector around the sign-in button of the checklist.
 pub const SIGN_IN_SELECTOR: &str = "checklist-sign-in";
 pub const CHECK_AGAIN_SELECTOR: &str = "checklist-check-again";
-pub const QUICK_DEPLOY_SELECTOR: &str = "overview-quick-deploy";
 
 /// The selector of a checklist step, with its state: `step <name> <state>`.
 pub fn step_selector(step: EnvironmentStep, state: &StepState) -> String {
@@ -75,11 +74,6 @@ pub fn step_selector(step: EnvironmentStep, state: &StepState) -> String {
         StepState::Failed(_) => "failed",
     };
     format!("step {name} {state}")
-}
-
-/// The selector of a quick-deploy card's button: `deploy <plugin id>`.
-pub fn deploy_selector(id: &str) -> String {
-    format!("deploy {id}")
 }
 
 pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
@@ -120,71 +114,6 @@ pub fn render(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Page {
         )
     };
     page.children(unmanaged_warning(state, handle, cx))
-        .children(quick_deploy(state, handle, cx))
-}
-
-/// The enabled plugins left on the Overview, as cards; one click opens the run form. Shown once
-/// the checklist is complete.
-fn quick_deploy(state: &AppState, handle: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
-    if !state.checklist().complete() {
-        return None;
-    }
-    let plugins = state.quick_deploys();
-    if plugins.is_empty() {
-        return None;
-    }
-    let theme = cx.theme();
-    let tag = state.language().tag();
-    let cards = plugins.into_iter().map(|info| {
-        let id = info.manifest.id.clone();
-        let open_id = id.clone();
-        Card::new()
-            .child(
-                row()
-                    .gap_2()
-                    .child(
-                        Icon::new(IconName::Rocket)
-                            .size(IconSize::Sm)
-                            .color(theme.colors.accent),
-                    )
-                    .child(figure(state.plugin_name(info), TextSize::Base, cx)),
-            )
-            .children(
-                info.manifest
-                    .description
-                    .get(tag)
-                    .map(|d| Caption::new(d.to_owned())),
-            )
-            .child(
-                div().flex().child(tagged(
-                    deploy_selector(&id),
-                    action_btn(
-                        format!("deploy-{id}"),
-                        tr(cx, keys::DEPLOY_ACTION),
-                        handle,
-                        move |s, cx| s.open_run_form(open_id.clone(), cx),
-                    )
-                    .primary()
-                    .icon(IconName::Rocket),
-                )),
-            )
-            .w_full()
-    });
-    Some(
-        tagged(
-            QUICK_DEPLOY_SELECTOR,
-            col()
-                .gap_3()
-                .child(
-                    col()
-                        .child(figure(tr(cx, keys::DEPLOY_TITLE), TextSize::Lg, cx))
-                        .child(Caption::new(tr(cx, keys::DEPLOY_SUBTITLE))),
-                )
-                .children(cards),
-        )
-        .w_full()
-        .into_any_element(),
-    )
 }
 
 fn step_row(

@@ -4,7 +4,6 @@
 pub mod accounts;
 pub mod defaults;
 pub mod overview;
-pub mod plugins;
 pub mod sessions;
 pub mod settings;
 
@@ -44,7 +43,6 @@ pub fn render(
     let page = match route {
         Route::Overview => overview::render(state, handle, cx),
         Route::Sessions => sessions::render(state, handle, cx),
-        Route::Plugins => plugins::render(state, handle, inputs, cx),
         Route::Accounts => accounts::render(state, handle, cx),
         Route::Settings => settings::render(state, handle, inputs, cx),
     };
