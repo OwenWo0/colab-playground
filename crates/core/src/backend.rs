@@ -19,7 +19,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::guard::Decision;
 use crate::hf::HfModel;
 use crate::host::{Line, ProbeReport};
-use crate::outside::CliSession;
+use crate::outside::{CliSession, ObservedSince};
 use crate::plugins::{InputValue, PluginInfo, PluginList, PluginPreview, ResolvedEndpoint};
 use crate::provision::{ProvisionEvent, ProvisionOutcome, ProvisionSpec};
 use crate::quant::GgufListing;
@@ -96,6 +96,10 @@ pub struct Runtime {
     /// there.
     #[serde(default)]
     pub cli_session: Option<CliSession>,
+    /// For a runtime this app did not start, when it was first listed here (persisted across
+    /// restarts until it disappears).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_since: Option<ObservedSince>,
     /// Estimated burn rate (≈).
     pub estimated_rate_cu_per_hour: Option<f64>,
     /// Estimated spend so far (≈).

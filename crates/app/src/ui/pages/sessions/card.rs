@@ -98,18 +98,39 @@ pub(super) fn render(
     let started = tracked
         .map(|t| t.spend.started_at)
         .or_else(|| runtime.cli_session.as_ref().and_then(|s| s.created_at));
-    let uptime = match (started, now) {
-        (Some(started), Some(now)) => {
+    let uptime = match (started, runtime.observed_since, now) {
+        (Some(started), _, Some(now)) => {
             format::duration(cx, now.duration_since(started).unwrap_or_default())
+        }
+        (None, Some(obs), Some(now)) => {
+            let text = format::duration(cx, now.duration_since(obs.at).unwrap_or_default());
+            if obs.from_appearance {
+                format::approx(cx, &text)
+            } else {
+                format::at_least(cx, &text)
+            }
         }
         _ => unknown(),
     };
     let rate = runtime
         .estimated_rate_cu_per_hour
         .map_or_else(unknown, |r| format::approx(cx, &format::cu_rate(cx, r)));
-    let spend = runtime
-        .estimated_spend_cu
-        .map_or_else(unknown, |s| format::approx(cx, &format::cu(cx, s)));
+    let spend = match (
+        runtime.estimated_spend_cu,
+        runtime.observed_since,
+        runtime.estimated_rate_cu_per_hour,
+        now,
+    ) {
+        (Some(s), _, _, _) => format::approx(cx, &format::cu(cx, s)),
+        (None, Some(obs), Some(r), Some(now)) => {
+            match colab_playground_core::usage::estimate_unmanaged_spend(Some(r), Some(obs.at), now)
+            {
+                Some(min_spend) => format::at_least(cx, &format::approx(cx, &format::cu(cx, min_spend))),
+                None => unknown(),
+            }
+        }
+        _ => unknown(),
+    };
     let auto_stop = match (runtime.auto_stop_at, now) {
         (Some(at), Some(now)) => tr_args(
             cx,

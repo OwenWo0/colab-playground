@@ -2871,6 +2871,93 @@ fn a_runtime_the_cli_started_before_its_account_was_adopted_runs_since_it_was_re
     );
 }
 
+#[test]
+fn a_cli_runtime_outside_the_default_state_file_is_found_from_history_with_rate_and_spend() {
+    let f = fixture();
+    f.adopt_alice();
+    // Simulate `colab --config custom.json new -s isolated`: no entry in default sessions.json,
+    // only the fixed history log written by google-colab-cli 30 minutes before fixed clock.
+    f.edit_server(|s| {
+        s["accounts"]["alice"]["assignments"]["custom-1"] =
+            json!({"accelerator": "T4", "variant": "GPU", "shape": "STANDARD"});
+        s["accounts"]["alice"]["rate"] = json!(1.20);
+    });
+    let history_path = f.history_path("isolated");
+    std::fs::create_dir_all(history_path.parent().unwrap()).unwrap();
+    let event = json!({
+        "timestamp": "2025-12-31T23:30:00+00:00",
+        "event_type": "session_created",
+        "endpoint": "custom-1",
+    });
+    std::fs::write(&history_path, format!("{event}\n")).unwrap();
+    f.b.refresh_usage(&[], &nc()).unwrap();
+
+    let cli = f.runtime_by_endpoint("custom-1");
+    assert!(!cli.managed);
+    let session = cli.cli_session.as_ref().expect("recovered from history");
+    assert_eq!(session.name, "isolated");
+    assert_eq!(
+        session.created_at,
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_223_800))
+    );
+    assert_eq!(cli.estimated_rate_cu_per_hour, Some(1.20));
+    assert!((cli.estimated_spend_cu.unwrap() - 0.60).abs() < 1e-9);
+}
+
+#[test]
+fn an_unmanaged_browser_runtime_tracks_observation_across_restarts_and_polls_actively() {
+    let mut f = fixture();
+    let clock = Arc::new(ManualClock::fixed());
+    f.cfg.clock = clock.clone();
+    f.restart();
+    let start = f.b.now();
+    f.adopt_alice();
+    f.edit_server(|s| {
+        s["accounts"]["alice"]["assignments"]["browser-1"] =
+            json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"});
+        s["accounts"]["alice"]["rate"] = json!(1.60);
+    });
+    f.b.refresh_usage(&[], &nc()).unwrap();
+
+    // Already running on the first listing -> lower bound (no total spend fabricated).
+    let first = f.runtime_by_endpoint("browser-1");
+    let obs = first.observed_since.expect("first-seen recorded");
+    assert_eq!(obs.at, start);
+    assert!(!obs.from_appearance);
+    assert_eq!(first.estimated_rate_cu_per_hour, Some(1.60));
+    assert_eq!(first.estimated_spend_cu, None);
+
+    // Active polling cadence applies while only an unmanaged runtime is running.
+    clock.advance(Duration::from_secs(30));
+    assert!(f.b.usage_poll_due());
+
+    // A second identical runtime appearing within APPEARANCE_WINDOW gets an approximate start.
+    f.edit_server(|s| {
+        s["accounts"]["alice"]["assignments"]["browser-2"] =
+            json!({"accelerator": "L4", "variant": "GPU", "shape": "STANDARD"});
+        s["accounts"]["alice"]["rate"] = json!(3.20);
+    });
+    let appeared_at = f.b.now();
+    let appeared = f.runtime_by_endpoint("browser-2");
+    assert_eq!(appeared.observed_since.map(|o| o.at), Some(appeared_at));
+    assert_eq!(appeared.observed_since.map(|o| o.from_appearance), Some(true));
+    assert_eq!(appeared.estimated_rate_cu_per_hour, Some(1.54)); // snapshot still reports 1 runtime
+    assert_eq!(appeared.estimated_spend_cu, Some(0.0));
+
+    // Refreshing usage matches the server count (2 identical L4s -> split live 3.20 rate).
+    clock.advance(Duration::from_secs(1800));
+    f.b.refresh_usage(&[], &nc()).unwrap();
+    let updated = f.runtime_by_endpoint("browser-2");
+    assert_eq!(updated.estimated_rate_cu_per_hour, Some(1.60));
+    assert!((updated.estimated_spend_cu.unwrap() - 0.80).abs() < 1e-9);
+
+    // Restarting preserves the persisted first-seen records in outside.json.
+    f.restart();
+    let after_restart = f.runtime_by_endpoint("browser-1");
+    assert_eq!(after_restart.observed_since.map(|o| o.at), Some(start));
+    assert_eq!(after_restart.observed_since.map(|o| o.from_appearance), Some(false));
+}
+
 // ---- code run on a runtime. The fake runs these snippets for real, in a folder that stands
 // for the runtime's, so the code is a process on this computer. Linux only, as the runtime: the
 // snippets read `/proc`.

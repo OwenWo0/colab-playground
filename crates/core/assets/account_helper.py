@@ -575,22 +575,31 @@ def _parse_status_payload(text):
 
 
 def _proxy_get_text(requests_mod, url, token):
-    try:
-        response = requests_mod.get(
-            url,
-            headers={
-                "Accept": "application/json",
-                "X-Colab-Runtime-Proxy-Token": token,
-            },
-            timeout=PROXY_METRICS_TIMEOUT_S,
-            allow_redirects=False,
-        )
-    except Exception:  # noqa: BLE001
-        return None
-    if getattr(response, "status_code", None) != 200:
-        return None
-    text = getattr(response, "text", None)
-    return text if isinstance(text, str) else None
+    headers = {
+        "Accept": "application/json",
+        "X-Colab-Client-Agent": "colab-cli",
+        "X-Colab-Runtime-Proxy-Token": token,
+    }
+    # Prefer the token header; retry once with the query parameter used by colab-cli's
+    # ContentsClient only when the proxy refuses header-only authentication.
+    for params in ({"authuser": "0"}, {"authuser": "0", "colab-runtime-proxy-token": token}):
+        try:
+            response = requests_mod.get(
+                url,
+                headers=headers,
+                params=params,
+                timeout=PROXY_METRICS_TIMEOUT_S,
+                allow_redirects=False,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+        status = getattr(response, "status_code", None)
+        if status == 200:
+            text = getattr(response, "text", None)
+            return text if isinstance(text, str) else None
+        if status not in (401, 403):
+            return None
+    return None
 
 
 def _runtime_metrics(assignment):
@@ -812,6 +821,54 @@ def _created_epoch(name, endpoint):
     return created
 
 
+def _history_sessions(wanted):
+    """Fallback lookup in the CLI's fixed history folder for sessions started under a custom
+    --config state file or overwritten in the default sessions.json."""
+    if not wanted:
+        return []
+    history_dir = os.path.expanduser(CLI_HISTORY_DIR)
+    try:
+        entries = os.listdir(history_dir)
+    except OSError:
+        return []
+    best = {}
+    for filename in sorted(entries):
+        if not filename.endswith(".jsonl") or filename.startswith("."):
+            continue
+        name = filename[:-6]
+        if not name or "/" in name or "\0" in name:
+            continue
+        path = os.path.join(history_dir, filename)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if '"session_created"' not in line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    ep = ev.get("endpoint")
+                    if ev.get("event_type") != "session_created" or ep not in wanted:
+                        continue
+                    created = _parse_iso_epoch(ev.get("timestamp"))
+                    if created is None or created <= 0:
+                        continue
+                    prev = best.get(ep)
+                    if prev is None or created >= prev[0]:
+                        best[ep] = (created, name)
+        except OSError:
+            continue
+    return [
+        {"endpoint": ep, "name": name, "created_epoch": created}
+        for ep, (created, name) in best.items()
+    ]
+
+
 def op_cli_sessions(args):
     wanted = {e for e in args if ENDPOINT_RE.match(e)}
     try:
@@ -832,6 +889,8 @@ def op_cli_sessions(args):
         if created is not None:
             item["created_epoch"] = created
         sessions.append(item)
+    if wanted:
+        sessions.extend(_history_sessions(wanted))
     return {"sessions": sessions}
 
 

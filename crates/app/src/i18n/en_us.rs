@@ -222,6 +222,7 @@ pub(super) const MESSAGES: Messages = &[
     (FMT_HOURS_AGO, "{n} h ago"),
     (FMT_DAYS_AGO, "{n} d ago"),
     (FMT_APPROX, "≈ {value}"),
+    (FMT_AT_LEAST, "≥ {value}"),
     (FMT_LIST_SEPARATOR, ", "),
     // Usage
     (USAGE_BADGE, "{balance} · {rate}"),

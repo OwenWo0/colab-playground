@@ -184,6 +184,8 @@ struct World {
     update_relaunches: u32,
     /// Code started on runtimes, by run id.
     code_runs: BTreeMap<String, MCodeRun>,
+    /// First-seen timestamps of unmanaged runtimes, matching `RealBackend`.
+    outside: crate::outside::Lookups,
 }
 
 /// How long code run on a mock runtime runs before it ends on its own.
@@ -544,6 +546,7 @@ impl MockBackend {
             update_installs: 0,
             update_relaunches: 0,
             code_runs: BTreeMap::new(),
+            outside: crate::outside::Lookups::default(),
         };
         let off = MockFailures {
             cli_missing: cfg.failures.cli_missing,

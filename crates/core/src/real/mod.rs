@@ -152,7 +152,7 @@ impl RealBackend {
                 Some(&probe_layout.plugins_json()),
             )?,
             usage: BTreeMap::new(),
-            outside: outside::Lookups::default(),
+            outside: outside::Lookups::load(&probe_layout.outside_json()),
             defaults: cfg.defaults.clone(),
             active: None,
             active_known: false,

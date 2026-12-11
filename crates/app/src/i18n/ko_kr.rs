@@ -210,6 +210,7 @@ pub(super) const MESSAGES: Messages = &[
     (FMT_HOURS_AGO, "{n}시간 전"),
     (FMT_DAYS_AGO, "{n}일 전"),
     (FMT_APPROX, "≈ {value}"),
+    (FMT_AT_LEAST, "≥ {value}"),
     (FMT_LIST_SEPARATOR, ", "),
     // Usage
     (USAGE_BADGE, "{balance} · {rate}"),

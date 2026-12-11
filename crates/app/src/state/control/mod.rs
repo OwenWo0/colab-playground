@@ -368,8 +368,12 @@ impl AppState {
             managed: runtime.managed,
             accelerator: runtime.accelerator,
             hardware: &runtime.hardware,
-            gpu: tracked.and_then(|t| t.gpu.as_deref()),
-            vram_mib: tracked.and_then(|t| t.vram_mib),
+            gpu: tracked
+                .and_then(|t| t.gpu.as_deref())
+                .or_else(|| runtime.metrics.as_ref().and_then(|m| m.gpu_name.as_deref())),
+            vram_mib: tracked
+                .and_then(|t| t.vram_mib)
+                .or_else(|| runtime.metrics.as_ref().and_then(|m| m.gpu_vram_mib())),
             high_mem: runtime.high_mem,
             region: runtime.region.as_deref(),
             started_at: tracked.map(|t| t.started_at()).or_else(|| {

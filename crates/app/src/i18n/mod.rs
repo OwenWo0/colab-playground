@@ -139,6 +139,7 @@ catalog_keys! {
     FMT_HOURS_AGO => "app.fmt.hours_ago",
     FMT_DAYS_AGO => "app.fmt.days_ago",
     FMT_APPROX => "app.fmt.approx",
+    FMT_AT_LEAST => "app.fmt.at_least",
     FMT_LIST_SEPARATOR => "app.fmt.list_separator",
     // Usage
     USAGE_BADGE => "app.usage.badge",

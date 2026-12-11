@@ -138,6 +138,106 @@ pub fn expected_rates(spec: &ProvisionSpec, measured: &[HardwareRate]) -> Vec<Ex
         .collect()
 }
 
+/// Hardware traits of one unmanaged runtime for burn-rate estimation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnmanagedRateInput {
+    pub accelerator: Option<Accelerator>,
+    pub high_mem: bool,
+    pub vram_mib: Option<u32>,
+}
+
+/// Normalised VRAM tier for hardware-rate matching. Returns `Err(())` when an accelerator comes
+/// in multiple VRAM tiers (e.g. A100 40 GB vs 80 GB) and `vram_mib` is unknown.
+fn resolved_vram_tier(
+    accelerator: Accelerator,
+    vram_mib: Option<u32>,
+) -> std::result::Result<Option<u32>, ()> {
+    match accelerator.vram_choices_gib() {
+        [_, _, ..] => vram_mib
+            .and_then(|mib| accelerator.vram_choice_gib(mib))
+            .map(Some)
+            .ok_or(()),
+        _ => Ok(None),
+    }
+}
+
+fn hardware_rate_for(
+    accelerator: Accelerator,
+    high_mem: bool,
+    vram_mib: Option<u32>,
+    measured: &[HardwareRate],
+) -> Option<f64> {
+    let vram_gib = resolved_vram_tier(accelerator, vram_mib).ok()?;
+    measured
+        .iter()
+        .find(|r| r.matches(accelerator, high_mem) && r.vram_gib == vram_gib)
+        .map(|r| r.reading.cu_per_hour)
+        .or_else(|| published_rate(accelerator, high_mem, vram_gib))
+}
+
+/// Estimates hourly burn rates (CU/h) for one account's unmanaged runtimes without feeding them
+/// into [`RateAttribution`] or `measured_rates`.
+///
+/// Prefers Colab's live account burn rate residual when the latest snapshot is fresh, positive,
+/// matches the listed runtime count, and every managed runtime has a known rate — either for a
+/// sole unmanaged runtime or split across identical unmanaged hardware. Otherwise falls back per
+/// runtime to previously measured hardware rates and then [`published_rate`].
+pub fn estimate_unmanaged_rates(
+    unmanaged: &[UnmanagedRateInput],
+    snapshot: Option<&UsageSnapshot>,
+    managed_rates: &[Option<f64>],
+    measured: &[HardwareRate],
+) -> Vec<Option<f64>> {
+    if unmanaged.is_empty() {
+        return Vec::new();
+    }
+    if let Some(snap) =
+        snapshot.filter(|s| !s.stale && s.rate_cu_per_hour.is_finite() && s.rate_cu_per_hour > NO_RATE)
+        && snap.assignments as usize == managed_rates.len() + unmanaged.len()
+        && let Some(managed_sum) = managed_rates.iter().copied().sum::<Option<f64>>()
+    {
+        let residual = snap.rate_cu_per_hour - managed_sum;
+        if residual.is_finite() && residual > NO_RATE {
+            if unmanaged.len() == 1 {
+                return vec![Some(residual)];
+            }
+            let key = |u: &UnmanagedRateInput| {
+                let acc = u.accelerator?;
+                let tier = resolved_vram_tier(acc, u.vram_mib).ok()?;
+                Some((acc, u.high_mem && acc.supports_high_mem(), tier))
+            };
+            if let Some(first) = key(&unmanaged[0])
+                && unmanaged[1..].iter().all(|u| key(u) == Some(first))
+            {
+                return vec![Some(residual / unmanaged.len() as f64); unmanaged.len()];
+            }
+        }
+    }
+    unmanaged
+        .iter()
+        .map(|u| {
+            u.accelerator
+                .and_then(|acc| hardware_rate_for(acc, u.high_mem, u.vram_mib, measured))
+        })
+        .collect()
+}
+
+/// Estimated compute units consumed over `started_at..now` at a positive hourly `rate`.
+pub fn estimate_unmanaged_spend(
+    rate_cu_per_hour: Option<f64>,
+    started_at: Option<SystemTime>,
+    now: SystemTime,
+) -> Option<f64> {
+    let rate = rate_cu_per_hour.filter(|r| r.is_finite() && *r > NO_RATE)?;
+    let started = started_at?;
+    let hours = now
+        .duration_since(started)
+        .unwrap_or_default()
+        .as_secs_f64()
+        / 3600.0;
+    Some(rate * hours)
+}
+
 /// A burn rate Colab reported, and when.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RateReading {
@@ -1389,5 +1489,96 @@ mod tests {
                 at: t(720)
             })
         );
+    }
+
+    #[test]
+    fn estimate_unmanaged_rates_prefers_live_residual_then_measured_then_published() {
+        let l4 = UnmanagedRateInput {
+            accelerator: Some(Accelerator::L4),
+            high_mem: false,
+            vram_mib: None,
+        };
+        let a100_unknown = UnmanagedRateInput {
+            accelerator: Some(Accelerator::A100),
+            high_mem: true,
+            vram_mib: None,
+        };
+        let a100_80 = UnmanagedRateInput {
+            accelerator: Some(Accelerator::A100),
+            high_mem: true,
+            vram_mib: Some(81_920),
+        };
+        let cpu = UnmanagedRateInput {
+            accelerator: Some(Accelerator::None),
+            high_mem: false,
+            vram_mib: None,
+        };
+        let measured = vec![HardwareRate {
+            accelerator: Accelerator::L4,
+            high_mem: false,
+            vram_gib: None,
+            reading: RateReading {
+                cu_per_hour: 1.99,
+                at: t(100),
+            },
+        }];
+
+        // Sole unmanaged runtime with fresh positive snapshot gets Colab's live rate even when
+        // its A100 VRAM tier was not probed.
+        let sole_snap = UsageSnapshot::new(u(90.0, 12.34, 1), t(100));
+        assert_eq!(
+            estimate_unmanaged_rates(&[a100_unknown], Some(&sole_snap), &[], &measured),
+            vec![Some(12.34)]
+        );
+
+        // Beside a managed runtime whose rate is known, a sole unmanaged runtime gets the residual.
+        let pair_snap = UsageSnapshot::new(u(90.0, 2.61, 2), t(100));
+        let rates = estimate_unmanaged_rates(&[l4], Some(&pair_snap), &[Some(1.07)], &measured);
+        assert!((rates[0].unwrap() - 1.54).abs() < 1e-9);
+
+        // Two identical unmanaged runtimes split the live residual evenly.
+        let two_l4 = UsageSnapshot::new(u(90.0, 3.40, 2), t(100));
+        assert_eq!(
+            estimate_unmanaged_rates(&[l4, l4], Some(&two_l4), &[], &measured),
+            vec![Some(1.70), Some(1.70)]
+        );
+
+        // Two A100s without known VRAM are not assumed identical, so unknown stays None.
+        let two_a100 = UsageSnapshot::new(u(90.0, 22.69, 2), t(100));
+        assert_eq!(
+            estimate_unmanaged_rates(&[a100_unknown, a100_unknown], Some(&two_a100), &[], &[]),
+            vec![None, None]
+        );
+
+        // Mixed unmanaged hardware avoids even splitting and uses measured then published rates.
+        let mixed_snap = UsageSnapshot::new(u(90.0, 15.17, 3), t(100));
+        assert_eq!(
+            estimate_unmanaged_rates(&[l4, a100_80, cpu], Some(&mixed_snap), &[], &measured),
+            vec![Some(1.99), Some(13.10), Some(0.08)]
+        );
+
+        // Stale snapshot, mismatched count, or unknown managed rate falls back to hardware rates.
+        let mut stale = sole_snap;
+        stale.stale = true;
+        assert_eq!(
+            estimate_unmanaged_rates(&[l4], Some(&stale), &[], &measured),
+            vec![Some(1.99)]
+        );
+        assert_eq!(
+            estimate_unmanaged_rates(&[l4], Some(&pair_snap), &[None], &[]),
+            vec![Some(1.54)]
+        );
+        assert_eq!(
+            estimate_unmanaged_rates(&[a100_unknown], None, &[], &[]),
+            vec![None]
+        );
+
+        // Spend scales elapsed wall time by the positive estimated rate.
+        assert_eq!(
+            estimate_unmanaged_spend(Some(2.0), Some(t(0)), t(1800)),
+            Some(1.0)
+        );
+        assert_eq!(estimate_unmanaged_spend(Some(0.0), Some(t(0)), t(1800)), None);
+        assert_eq!(estimate_unmanaged_spend(Some(2.0), None, t(1800)), None);
     }
 }

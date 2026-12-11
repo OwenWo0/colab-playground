@@ -79,6 +79,11 @@ impl DataLayout {
         self.local.join("ledger.json")
     }
 
+    /// `<local>/outside.json`: first-seen timestamps of runtimes not started by this app.
+    pub fn outside_json(&self) -> PathBuf {
+        self.local.join("outside.json")
+    }
+
     /// `<local>/plugins/`: user-installed plugins, one directory per id.
     pub fn plugins_dir(&self) -> PathBuf {
         self.local.join("plugins")

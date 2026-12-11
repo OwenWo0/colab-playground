@@ -21,12 +21,14 @@ use crate::quant::GgufListing;
 use crate::sessions::{HardwareRate, RunRecord, TrackedSession};
 use crate::tunnel::{TunnelEvent, TunnelId, TunnelInfo, TunnelSpec, TunnelState};
 use crate::updater::{Installed, SelfUpdate, Unsupported, UpdateProgress};
-use crate::usage::poll_due;
+use crate::usage::{
+    UnmanagedRateInput, estimate_unmanaged_rates, estimate_unmanaged_spend, poll_due,
+};
 
 use super::provisioning::MockOps;
 use super::{
     MCodeRun, MOCK_CODE_RUN, MOCK_UPDATE_SIZE, MOCK_UPDATE_STEPS, MockBackend, catalog,
-    mock_app_folder, mock_listing,
+    mock_app_folder, mock_listing, mock_vram,
 };
 
 impl Backend for MockBackend {
@@ -279,56 +281,122 @@ impl Backend for MockBackend {
         for id in ids {
             w.reconcile(&id, now);
         }
+        let mut listed_accounts = Vec::new();
         for account in &w.accounts {
             if w.failures.unlisted_accounts.contains(&account.email) {
                 view.errors.push(AccountError {
                     account: account.id.clone(),
                     error: Error::new(ErrorKind::Http).detail("simulated account listing failure"),
                 });
+            } else {
+                listed_accounts.push(account.id.clone());
             }
         }
-        for r in &w.runtimes {
-            if view.errors.iter().any(|failed| failed.account == r.account) {
-                continue;
-            }
-            let tracked = r
-                .name
-                .as_ref()
-                .and_then(|n| w.ledger.live(&r.account, n).cloned());
-            let rate = r.name.as_ref().and_then(|n| {
-                w.usage
-                    .get(&r.account)
-                    .and_then(|u| u.attribution.rate_of(n))
-            });
-            view.runtimes.push(Runtime {
-                id: RuntimeRef {
-                    account: r.account.clone(),
-                    endpoint: r.endpoint.clone(),
-                    name: r.name.clone(),
-                },
-                account_email: w.email(&r.account),
-                on_active_account: w.active.as_ref() == Some(&r.account),
-                accelerator: Some(r.accelerator),
-                hardware: r.hardware(),
-                high_mem: r.high_mem,
-                region: Some(r.region.clone()),
-                metrics: None,
-                managed: tracked.is_some(),
-                estimated_rate_cu_per_hour: rate.filter(|_| tracked.is_some()),
-                estimated_spend_cu: tracked.as_ref().and_then(|t| t.spend.spend()),
-                auto_stop_at: tracked.as_ref().and_then(|t| t.auto_stop_at()),
+        for account in &listed_accounts {
+            let outside_eps: Vec<String> = w
+                .runtimes
+                .iter()
+                .filter(|r| {
+                    &r.account == account
+                        && r.name
+                            .as_ref()
+                            .and_then(|n| w.ledger.live(&r.account, n))
+                            .is_none()
+                })
+                .map(|r| r.endpoint.clone())
+                .collect();
+            let _ = w.outside.due(account, &outside_eps, now);
+        }
+        let measured = w.ledger.measured_rates();
+        for account in &listed_accounts {
+            let email = w.email(account);
+            let usage = w.usage.get(account);
+            let mut managed_rates = Vec::new();
+            let mut unmanaged_inputs = Vec::new();
+            let rows: Vec<_> = w
+                .runtimes
+                .iter()
+                .filter(|r| &r.account == account)
+                .map(|r| {
+                    let tracked = r
+                        .name
+                        .as_ref()
+                        .and_then(|n| w.ledger.live(&r.account, n).cloned());
+                    if tracked.is_some() {
+                        managed_rates.push(
+                            r.name
+                                .as_ref()
+                                .and_then(|n| usage.and_then(|u| u.attribution.rate_of(n))),
+                        );
+                    } else {
+                        unmanaged_inputs.push(UnmanagedRateInput {
+                            accelerator: Some(r.accelerator),
+                            high_mem: r.high_mem,
+                            vram_mib: mock_vram(r.accelerator),
+                        });
+                    }
+                    (r, tracked)
+                })
+                .collect();
+            let mut managed_iter = managed_rates.iter().copied();
+            let mut unmanaged_iter = estimate_unmanaged_rates(
+                &unmanaged_inputs,
+                usage.and_then(|u| u.snapshot.as_ref()),
+                &managed_rates,
+                &measured,
+            )
+            .into_iter();
+            for (r, tracked) in rows {
+                let managed = tracked.is_some();
                 // As the real backend: looked up only for runtimes this app did not start.
-                cli_session: tracked.is_none().then(|| r.cli_session.clone()).flatten(),
-                tunnels: w
-                    .tunnels
-                    .values()
-                    .filter(|t| {
-                        t.spec.account == r.account && Some(&t.spec.session) == r.name.as_ref()
-                    })
-                    .map(|t| t.id)
-                    .collect(),
-                tracked,
-            });
+                let cli_session = (!managed).then(|| r.cli_session.clone()).flatten();
+                let observed_since = (!managed)
+                    .then(|| w.outside.observed(&r.account, &r.endpoint))
+                    .flatten();
+                let estimated_rate_cu_per_hour = if managed {
+                    managed_iter.next().flatten()
+                } else {
+                    unmanaged_iter.next().flatten()
+                };
+                let estimated_spend_cu = if let Some(t) = tracked.as_ref() {
+                    t.spend.spend()
+                } else {
+                    let started = cli_session
+                        .as_ref()
+                        .and_then(|s| s.created_at)
+                        .or_else(|| observed_since.filter(|o| o.from_appearance).map(|o| o.at));
+                    estimate_unmanaged_spend(estimated_rate_cu_per_hour, started, now)
+                };
+                view.runtimes.push(Runtime {
+                    id: RuntimeRef {
+                        account: r.account.clone(),
+                        endpoint: r.endpoint.clone(),
+                        name: r.name.clone(),
+                    },
+                    account_email: email.clone(),
+                    on_active_account: w.active.as_ref() == Some(&r.account),
+                    accelerator: Some(r.accelerator),
+                    hardware: r.hardware(),
+                    high_mem: r.high_mem,
+                    region: Some(r.region.clone()),
+                    metrics: None,
+                    managed,
+                    estimated_rate_cu_per_hour,
+                    estimated_spend_cu,
+                    auto_stop_at: tracked.as_ref().and_then(|t| t.auto_stop_at()),
+                    cli_session,
+                    observed_since,
+                    tunnels: w
+                        .tunnels
+                        .values()
+                        .filter(|t| {
+                            t.spec.account == r.account && Some(&t.spec.session) == r.name.as_ref()
+                        })
+                        .map(|t| t.id)
+                        .collect(),
+                    tracked,
+                });
+            }
         }
         view.runtimes.sort_by_key(|r| !r.on_active_account);
         Ok(view)

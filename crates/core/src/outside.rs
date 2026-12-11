@@ -7,6 +7,7 @@
 //! assigned it ([COLAB_NOTES.md](../../../docs/COLAB_NOTES.md#the-runtimes-jupyter-server)).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,21 @@ const LOOKUP_RETRY: Duration = Duration::from_secs(60);
 
 /// The longest name from the CLI the app shows: it becomes a card's title.
 const MAX_NAME_CHARS: usize = 128;
+
+/// Maximum gap after an account's previous successful listing for a newly appearing unmanaged
+/// runtime to treat its discovery time as an approximate start time rather than a lower bound.
+const APPEARANCE_WINDOW: Duration = Duration::from_secs(120);
+
+/// When the app first listed a runtime it did not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedSince {
+    #[serde(with = "crate::clock::serde_secs")]
+    pub at: SystemTime,
+    /// True when the account had just been listed without this runtime (within
+    /// [`APPEARANCE_WINDOW`]), so `at` approximates its start; false when it was already running
+    /// on first sight, making `at` a lower bound on its age.
+    pub from_appearance: bool,
+}
 
 /// A runtime's record in the Colab CLI's default state file, for one a user started with the
 /// CLI rather than with this app.
@@ -74,44 +90,115 @@ pub(crate) fn parse_cli_sessions(
     found
 }
 
-/// The runtimes the app lists but did not start, when each was looked up in the Colab CLI's
-/// records, and what was found.
+/// The runtimes the app lists but did not start, when each was first observed and looked up in
+/// the Colab CLI's records, and what was found.
 #[derive(Debug, Default)]
 pub struct Lookups {
+    path: Option<PathBuf>,
+    last_listed: BTreeMap<AccountId, SystemTime>,
     entries: BTreeMap<(AccountId, String), Lookup>,
 }
 
 #[derive(Debug)]
 struct Lookup {
-    /// When the app first listed the runtime.
-    listed: SystemTime,
+    /// When the app first listed the runtime in this process (controls the CLI lookup window).
+    listed: Option<SystemTime>,
+    /// Earliest persisted or in-memory observation of this runtime.
+    observed: ObservedSince,
     /// When it was last looked up.
     tried: Option<SystemTime>,
     found: Option<CliSession>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedEntry {
+    account: AccountId,
+    endpoint: String,
+    #[serde(flatten)]
+    observed: ObservedSince,
+}
+
 impl Lookups {
-    /// Keeps `account`'s runtimes in `listed`, forgets its others, and returns the ones to look
-    /// up now: found without a start or not at all, first listed within the lookup window, and
-    /// not looked up in the last minute.
-    pub fn due(&mut self, account: &AccountId, listed: &[String], now: SystemTime) -> Vec<String> {
-        self.entries
-            .retain(|(owner, endpoint), _| owner != account || listed.contains(endpoint));
-        let mut due = Vec::new();
-        for endpoint in listed {
-            let entry = self
-                .entries
-                .entry((account.clone(), endpoint.clone()))
-                .or_insert(Lookup {
-                    listed: now,
+    /// Loads persisted first-seen records from `path`, starting empty if the file is absent or
+    /// unreadable (observation records are best-effort cache data).
+    pub fn load(path: &Path) -> Self {
+        let mut lookups = Lookups {
+            path: Some(path.to_owned()),
+            last_listed: BTreeMap::new(),
+            entries: BTreeMap::new(),
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return lookups;
+        };
+        let Ok(items) = serde_json::from_slice::<Vec<PersistedEntry>>(&bytes) else {
+            return lookups;
+        };
+        for item in items {
+            lookups.entries.insert(
+                (item.account, item.endpoint),
+                Lookup {
+                    listed: None,
+                    observed: item.observed,
                     tried: None,
                     found: None,
-                });
+                },
+            );
+        }
+        lookups
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let items: Vec<PersistedEntry> = self
+            .entries
+            .iter()
+            .map(|((account, endpoint), entry)| PersistedEntry {
+                account: account.clone(),
+                endpoint: endpoint.clone(),
+                observed: entry.observed,
+            })
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&items) {
+            let _ = crate::paths::write_atomic(path, &bytes);
+        }
+    }
+
+    /// Keeps `account`'s runtimes in `listed`, forgets its others, records first-seen times, and
+    /// returns the ones to look up now: found without a start or not at all, first listed within
+    /// the lookup window, and not looked up in the last minute.
+    pub fn due(&mut self, account: &AccountId, listed: &[String], now: SystemTime) -> Vec<String> {
+        let from_appearance = self
+            .last_listed
+            .get(account)
+            .is_some_and(|prev| now.duration_since(*prev).is_ok_and(|d| d <= APPEARANCE_WINDOW));
+        self.last_listed.insert(account.clone(), now);
+        let before = self.entries.len();
+        self.entries
+            .retain(|(owner, endpoint), _| owner != account || listed.contains(endpoint));
+        let mut changed = self.entries.len() != before;
+        let mut due = Vec::new();
+        for endpoint in listed {
+            let key = (account.clone(), endpoint.clone());
+            let entry = self.entries.entry(key).or_insert_with(|| {
+                changed = true;
+                Lookup {
+                    listed: Some(now),
+                    observed: ObservedSince {
+                        at: now,
+                        from_appearance,
+                    },
+                    tried: None,
+                    found: None,
+                }
+            });
+            let first_listed = *entry.listed.get_or_insert(now);
             if entry
                 .found
                 .as_ref()
                 .is_none_or(|found| found.created_at.is_none())
-                && since(entry.listed, now) < LOOKUP_WINDOW
+                && since(first_listed, now) < LOOKUP_WINDOW
                 && entry
                     .tried
                     .is_none_or(|tried| since(tried, now) >= LOOKUP_RETRY)
@@ -119,7 +206,32 @@ impl Lookups {
                 due.push(endpoint.clone());
             }
         }
+        if changed {
+            self.save();
+        }
         due
+    }
+
+    /// Drops all records belonging to a removed account.
+    pub fn remove_account(&mut self, account: &AccountId) {
+        self.last_listed.remove(account);
+        let before = self.entries.len();
+        self.entries.retain(|(owner, _), _| owner != account);
+        if self.entries.len() != before {
+            self.save();
+        }
+    }
+
+    /// True while at least one unmanaged runtime was listed on `account`.
+    pub fn has_for(&self, account: &AccountId) -> bool {
+        self.entries.keys().any(|(owner, _)| owner == account)
+    }
+
+    /// When `endpoint` on `account` was first listed.
+    pub fn observed(&self, account: &AccountId, endpoint: &str) -> Option<ObservedSince> {
+        self.entries
+            .get(&(account.clone(), endpoint.to_owned()))
+            .map(|entry| entry.observed)
     }
 
     /// Records that `asked` was looked up at `now` and what was found (nothing when the
@@ -288,5 +400,69 @@ mod tests {
         );
         assert_eq!(found["e3"].created_at, None);
         assert_eq!(found["e4"].created_at, None);
+    }
+
+    #[test]
+    fn observed_since_distinguishes_existing_from_new_appearance_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("outside.json");
+        let a = account();
+
+        let mut lookups = Lookups::load(&path);
+        // Already running on first sight -> lower bound.
+        lookups.due(&a, &eps(&["existing"]), t(0));
+        assert_eq!(
+            lookups.observed(&a, "existing"),
+            Some(ObservedSince {
+                at: t(0),
+                from_appearance: false,
+            })
+        );
+        // Appears 30s after the previous listing -> approximate start.
+        lookups.due(&a, &eps(&["existing", "appeared"]), t(30));
+        assert_eq!(
+            lookups.observed(&a, "appeared"),
+            Some(ObservedSince {
+                at: t(30),
+                from_appearance: true,
+            })
+        );
+        // Appears after a gap longer than APPEARANCE_WINDOW -> lower bound again.
+        lookups.due(&a, &eps(&["existing", "appeared", "after-sleep"]), t(300));
+        assert_eq!(
+            lookups.observed(&a, "after-sleep"),
+            Some(ObservedSince {
+                at: t(300),
+                from_appearance: false,
+            })
+        );
+
+        // Reloading preserves first-seen times and flags without treating post-restart sightings
+        // as freshly appeared.
+        let mut reloaded = Lookups::load(&path);
+        assert_eq!(reloaded.observed(&a, "existing").unwrap().at, t(0));
+        assert!(reloaded.observed(&a, "appeared").unwrap().from_appearance);
+        assert_eq!(
+            reloaded.due(&a, &eps(&["existing", "after-restart"]), t(330)),
+            eps(&["existing", "after-restart"])
+        );
+        assert_eq!(
+            reloaded.observed(&a, "existing"),
+            Some(ObservedSince {
+                at: t(0),
+                from_appearance: false,
+            })
+        );
+        assert_eq!(reloaded.observed(&a, "appeared"), None);
+        assert_eq!(
+            reloaded.observed(&a, "after-restart"),
+            Some(ObservedSince {
+                at: t(330),
+                from_appearance: false,
+            })
+        );
+        reloaded.remove_account(&a);
+        assert!(!reloaded.has_for(&a));
+        assert!(!Lookups::load(&path).has_for(&a));
     }
 }

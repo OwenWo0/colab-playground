@@ -33,6 +33,12 @@ pub fn approx(cx: &App, value: &str) -> SharedString {
     tr_args(cx, keys::FMT_APPROX, &[("value", value)])
 }
 
+/// A lower bound (such as time elapsed since an already-running runtime was first seen),
+/// marked `≥`.
+pub fn at_least(cx: &App, value: &str) -> SharedString {
+    tr_args(cx, keys::FMT_AT_LEAST, &[("value", value)])
+}
+
 /// A duration in words, rounded to minutes (days and hours past a day).
 pub fn duration(cx: &App, duration: Duration) -> SharedString {
     let minutes = duration.as_secs() / 60;
@@ -252,14 +258,7 @@ pub fn memory_gib(cx: &App, bytes: u64) -> SharedString {
     tr_args(cx, keys::FMT_GB, &[("n", &number(cx, gib, 1))])
 }
 
-/// Converts a byte count to rounded MiB (`None` when zero or overflowing `u32`).
-pub fn bytes_to_mib(bytes: u64) -> Option<u32> {
-    if bytes == 0 {
-        return None;
-    }
-    let mib = (bytes as f64 / (1024.0 * 1024.0)).round();
-    (mib >= 1.0 && mib <= f64::from(u32::MAX)).then_some(mib as u32)
-}
+pub use colab_playground_core::accounts::bytes_to_mib;
 
 /// A short wait: whole seconds under a minute ("6 s"), otherwise as [`duration`].
 pub fn short_wait(cx: &App, secs: u64) -> SharedString {
